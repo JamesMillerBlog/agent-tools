@@ -8,3 +8,7 @@ out/
 .env
 .env.*
 .DS_Store
+.sync-error
+.sync-status
+.sync-prev
+.sync-link-err

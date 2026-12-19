@@ -39,10 +39,10 @@ description: 'Build assigned changes as an SDLC worker; open PRs only through sd
 
 The skill must be loaded in every worker's start spec with the exact line `Load skill sdlc-build.` See `docs/worker-start-template.md`. A lint test proves the text contract only, not actual agent compliance or CI enforcement. S0-DEMO captures live merge/workflow refusal transcripts; image installation is T6/T12's responsibility.
 
-For a Mac install, first install the CLI as documented by the setup runbook. From a trusted agent-tools checkout, link this same skill directory into both clients. These commands refuse to replace any existing destination (including broken links); inspect an existing installation rather than deleting it:
+The host install is normally done by `sdlc skills link` from the clean main checkout (`~/agent-tools-main`), driven by `skills/manifest.yaml`. For a manual Mac install, first install the CLI as documented by the setup runbook. From a trusted agent-tools checkout, link this same skill directory into both clients. These commands refuse to replace any existing destination (including broken links); inspect an existing installation rather than deleting it:
 
 ```sh
-source_dir="$(pwd -P)/skills/sdlc-build"
+source_dir="$(pwd -P)/skills/worker/sdlc-build"
 test -f "$source_dir/SKILL.md" || exit 1
 for client in "$HOME/.claude/skills" "$HOME/.pi/agent/skills"; do
   destination="$client/sdlc-build"
@@ -56,4 +56,4 @@ ln -s "$source_dir" "$HOME/.claude/skills/sdlc-build"
 ln -s "$source_dir" "$HOME/.pi/agent/skills/sdlc-build"
 ```
 
-Keep the source checkout at that path. Verify each client's `sdlc-build/SKILL.md` resolves to this file before starting workers. Do not run these host installation steps inside a worker container. The image builder copies `skills/sdlc-build/` to `/home/agent/.pi/agent/skills/sdlc-build/`; this document does not claim that copy has already happened.
+Keep the source checkout at that path. Verify each client's `sdlc-build/SKILL.md` resolves to this file before starting workers. Do not run these host installation steps inside a worker container. The image builder copies `skills/worker/sdlc-build/` to `/home/agent/.pi/agent/skills/sdlc-build/`; this document does not claim that copy has already happened.

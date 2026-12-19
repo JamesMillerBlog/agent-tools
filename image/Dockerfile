@@ -52,7 +52,7 @@ RUN useradd --create-home --shell /bin/bash agent \
     'UsePAM no' \
     'Subsystem sftp internal-sftp' > /etc/ssh/sshd_config
 
-COPY --chown=agent:agent skills/sdlc-build/SKILL.md /home/agent/.pi/agent/skills/sdlc-build/SKILL.md
+COPY --chown=agent:agent skills/worker/sdlc-build/SKILL.md /home/agent/.pi/agent/skills/sdlc-build/SKILL.md
 
 # Root is needed only for sshd; SSH sessions always run as agent.
 # CI container jobs need root to manage the runner-provided workspace.

@@ -2,6 +2,8 @@
 # Parent index contains blog Dockerfile.pi's exact amd64 manifest plus arm64.
 FROM node:22.19.0-slim@sha256:4a4884e8a44826194dff92ba316264f392056cbe243dcc9fd3551e71cea02b90
 
+LABEL org.opencontainers.image.source="https://github.com/JamesMillerBlog/agent-tools"
+
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates git openssh-server gh=2.23.0+dfsg1-1 \

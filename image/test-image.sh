@@ -16,6 +16,9 @@ docker run --rm --user agent "$image" sh -ec '
   test "$(id -un)" = agent
   command -v sdlc && command -v pi && command -v sshd
   sdlc --help >/dev/null
+  command -v gitleaks && gitleaks version
+  for c in shepherd privacy ci recipe setup-repo token; do sdlc --help 2>&1 | grep -q "$c"; done
+  test -f /home/agent/.pi/agent/skills/sdlc-build/SKILL.md
   sdlc status --json
   node --version && pnpm --version && pi --version && git --version && gh --version
   test "$(node --version)" = v22.19.0

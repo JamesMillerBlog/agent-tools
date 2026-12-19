@@ -19,10 +19,14 @@ export function isCommandResult(value: unknown): value is CommandResult {
   if (!value || typeof value !== 'object') return false
   if (!('data' in value && 'exitCode' in value && 'errors' in value)) return false
   const { data, exitCode, errors } = value
-  return Object.hasOwn(value, 'data') && data !== undefined &&
-    (exitCode === 0 || exitCode === 1 || exitCode === 2 || exitCode === 3) && Array.isArray(errors) &&
+  return (
+    Object.hasOwn(value, 'data') &&
+    data !== undefined &&
+    (exitCode === 0 || exitCode === 1 || exitCode === 2 || exitCode === 3) &&
+    Array.isArray(errors) &&
     errors.every(error => typeof error === 'string') &&
     (exitCode === 0 ? errors.length === 0 : errors.length > 0)
+  )
 }
 
 /** Walk plain-object keys; anything that is not an object ends the walk with undefined. */

@@ -1,4 +1,3 @@
-
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,31 +10,55 @@ let cwd = ''
 let eventPath = ''
 let summaryPath = ''
 let env: NodeJS.ProcessEnv = {}
-let eventBase: { title: string; base: { sha: string }; head: { sha: string } } = { title: '', base: { sha: '' }, head: { sha: '' } }
+let eventBase: { title: string; base: { sha: string }; head: { sha: string } } = {
+  title: '',
+  base: { sha: '' },
+  head: { sha: '' },
+}
 beforeEach(async () => {
   cwd = await mkdtemp(join(tmpdir(), 'sdlc-ci-'))
   await mkdir(join(cwd, '.sdlc'))
-  await writeFile(join(cwd, '.sdlc/protected-paths'), '# locked later in S2\nweb/e2e/**\n.github/workflows/**\n.sdlc/**\n')
+  await writeFile(
+    join(cwd, '.sdlc/protected-paths'),
+    '# locked later in S2\nweb/e2e/**\n.github/workflows/**\n.sdlc/**\n',
+  )
   eventPath = join(cwd, 'event.json')
   summaryPath = join(cwd, 'summary.md')
   env = { PATH: process.env.PATH, GITHUB_EVENT_PATH: eventPath, GITHUB_STEP_SUMMARY: summaryPath }
   // Real git history so the secrets check reads base..head commit messages.
-  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' }).trim()
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], {
+      cwd,
+      encoding: 'utf8',
+    }).trim()
   git('init', '-q')
   await writeFile(join(cwd, 'a.txt'), 'a\n')
-  git('add', 'a.txt'); git('commit', '-qm', 'base')
+  git('add', 'a.txt')
+  git('commit', '-qm', 'base')
   const base = git('rev-parse', 'HEAD')
   await writeFile(join(cwd, 'b.txt'), 'b\n')
-  git('add', 'b.txt'); git('commit', '-qm', 'feat: change')
+  git('add', 'b.txt')
+  git('commit', '-qm', 'feat: change')
   eventBase = { title: 'feat: change', base: { sha: base }, head: { sha: git('rev-parse', 'HEAD') } }
   await writeFile(eventPath, JSON.stringify({ pull_request: { ...eventBase, body: 'Summary\n<!-- sdlc:pr v1 -->' } }))
 })
-afterEach(async () => { await rm(cwd, { recursive: true, force: true }) })
+afterEach(async () => {
+  await rm(cwd, { recursive: true, force: true })
+})
 
 async function invoke(args = ['ci', 'gate', '--json']) {
   let stdout = ''
   let stderr = ''
-  const exitCode = await runCli(args, { cwd, env, stdout: text => { stdout += text }, stderr: text => { stderr += text } })
+  const exitCode = await runCli(args, {
+    cwd,
+    env,
+    stdout: text => {
+      stdout += text
+    },
+    stderr: text => {
+      stderr += text
+    },
+  })
   return { exitCode, stdout, stderr, json: args.includes('--json') ? JSON.parse(stdout) : null }
 }
 
@@ -45,7 +68,12 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.exitCode).toBe(0)
     expect(Object.keys(result.json)).toEqual(['ok', 'command', 'data', 'errors'])
     expect(result.json).toMatchObject({ ok: true, command: 'ci', errors: [] })
-    expect(result.json.data.checks.map((check: { status: string }) => check.status)).toEqual(['pass', 'pass', 'pass', 'skip'])
+    expect(result.json.data.checks.map((check: { status: string }) => check.status)).toEqual([
+      'pass',
+      'pass',
+      'pass',
+      'skip',
+    ])
     expect(await readFile(summaryPath, 'utf8')).toContain('| pr-marker | pass |')
   })
 
@@ -58,7 +86,10 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
   })
 
   it('accepts duplicate exact markers without interpreting shell data in body', async () => {
-    await writeFile(eventPath, JSON.stringify({ pull_request: { ...eventBase, body: '<!-- sdlc:pr v1 --> $(exit 7) <!-- sdlc:pr v1 -->' } }))
+    await writeFile(
+      eventPath,
+      JSON.stringify({ pull_request: { ...eventBase, body: '<!-- sdlc:pr v1 --> $(exit 7) <!-- sdlc:pr v1 -->' } }),
+    )
     expect((await invoke()).exitCode).toBe(0)
   })
 
@@ -89,7 +120,10 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.json.data.checks[3].status).toBe('pass')
   })
 
-  it.each([['exit 7', 'exited 7'], ['kill -TERM $$', 'terminated by SIGTERM']])('fails test command %s', async (command, message) => {
+  it.each([
+    ['exit 7', 'exited 7'],
+    ['kill -TERM $$', 'terminated by SIGTERM'],
+  ])('fails test command %s', async (command, message) => {
     env.SDLC_TEST_COMMAND = command
     const result = await invoke()
     expect(result.exitCode).toBe(1)
@@ -169,22 +203,41 @@ describe('REQ-CI-05, REQ-CONT-03 workflow contract', () => {
 describe('REQ-CI-05 protected-paths portable syntax and summary', () => {
   it('parses whitespace, CRLF, comments, filenames and portable globs', () => {
     expect(parseProtectedPaths(' # header\r\n\r\n .github/CODEOWNERS \r\nweb/e2e/**\r\nsrc/test?.js\n')).toEqual([
-      '.github/CODEOWNERS', 'web/e2e/**', 'src/test?.js',
+      '.github/CODEOWNERS',
+      'web/e2e/**',
+      'src/test?.js',
     ])
   })
-  it.each(['', '# comment', '/absolute', '../up', 'web/../up', './relative', 'two words', '!negate', 'a\\b', 'a\u0000b', 'a//b', '[invalid'])('rejects invalid entry %j', value => {
+  it.each([
+    '',
+    '# comment',
+    '/absolute',
+    '../up',
+    'web/../up',
+    './relative',
+    'two words',
+    '!negate',
+    'a\\b',
+    'a\u0000b',
+    'a//b',
+    '[invalid',
+  ])('rejects invalid entry %j', value => {
     expect(() => parseProtectedPaths(value)).toThrow()
   })
   it('escapes summary cells against HTML, pipe and newline injection', () => {
-    expect(renderSummary([{ name: '<script>', status: 'fail', message: 'a|b\nc&d' }])).toContain('| &lt;script&gt; | fail | a&#124;b c&amp;d |')
+    expect(renderSummary([{ name: '<script>', status: 'fail', message: 'a|b\nc&d' }])).toContain(
+      '| &lt;script&gt; | fail | a&#124;b c&amp;d |',
+    )
   })
 })
 
 describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
   /** Fake secret generated at test time; never a literal in the repo. */
-  const fakeSecret = () => `gh${'p'}_${[...Array(36)].map(() => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join('')}`
+  const fakeSecret = () =>
+    `gh${'p'}_${[...Array(36)].map(() => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join('')}`
   const body = '<!-- sdlc:pr v1 -->'
-  const set = (patch: Record<string, unknown>) => writeFile(eventPath, JSON.stringify({ pull_request: { ...eventBase, body, ...patch } }))
+  const set = (patch: Record<string, unknown>) =>
+    writeFile(eventPath, JSON.stringify({ pull_request: { ...eventBase, body, ...patch } }))
 
   it('passes a clean PR without any denylist configured', async () => {
     const result = await invoke()
@@ -197,14 +250,19 @@ describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
     const result = await invoke()
     expect(result.exitCode).toBe(1)
     expect(result.json.errors.join()).toMatch(/privacy-secrets: .*secret \(/)
-    expect(result.stdout + result.stderr + await readFile(summaryPath, 'utf8')).not.toContain(secret)
+    expect(result.stdout + result.stderr + (await readFile(summaryPath, 'utf8'))).not.toContain(secret)
   })
 
   it('fails on a secret in a commit message', async () => {
     const secret = fakeSecret()
-    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' }).trim()
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], {
+        cwd,
+        encoding: 'utf8',
+      }).trim()
     await writeFile(join(cwd, 'c.txt'), 'c\n')
-    git('add', 'c.txt'); git('commit', '-qm', `oops ${secret}`)
+    git('add', 'c.txt')
+    git('commit', '-qm', `oops ${secret}`)
     await set({ head: { sha: git('rev-parse', 'HEAD') } })
     const result = await invoke()
     expect(result.exitCode).toBe(1)
@@ -226,7 +284,11 @@ describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
     // Wrapper behaves like git on a foreign-owned tree: refuses unless safe.directory is passed with -c.
     const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
     await mkdir(join(cwd, 'strict-git'))
-    await writeFile(join(cwd, 'strict-git/git'), `#!/bin/sh\ncase "$*" in *"safe.directory=${cwd}"*) exec ${real} "$@";; esac\necho "fatal: detected dubious ownership" >&2\nexit 128\n`, { mode: 0o755 })
+    await writeFile(
+      join(cwd, 'strict-git/git'),
+      `#!/bin/sh\ncase "$*" in *"safe.directory=${cwd}"*) exec ${real} "$@";; esac\necho "fatal: detected dubious ownership" >&2\nexit 128\n`,
+      { mode: 0o755 },
+    )
     env.PATH = `${join(cwd, 'strict-git')}:${env.PATH}`
     const result = await invoke()
     expect(result.json.data.checks.find((c: { name: string }) => c.name === 'privacy-secrets').status).toBe('pass')

@@ -22,8 +22,11 @@ export function parseProtectedPaths(text: string): string[] {
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
-    if (!/^[A-Za-z0-9_.*?/@+-]+$/.test(line) || line.startsWith('/') ||
-        line.split('/').some(part => part === '..' || part === '.' || part === '')) {
+    if (
+      !/^[A-Za-z0-9_.*?/@+-]+$/.test(line) ||
+      line.startsWith('/') ||
+      line.split('/').some(part => part === '..' || part === '.' || part === '')
+    ) {
       throw new Error(`invalid protected-paths entry at line ${index + 1}`)
     }
     paths.push(line)
@@ -33,13 +36,18 @@ export function parseProtectedPaths(text: string): string[] {
 }
 
 function escapeCell(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    .replaceAll('|', '&#124;').replaceAll('\n', ' ')
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('|', '&#124;')
+    .replaceAll('\n', ' ')
 }
 
 export function renderSummary(checks: Check[]): string {
-  return `## SDLC S0 gate\n\n| Check | Result | Detail |\n| --- | --- | --- |\n${checks.map(check =>
-    `| ${escapeCell(check.name)} | ${escapeCell(check.status)} | ${escapeCell(check.message)} |`).join('\n')}\n`
+  return `## SDLC S0 gate\n\n| Check | Result | Detail |\n| --- | --- | --- |\n${checks
+    .map(check => `| ${escapeCell(check.name)} | ${escapeCell(check.status)} | ${escapeCell(check.message)} |`)
+    .join('\n')}\n`
 }
 
 /**
@@ -50,15 +58,19 @@ export function renderSummary(checks: Check[]): string {
 function runTests(command: string, context: CommandContext): Promise<{ ok: boolean; message: string }> {
   return new Promise(resolve => {
     const child = spawn('/bin/sh', ['-c', command], {
-      cwd: context.cwd, env: context.env, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: context.cwd,
+      env: context.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
     })
     child.stdout.on('data', chunk => context.stderr(chunk.toString()))
     child.stderr.on('data', chunk => context.stderr(chunk.toString()))
     child.on('error', () => resolve({ ok: false, message: 'test command could not start' }))
-    child.on('close', (code, signal) => resolve({
-      ok: code === 0 && signal === null,
-      message: signal ? `test command terminated by ${signal}` : `test command exited ${code}`,
-    }))
+    child.on('close', (code, signal) =>
+      resolve({
+        ok: code === 0 && signal === null,
+        message: signal ? `test command terminated by ${signal}` : `test command exited ${code}`,
+      }),
+    )
   })
 }
 
@@ -78,23 +90,47 @@ async function secretsCheck(context: CommandContext): Promise<Check> {
     const baseSha = dig(event, 'pull_request', 'base', 'sha')
     const headSha = dig(event, 'pull_request', 'head', 'sha')
     const hex = /^[0-9a-f]{40,64}$/
-    if (typeof title !== 'string' || typeof body !== 'string' || typeof baseSha !== 'string' || typeof headSha !== 'string' ||
-        !hex.test(baseSha) || !hex.test(headSha)) {
+    if (
+      typeof title !== 'string' ||
+      typeof body !== 'string' ||
+      typeof baseSha !== 'string' ||
+      typeof headSha !== 'string' ||
+      !hex.test(baseSha) ||
+      !hex.test(headSha)
+    ) {
       return { name, status: 'fail', message: 'PR event lacks title, body or base/head SHAs; cannot scan' }
     }
     let messages: string
     try {
-      messages = (await exec('git', ['-c', `safe.directory=${context.cwd}`, 'log', '--format=%B%n', `${baseSha}..${headSha}`, '--'], { cwd: context.cwd, env: context.env, maxBuffer: 64 * 1024 * 1024 })).stdout
-    } catch { return { name, status: 'fail', message: 'cannot read commit messages; checkout needs fetch-depth: 0' } }
+      messages = (
+        await exec(
+          'git',
+          ['-c', `safe.directory=${context.cwd}`, 'log', '--format=%B%n', `${baseSha}..${headSha}`, '--'],
+          { cwd: context.cwd, env: context.env, maxBuffer: 64 * 1024 * 1024 },
+        )
+      ).stdout
+    } catch {
+      return { name, status: 'fail', message: 'cannot read commit messages; checkout needs fetch-depth: 0' }
+    }
     const scope = await createScope(context, true)
     const findings = [
-      ...await scanText(title, 'title', scope), ...await scanText(body, 'body', scope),
-      ...await scanText(messages, 'commit-messages', scope),
+      ...(await scanText(title, 'title', scope)),
+      ...(await scanText(body, 'body', scope)),
+      ...(await scanText(messages, 'commit-messages', scope)),
     ]
-    if (findings.length) return { name, status: 'fail', message: `${findings.length} secret finding(s): ${findings.slice(0, 10).map(describeFinding).join('; ')}` }
+    if (findings.length)
+      return {
+        name,
+        status: 'fail',
+        message: `${findings.length} secret finding(s): ${findings.slice(0, 10).map(describeFinding).join('; ')}`,
+      }
     return { name, status: 'pass', message: 'no secrets in PR title, body or commit messages' }
   } catch (error) {
-    return { name, status: 'fail', message: error instanceof PrivacyError ? error.message : 'secret scan could not run; failing closed' }
+    return {
+      name,
+      status: 'fail',
+      message: error instanceof PrivacyError ? error.message : 'secret scan could not run; failing closed',
+    }
   }
 }
 
@@ -122,9 +158,12 @@ export async function run(args: string[], context: CommandContext) {
     const paths = parseProtectedPaths(await readFile(join(context.cwd, '.sdlc/protected-paths'), 'utf8'))
     checks.push({ name: 'protected-paths', status: 'pass', message: `${paths.length} valid paths (S0 syntax only)` })
   } catch (error) {
-    const message = error instanceof Error && error.message.startsWith('invalid protected-paths entry')
-      ? error.message : error instanceof Error && error.message === 'protected-paths must contain at least one path'
-        ? error.message : 'cannot read .sdlc/protected-paths'
+    const message =
+      error instanceof Error && error.message.startsWith('invalid protected-paths entry')
+        ? error.message
+        : error instanceof Error && error.message === 'protected-paths must contain at least one path'
+          ? error.message
+          : 'cannot read .sdlc/protected-paths'
     checks.push({ name: 'protected-paths', status: 'fail', message })
   }
 

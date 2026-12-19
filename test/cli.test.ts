@@ -1,4 +1,3 @@
-
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,8 +10,12 @@ import { failure, success } from '../src/lib/json.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 let home = ''
-beforeAll(async () => { home = await mkdtemp(join(tmpdir(), 'sdlc-cli-')) })
-afterAll(async () => { await rm(home, { recursive: true, force: true }) })
+beforeAll(async () => {
+  home = await mkdtemp(join(tmpdir(), 'sdlc-cli-'))
+})
+afterAll(async () => {
+  await rm(home, { recursive: true, force: true })
+})
 
 /**
  * Contract harness: later command suites register cases here or call runCli with
@@ -22,8 +25,15 @@ async function invoke(args: string[], options: Parameters<typeof runCli>[1] = {}
   let stdout = ''
   let stderr = ''
   const exitCode = await runCli(args, {
-    env: { HOME: home }, cwd: root, ...options,
-    stdout: text => { stdout += text }, stderr: text => { stderr += text },
+    env: { HOME: home },
+    cwd: root,
+    ...options,
+    stdout: text => {
+      stdout += text
+    },
+    stderr: text => {
+      stderr += text
+    },
   })
   return { exitCode, stdout, stderr }
 }
@@ -52,7 +62,9 @@ describe('REQ-SDLC-07 AC-1 help and routing', () => {
   })
 
   it('renders help/version without loading handlers', async () => {
-    const loadCommand = vi.fn(() => { throw new Error('must not load') })
+    const loadCommand = vi.fn(() => {
+      throw new Error('must not load')
+    })
     for (const args of [['--help'], ['token', '--help'], ['--version'], ['--help', '--json']]) {
       expect((await invoke(args, { loadCommand })).exitCode).toBe(0)
     }
@@ -60,14 +72,30 @@ describe('REQ-SDLC-07 AC-1 help and routing', () => {
   })
 
   it('accepts either order of global version and JSON flags', async () => {
-    for (const args of [['--version', '--json'], ['--json', '--version']]) {
+    for (const args of [
+      ['--version', '--json'],
+      ['--json', '--version'],
+    ]) {
       const result = await invoke(args)
       expect(result.exitCode).toBe(0)
-      expect(assertContract(result, 'sdlc').data.version).toBe(JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version)
+      expect(assertContract(result, 'sdlc').data.version).toBe(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version,
+      )
     }
   })
 
-  it.each([[], ['unknown'], ['--wat'], ['--help', '--wat'], ['unknown', '--help'], ['--version', 'extra'], ['token', '--version'], ['--wat', '--version'], ['--version', '--', 'extra'], ['--', '--version']])('rejects usage %j', async (...args) => {
+  it.each([
+    [],
+    ['unknown'],
+    ['--wat'],
+    ['--help', '--wat'],
+    ['unknown', '--help'],
+    ['--version', 'extra'],
+    ['token', '--version'],
+    ['--wat', '--version'],
+    ['--version', '--', 'extra'],
+    ['--', '--version'],
+  ])('rejects usage %j', async (...args) => {
     const result = await invoke(['--json', ...args])
     expect(result.exitCode).toBe(2)
     assertContract(result, args[0] && !args[0].startsWith('-') ? args[0] : 'sdlc')
@@ -97,7 +125,9 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
   for (const definition of commands.filter(command => command.slice === 'S0')) {
     it.each([0, 1, 2, 3] as const)(`${definition.name} preserves handler exit %i`, async exitCode => {
       const result = await invoke([definition.name, '--json'], {
-        loadCommand: async () => ({ run: () => exitCode === 0 ? success({ checked: true }) : failure('safe failure', exitCode) }),
+        loadCommand: async () => ({
+          run: () => (exitCode === 0 ? success({ checked: true }) : failure('safe failure', exitCode)),
+        }),
       })
       expect(result.exitCode).toBe(exitCode)
       assertContract(result, definition.name)
@@ -110,7 +140,10 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
       loadCommand: async () => ({ run }),
     })
     assertContract(result, 'pr')
-    expect(run).toHaveBeenCalledWith(['open', '--ticket', 'JAM-335'], expect.objectContaining({ json: true, cwd: root, env: { HOME: home } }))
+    expect(run).toHaveBeenCalledWith(
+      ['open', '--ticket', 'JAM-335'],
+      expect.objectContaining({ json: true, cwd: root, env: { HOME: home } }),
+    )
   })
 
   it('honors -- as the end of global options', async () => {
@@ -130,14 +163,24 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
 
   it('buffers human output for raw-token style handlers without extra JSON', async () => {
     const result = await invoke(['token', '--raw'], {
-      loadCommand: async () => ({ run: (_args: string[], context: CommandContext) => { context.stdout('RAW_SENTINEL\n'); return success(null) } }),
+      loadCommand: async () => ({
+        run: (_args: string[], context: CommandContext) => {
+          context.stdout('RAW_SENTINEL\n')
+          return success(null)
+        },
+      }),
     })
     expect(result).toEqual({ exitCode: 0, stdout: 'RAW_SENTINEL\n', stderr: '' })
   })
 
   it('blocks handler stdout in JSON mode before output can leak', async () => {
     const result = await invoke(['token', '--json'], {
-      loadCommand: async () => ({ run: (_args: string[], context: CommandContext) => { context.stdout('SECRET_SENTINEL'); return success(null) } }),
+      loadCommand: async () => ({
+        run: (_args: string[], context: CommandContext) => {
+          context.stdout('SECRET_SENTINEL')
+          return success(null)
+        },
+      }),
     })
     expect(result.exitCode).toBe(1)
     assertContract(result, 'token')
@@ -146,7 +189,12 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
 
   it('discards buffered output when handlers fail', async () => {
     const result = await invoke(['token'], {
-      loadCommand: async () => ({ run: (_args: string[], context: CommandContext) => { context.stdout('SECRET_SENTINEL'); return failure('refused') } }),
+      loadCommand: async () => ({
+        run: (_args: string[], context: CommandContext) => {
+          context.stdout('SECRET_SENTINEL')
+          return failure('refused')
+        },
+      }),
     })
     expect(result.stdout).toBe('')
     expect(result.exitCode).toBe(1)
@@ -161,7 +209,11 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
   it.each(['import', 'handler'])('sanitizes unexpected %s exceptions', async origin => {
     const loadCommand = async () => {
       if (origin === 'import') throw new Error('SECRET_SENTINEL')
-      return { run: () => { throw new Error('SECRET_SENTINEL') } }
+      return {
+        run: () => {
+          throw new Error('SECRET_SENTINEL')
+        },
+      }
     }
     const result = await invoke(['token', '--json'], { loadCommand })
     expect(result.exitCode).toBe(1)
@@ -170,7 +222,9 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
   })
 
   it.each([
-    null, {}, { data: null, errors: [], exitCode: 1 },
+    null,
+    {},
+    { data: null, errors: [], exitCode: 1 },
     { data: null, errors: ['bad'], exitCode: 0 },
     { data: null, errors: [new Error('secret')], exitCode: 2 },
     { data: undefined, errors: [], exitCode: 0 },

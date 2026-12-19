@@ -1,4 +1,3 @@
-
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
@@ -15,15 +14,23 @@ describe('REQ-SKILL-02 sdlc-build text contract (not runtime enforcement)', () =
   it('has valid required scalar frontmatter fields and substantive sections', () => {
     const match = /^---\n([^]*?)\n---\n\n# SDLC build worker\n/.exec(skill)
     expect(match).not.toBeNull()
-    const fields = Object.fromEntries((match?.[1] ?? '').split('\n').map((line) => {
-      const entry = /^([a-z]+): (.+)$/.exec(line)
-      expect(entry, `Invalid frontmatter line: ${line}`).not.toBeNull()
-      return [entry?.[1] ?? '', entry?.[2] ?? '']
-    }))
+    const fields = Object.fromEntries(
+      (match?.[1] ?? '').split('\n').map(line => {
+        const entry = /^([a-z]+): (.+)$/.exec(line)
+        expect(entry, `Invalid frontmatter line: ${line}`).not.toBeNull()
+        return [entry?.[1] ?? '', entry?.[2] ?? '']
+      }),
+    )
     expect(Object.keys(fields).sort()).toEqual(['description', 'name'])
     expect(fields.name).toBe('sdlc-build')
     expect(fields.description).toMatch(/^'[^'\n]+'$/)
-    for (const heading of ['Scope and preflight', 'Build and prove', 'Open and own the PR', 'Refusals', 'Installation and evidence boundaries']) {
+    for (const heading of [
+      'Scope and preflight',
+      'Build and prove',
+      'Open and own the PR',
+      'Refusals',
+      'Installation and evidence boundaries',
+    ]) {
       expect(section(heading).length).toBeGreaterThan(100)
     }
   })
@@ -53,7 +60,9 @@ describe('REQ-SKILL-02 sdlc-build text contract (not runtime enforcement)', () =
     expect(policy).toContain('`sdlc pr shepherd <n> --json` exits 0')
     expect(policy).toContain('every review thread has a reply and is resolved')
     expect(policy).toContain('missing or skipped required proof is not evidence that it ran')
-    expect(policy).toContain('Pending/timeout, red checks, a merge conflict, unreplied or unresolved threads or changes requested mean work is not complete')
+    expect(policy).toContain(
+      'Pending/timeout, red checks, a merge conflict, unreplied or unresolved threads or changes requested mean work is not complete',
+    )
     expect(policy).toContain('never weaken checks or dismiss reviews to get green')
   })
 
@@ -80,13 +89,21 @@ describe('REQ-SKILL-02 sdlc-build text contract (not runtime enforcement)', () =
   it('loads the skill in the dispatch spec itself and carries worker boundaries', () => {
     const spec = template.match(/```text\n([^]*?)\n```/)?.[1] ?? ''
     expect(spec.split('\n')[0]).toBe('Load skill sdlc-build.')
-    for (const field of ['Repository:', 'Ticket:', 'REQ IDs:', 'Branch:', 'Base:', 'Allowed paths:', 'Proof commands:']) {
+    for (const field of [
+      'Repository:',
+      'Ticket:',
+      'REQ IDs:',
+      'Branch:',
+      'Base:',
+      'Allowed paths:',
+      'Proof commands:',
+    ]) {
       expect(spec).toContain(field)
     }
     expect(spec).toContain('Open PRs only with sdlc pr. Never merge or enable auto-merge')
     expect(spec).toContain('Never edit locked paths or .github/workflows/**')
     expect(spec).toContain('sdlc pr shepherd <n> --json')
     expect(spec).toContain('all review\nthreads are replied to and resolved')
-    expect(spec).toContain('never use James\'s host token')
+    expect(spec).toContain("never use James's host token")
   })
 })

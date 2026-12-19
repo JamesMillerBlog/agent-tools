@@ -1,4 +1,3 @@
-
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -91,7 +90,11 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
       expect(result.stderr).toBe('')
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('Usage: sdlc <command> [options]')
-      const json = spawnSync(bin, ['status', '--json'], { cwd: tmpdir(), encoding: 'utf8', env: { ...process.env, HOME: app } })
+      const json = spawnSync(bin, ['status', '--json'], {
+        cwd: tmpdir(),
+        encoding: 'utf8',
+        env: { ...process.env, HOME: app },
+      })
       expect(json.stderr).toBe('')
       expect(JSON.parse(json.stdout).command).toBe('status')
     } finally {

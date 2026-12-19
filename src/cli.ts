@@ -38,10 +38,16 @@ export const commands = [
 export const help = `Usage: sdlc <command> [options]
 
 Shipped in S0:
-${commands.filter(command => command.slice === 'S0').map(command => `  ${command.name.padEnd(12)} ${command.description}`).join('\n')}
+${commands
+  .filter(command => command.slice === 'S0')
+  .map(command => `  ${command.name.padEnd(12)} ${command.description}`)
+  .join('\n')}
 
 Later slices:
-${commands.filter(command => command.slice !== 'S0').map(command => `  ${command.name.padEnd(12)} not yet (${command.slice})`).join('\n')}
+${commands
+  .filter(command => command.slice !== 'S0')
+  .map(command => `  ${command.name.padEnd(12)} not yet (${command.slice})`)
+  .join('\n')}
 
 Options:
   --help, -h   Show help without loading command modules
@@ -62,15 +68,26 @@ async function loadCommand(name: string): Promise<{ run?: CommandHandler }> {
  * Main entry, also the contract-test seam for future command implementations.
  * Inject loadCommand to exercise handler outcomes without network or secrets.
  */
-export async function runCli(argv: string[], options: {
-  cwd?: string
-  env?: NodeJS.ProcessEnv
-  stdout?: (text: string) => void
-  stderr?: (text: string) => void
-  loadCommand?: (name: string) => Promise<{ run?: CommandHandler }>
-} = {}): Promise<number> {
-  const stdout = options.stdout ?? (text => { process.stdout.write(text) })
-  const stderr = options.stderr ?? (text => { process.stderr.write(text) })
+export async function runCli(
+  argv: string[],
+  options: {
+    cwd?: string
+    env?: NodeJS.ProcessEnv
+    stdout?: (text: string) => void
+    stderr?: (text: string) => void
+    loadCommand?: (name: string) => Promise<{ run?: CommandHandler }>
+  } = {},
+): Promise<number> {
+  const stdout =
+    options.stdout ??
+    (text => {
+      process.stdout.write(text)
+    })
+  const stderr =
+    options.stderr ??
+    (text => {
+      process.stderr.write(text)
+    })
   const separator = argv.indexOf('--')
   const globalArgs = separator === -1 ? argv : argv.slice(0, separator)
   const json = globalArgs.includes('--json')
@@ -132,7 +149,9 @@ export async function runCli(argv: string[], options: {
     }
     let handlerOutput = ''
     const result = await module.run(args.slice(1), {
-      json, cwd: options.cwd ?? process.cwd(), env: options.env ?? process.env,
+      json,
+      cwd: options.cwd ?? process.cwd(),
+      env: options.env ?? process.env,
       stdout: (text: string) => {
         if (json) throw new Error('JSON stdout belongs to router')
         handlerOutput += text

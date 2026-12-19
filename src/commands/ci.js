@@ -70,7 +70,9 @@ function runTests(command, context) {
 /**
  * Secrets-only privacy scan (gitleaks, no denylist) of PR title, body and commit
  * messages. Fails closed: missing gitleaks, unreadable event or git failure fail.
- * Needs a checkout with the base..head history (fetch-depth: 0).
+ * Needs a checkout with the base..head history (fetch-depth: 0). The container
+ * user may not own the runner-provided checkout, so git is told to trust cwd
+ * (otherwise git refuses with "dubious ownership" and the gate fails closed).
  * @param {import('../cli.js').CommandContext} context
  * @returns {Promise<{name: string, status: string, message: string}>}
  */
@@ -84,7 +86,7 @@ async function secretsCheck(context) {
     }
     let messages
     try {
-      messages = (await exec('git', ['log', '--format=%B%n', `${pr.base.sha}..${pr.head.sha}`, '--'], { cwd: context.cwd, env: context.env, maxBuffer: 64 * 1024 * 1024 })).stdout
+      messages = (await exec('git', ['-c', `safe.directory=${context.cwd}`, 'log', '--format=%B%n', `${pr.base.sha}..${pr.head.sha}`, '--'], { cwd: context.cwd, env: context.env, maxBuffer: 64 * 1024 * 1024 })).stdout
     } catch { return { name, status: 'fail', message: 'cannot read commit messages; checkout needs fetch-depth: 0' } }
     const scope = await createScope(context, true)
     const findings = [

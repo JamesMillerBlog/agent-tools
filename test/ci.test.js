@@ -221,6 +221,16 @@ describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
     expect(result.json.errors.join()).toContain('gitleaks not found')
   })
 
+  it('trusts a checkout owned by another user (git dubious ownership in the container)', async () => {
+    // Wrapper behaves like git on a foreign-owned tree: refuses unless safe.directory is passed with -c.
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+    await mkdir(join(cwd, 'strict-git'))
+    await writeFile(join(cwd, 'strict-git/git'), `#!/bin/sh\ncase "$*" in *"safe.directory=${cwd}"*) exec ${real} "$@";; esac\necho "fatal: detected dubious ownership" >&2\nexit 128\n`, { mode: 0o755 })
+    env.PATH = `${join(cwd, 'strict-git')}:${env.PATH}`
+    const result = await invoke()
+    expect(result.json.data.checks.find((/** @type {any} */ c) => c.name === 'privacy-secrets').status).toBe('pass')
+  })
+
   it('fails closed on unreadable history (bad SHAs)', async () => {
     await set({ base: { sha: 'f'.repeat(40) } })
     const result = await invoke()

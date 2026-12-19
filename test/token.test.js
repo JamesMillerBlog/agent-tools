@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli.js'
-import { appManifest, createAppJwt, mintInstallationToken, openAppManifest, PERMISSIONS, run, runProcess, storeKey } from '../src/commands/token.js'
+import { appManifest, assertAllowedRepo, createAppJwt, keychainPem, mintInstallationToken, openAppManifest, PERMISSIONS, run, runProcess, storeKey } from '../src/commands/token.js'
 
 // Ephemeral test key only. No private key fixtures or real credentials on disk.
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -31,6 +31,13 @@ beforeEach(async () => {
 afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 const configFile = () => join(env.XDG_CONFIG_HOME, 'sdlc/config.json')
 async function configure() { return run(['configure', '--app-id', '123', '--installation-id', '456'], context) }
+/** @param {unknown} repos */
+async function allowRepos(repos) {
+  const current = JSON.parse(await readFile(configFile(), 'utf8').catch(() => '{}'))
+  await mkdir(join(env.XDG_CONFIG_HOME, 'sdlc'), { recursive: true })
+  await writeFile(configFile(), JSON.stringify(repos === undefined ? current : { ...current, allowed_repos: repos }))
+}
+async function mintReady() { await configure(); await allowRepos(['JamesMillerBlog/blog', 'JamesMillerBlog/agent-tools']) }
 async function mintDependencies(change = {}) {
   const installation = await fixture('installation')
   const response = { ...await fixture('token'), token: fakeToken, ...change }
@@ -78,7 +85,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   })
 
   it('REQ-SDLC-07 real router emits raw token only and rejects raw JSON with stubbed host services', async () => {
-    await configure()
+    await mintReady()
     const dependencies = await mintDependencies()
     let output = ''
     let errorOutput = ''
@@ -120,6 +127,43 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     expect((await run(['mint', '--repo', repo], context)).exitCode).toBe(2)
   })
 
+  it.each(['JamesMillerBlog/welsh-app', 'JamesMillerBlog/blog-content', 'Other/blog'])('refuses repo %s outside allowed_repos before Keychain or network', async repo => {
+    await mintReady()
+    const dependencies = await mintDependencies()
+    const result = await run(['mint', '--repo', repo], context, dependencies)
+    expect(result).toEqual({ data: null, errors: [`Refusing to mint for ${repo}: not in allowed_repos; add only repos that pass sdlc setup-repo --check`], exitCode: 1 })
+    expect(dependencies.processRunner).not.toHaveBeenCalled()
+    expect(dependencies.fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it.each([[undefined], [[]], ['JamesMillerBlog/blog'], [[42]], [null]])('fails closed when allowed_repos is missing, empty or malformed (%j)', async repos => {
+    await configure()
+    await allowRepos(repos)
+    const dependencies = await mintDependencies()
+    const result = await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)
+    expect(result).toEqual({ data: null, errors: ['Refusing to mint for JamesMillerBlog/blog: SDLC config has no allowed_repos list (fails closed)'], exitCode: 1 })
+    expect(dependencies.processRunner).not.toHaveBeenCalled()
+    expect(dependencies.fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('matches allowed_repos case-insensitively and allows agent-tools', async () => {
+    expect(() => assertAllowedRepo('jamesmillerblog/BLOG', ['JamesMillerBlog/blog'])).not.toThrow()
+    await mintReady()
+    const dependencies = await mintDependencies({ repositories: [{ full_name: 'JamesMillerBlog/agent-tools' }] })
+    const result = await run(['mint', '--repo', 'JamesMillerBlog/agent-tools'], context, dependencies)
+    expect(result.exitCode).toBe(0)
+  })
+
+  it('decodes the hex form Keychain prints for multiline PEM secrets', async () => {
+    const hex = Buffer.from(pem).toString('hex')
+    expect(keychainPem(`${hex}\n`)).toBe(pem)
+    expect(keychainPem(`${pem}\n`)).toBe(pem.trim())
+    await mintReady()
+    const dependencies = await mintDependencies()
+    dependencies.processRunner.mockResolvedValue(`${hex}\n`)
+    expect((await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)).exitCode).toBe(0)
+  })
+
   it('signs standard RS256 JWT with bounded claims and test key', () => {
     const jwt = createAppJwt('123', pem, now)
     const [header, claims, signature] = jwt.split('.')
@@ -129,7 +173,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   })
 
   it('checks installation owner/App, then requests exactly one repo and permissions', async () => {
-    await configure()
+    await mintReady()
     const dependencies = await mintDependencies()
     const result = await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)
     expect(result).toEqual({ data: { token_expires_at: '2030-01-01T01:00:00Z', repo: 'JamesMillerBlog/blog', permissions: expectedPermissions }, errors: [], exitCode: 0 })
@@ -147,21 +191,21 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   })
 
   it('raw is explicit, never combined with JSON, and returns no printable data', async () => {
-    await configure()
+    await mintReady()
     const result = await run(['mint', '--repo', 'JamesMillerBlog/blog', '--raw'], { ...context, json: false }, await mintDependencies())
     expect(stdout.write).toHaveBeenCalledExactlyOnceWith(`${fakeToken}\n`)
     expect(result).toEqual({ data: null, errors: [], exitCode: 0 })
   })
 
   it('exposes token only through host helper for tmpfs delivery', async () => {
-    await configure()
+    await mintReady()
     const result = await mintInstallationToken('JamesMillerBlog/blog', { ...await mintDependencies(), env })
     expect(result.token === fakeToken).toBe(true)
     expect(stdout.write).not.toHaveBeenCalled()
   })
 
   it('rejects wrong installation owner before minting', async () => {
-    await configure()
+    await mintReady()
     const dependencies = await mintDependencies()
     dependencies.fetchImpl.mockImplementationOnce(async () => Response.json({ app_id: 123, account: { login: 'other' } }))
     const result = await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)
@@ -176,12 +220,12 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     { repositories: [{ full_name: 'JamesMillerBlog/blog' }, { full_name: 'JamesMillerBlog/agent-tools' }] },
     { token: '' },
   ])('fails closed on invalid or overbroad mint response %j', async change => {
-    await configure()
+    await mintReady()
     expect((await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, await mintDependencies(change))).exitCode).toBe(1)
   })
 
   it.each([403, 404, 422, 500])('never echoes GitHub error bodies (HTTP %i)', async status => {
-    await configure()
+    await mintReady()
     const dependencies = await mintDependencies()
     dependencies.fetchImpl.mockImplementation(async () => new Response(`${pem} ${fakeToken}`, { status }))
     const result = await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)
@@ -189,7 +233,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   })
 
   it('redacts malformed key, JSON, network and Keychain failures', async () => {
-    await configure()
+    await mintReady()
     let dependencies = await mintDependencies()
     dependencies.processRunner.mockResolvedValue('invalid-private-key')
     expect((await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)).errors).toEqual(['Worker App private key must be a valid RSA PEM'])
@@ -203,7 +247,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   })
 
   it('fails clearly off macOS without invoking subprocesses', async () => {
-    await configure()
+    await mintReady()
     const dependencies = { ...await mintDependencies(), platform: 'linux' }
     expect((await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)).errors).toEqual(['Worker token minting requires macOS Keychain'])
     expect(dependencies.processRunner).not.toHaveBeenCalled()

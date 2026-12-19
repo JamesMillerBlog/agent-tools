@@ -126,6 +126,31 @@ async function saveConfig(path, updates) {
   return config
 }
 
+/**
+ * The App installation may cover more repositories than are SDLC-ready. Mint
+ * only for repos James listed in config `allowed_repos` (repos that passed
+ * `sdlc setup-repo --check`). Missing, empty or malformed lists fail closed.
+ * @param {string} repo @param {unknown} allowed
+ */
+export function assertAllowedRepo(repo, allowed) {
+  if (!Array.isArray(allowed) || allowed.length === 0 || !allowed.every(entry => typeof entry === 'string')) {
+    throw new TokenError(`Refusing to mint for ${repo}: SDLC config has no allowed_repos list (fails closed)`)
+  }
+  if (!allowed.some(entry => entry.toLowerCase() === repo.toLowerCase())) {
+    throw new TokenError(`Refusing to mint for ${repo}: not in allowed_repos; add only repos that pass sdlc setup-repo --check`)
+  }
+}
+
+/**
+ * `security find-generic-password -w` prints hex when the stored secret is not
+ * plain printable text, as with the multiline PEM saved via `-X`.
+ * @param {string} raw
+ */
+export function keychainPem(raw) {
+  const value = raw.trim()
+  return /^(?:[0-9a-f]{2})+$/i.test(value) ? Buffer.from(value, 'hex').toString('utf8') : value
+}
+
 /** @param {string} appId @param {string} pem @param {number} now */
 export function createAppJwt(appId, pem, now) {
   try {
@@ -171,6 +196,7 @@ export async function mintInstallationToken(repo, options = {}) {
   const [owner, name] = repo.split('/')
   if (name === '.' || name === '..') throw new TokenError('Invalid repository name', 2)
   const config = await loadConfig(configPath(options.env))
+  assertAllowedRepo(repo, config.allowed_repos)
   const appId = positiveId(config.app_id, 'Configured app_id')
   const installationId = positiveId(config.installation_id, 'Configured installation_id')
   if ((options.platform ?? process.platform) !== 'darwin') throw new TokenError('Worker token minting requires macOS Keychain')
@@ -179,7 +205,7 @@ export async function mintInstallationToken(repo, options = {}) {
   try { pem = await processRunner('/usr/bin/security', ['find-generic-password', '-s', SERVICE, '-a', ACCOUNT, '-w']) }
   catch { throw new TokenError('Cannot read worker App key from macOS Keychain') }
   const now = (options.now || Date.now)()
-  const jwt = createAppJwt(appId, pem, now)
+  const jwt = createAppJwt(appId, keychainPem(pem), now)
   // Validate installation owner, since access_tokens accepts repository names,
   // not owner/name pairs. Never silently mint for a different owner's repo.
   const installation = await apiRequest(`/app/installations/${installationId}`, {

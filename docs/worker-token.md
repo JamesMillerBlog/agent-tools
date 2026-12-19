@@ -71,6 +71,27 @@ as decimal strings. These IDs are not secrets. Keychain uses service
 `sdlc-worker-app-key`, account `JamesMillerBlog`. Mint/registration require macOS;
 printing manifests and configuring IDs do not.
 
+## Repository allowlist
+
+The App installation can cover more repositories than are SDLC-ready (for
+example blog-content and welsh-app). `mint` therefore refuses any repository
+not listed in config `allowed_repos`, before it reads the Keychain or calls
+GitHub, and exits 1 with `Refusing to mint for owner/repo: not in allowed_repos`.
+A missing, empty or malformed list fails closed for every repository.
+
+Add a repository only after `sdlc setup-repo --check` passes for it. Edit the
+config by hand (keep mode 0600); `configure` and registration preserve the list:
+
+```json
+{
+  "app_id": "123",
+  "installation_id": "456",
+  "allowed_repos": ["JamesMillerBlog/blog", "JamesMillerBlog/agent-tools"]
+}
+```
+
+Matching is case-insensitive on the exact `owner/repo`.
+
 Normal mint output contains **metadata only**:
 
 ```json

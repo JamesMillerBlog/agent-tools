@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "include": ["src", "test", "vitest.config.ts"],
+  "coverage": { "statements": 88, "branches": 84, "functions": 84, "lines": 91 }
+}

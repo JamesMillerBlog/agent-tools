@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // @ts-check
+// Node refuses native .ts under node_modules, so tsx (a runtime dependency) loads the sources.
+import { register } from 'tsx/esm/api'
 
-import { runCli } from '../src/cli.js'
+register({ tsconfig: false })
+const { runCli } = await import('../src/cli.ts')
 
 process.exitCode = await runCli(process.argv.slice(2))

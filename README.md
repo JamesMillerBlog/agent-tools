@@ -12,8 +12,14 @@ exit code 2 until S0-T2 replaces it. Do not run placeholder shell/config files.
 `image.lock` intentionally has no digest until S0-T6 builds an image.
 No license is granted by this skeleton.
 
-Runtime target: Node.js 22, plain ESM JavaScript with JSDoc and `// @ts-check`.
-No build step or runtime dependencies. Vitest is the only development dependency.
+Runtime target: Node.js 22 (`engines` is `>=22.18 <23`). Source is migrating to strict,
+erasable-syntax TypeScript with no build step. `pnpm typecheck` runs `tsc --noEmit`;
+`src/lib/*.ts` are converted and the rest follows.
+
+`tsx` is a runtime dependency. Node refuses to strip types from files under
+`node_modules`, so `bin/sdlc` registers tsx's ESM loader (`tsx/esm/api`) before it
+imports the sources. That keeps `sdlc` installable the normal way, including from git
+and under `node_modules`. Tests and `tsc` do not need it.
 
 ```sh
   pnpm install --frozen-lockfile --ignore-scripts
@@ -21,22 +27,23 @@ No build step or runtime dependencies. Vitest is the only development dependency
 ```
 
 pnpm is the only package manager: `packageManager` pins `pnpm@10.33.2` and
-`pnpm-lock.yaml` pins dependencies. CI and the image use Node.js 22 (`engines`
-is `>=22.18 <23`). Install `sdlc` by cloning this repository and symlinking
-`bin/sdlc` into a directory on `PATH` (`ln -s "$PWD/bin/sdlc" <dir>/sdlc`).
-Do not install it as a package dependency (never from inside `node_modules`):
-the later TypeScript sources cannot load from there. Host validation versions are recorded
+`pnpm-lock.yaml` pins dependencies. The published file set is limited by `files`
+in `package.json`. Host validation versions are recorded
 in the pull request rather than implied to match the target runtime.
+
+## Code standards
+
+`sdlc check [--only <name,...>] [--json]` runs strict `tsc`, ESLint (`typescript-eslint` strictTypeChecked), Prettier and a coverage floor with the shared presets in `presets/`. It is opt-in per repository: without `.sdlc/check.json` it reports `not opted in` and exits 0. A repo may only tighten the presets through `.sdlc/check.json`; `sdlc check` rejects any loosening (lower coverage, preset rules changed, a looser tsconfig). `sdlc ci gate` runs the same checks as its `code-standards` row.
 
 ## Layout and next owners
 
-- `bin/sdlc`, `src/cli.js`, `src/lib/json.js`, `src/commands/status.js`: T2 CLI core.
-- `src/commands/token.js`, `docs/worker-token.md`: T3a worker identity tooling.
-- `src/commands/pr.js`, `src/lib/github.js`: T4 PR tooling.
-- `src/commands/setup-repo.js`, `templates/repo/`, `rules/`: T5 adoption kit.
+- `bin/sdlc`, `src/cli.ts`, `src/lib/json.ts`, `src/commands/status.ts`: T2 CLI core.
+- `src/commands/token.ts`, `docs/worker-token.md`: T3a worker identity tooling.
+- `src/commands/pr.ts`, `src/lib/github.ts`: T4 PR tooling.
+- `src/commands/setup-repo.ts`, `templates/repo/`, `rules/`: T5 adoption kit.
 - `image/`, `image.lock`, `recipes/mac-docker/entrypoint.sh`: T6 container image.
-- `.github/workflows/`, `src/commands/ci.js`: T7 reusable gate.
-- `recipes/mac-docker/`, `src/commands/recipe.js`, `orca.yaml`: T8 recipe.
+- `.github/workflows/`, `src/commands/ci.ts`: T7 reusable gate.
+- `recipes/mac-docker/`, `src/commands/recipe.ts`, `orca.yaml`: T8 recipe.
 - `skills/sdlc-build/SKILL.md`: T9 worker skill.
 - `grant-page/`: S3 placeholder, no server or signing implementation.
 - `test/fixtures/`, `test/golden/`: later test fixtures and golden outputs.

@@ -1,0 +1,6 @@
+{
+  "item": "required check sdlc / gate",
+  "type": "required_status_checks",
+  "parameter": "required_status_checks",
+  "value": []
+}

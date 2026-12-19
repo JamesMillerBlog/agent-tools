@@ -1,0 +1,5 @@
+web/e2e/**
+.github/workflows/**
+.github/CODEOWNERS
+.sdlc/**
+orca.yaml

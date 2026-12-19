@@ -1,0 +1,9 @@
+environmentRecipes:
+  - id: mac-docker
+    name: Mac Docker
+    create: sdlc recipe create mac-docker
+    destroy: sdlc recipe destroy mac-docker
+    timeoutSeconds:
+      create: 900
+      destroy: 120
+    passEnv: ['SDLC_*']

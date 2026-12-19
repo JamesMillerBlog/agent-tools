@@ -13,7 +13,7 @@ Until publication, explicitly set `SDLC_IMAGE=sdlc-local` for local proof only.
 Configure the worker App with `sdlc token configure` as described in
 [worker-token.md](worker-token.md). Install the App on the selected repository.
 The host mints a repository-scoped token using `mintInstallationToken` from
-`src/commands/token.js`. No host `gh` token is read or sent into Docker.
+`src/commands/token.ts`. No host `gh` token is read or sent into Docker.
 The OpenCode key comes from Keychain service `sdlc-opencode-api-key`.
 
 ```sh

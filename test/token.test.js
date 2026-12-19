@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { runCli } from '../src/cli.js'
-import { appManifest, assertAllowedRepo, createAppJwt, keychainPem, mintInstallationToken, openAppManifest, PERMISSIONS, run, runProcess, storeKey } from '../src/commands/token.js'
+import { runCli } from '../src/cli.ts'
+import { appManifest, assertAllowedRepo, createAppJwt, keychainPem, mintInstallationToken, openAppManifest, PERMISSIONS, run, runProcess, storeKey } from '../src/commands/token.ts'
 
 // Ephemeral test key only. No private key fixtures or real credentials on disk.
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })

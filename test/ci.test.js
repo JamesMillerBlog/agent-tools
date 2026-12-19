@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { runCli } from '../src/cli.js'
-import { parseProtectedPaths, renderSummary } from '../src/commands/ci.js'
+import { runCli } from '../src/cli.ts'
+import { parseProtectedPaths, renderSummary } from '../src/commands/ci.ts'
 
 /** @type {string} */
 let cwd

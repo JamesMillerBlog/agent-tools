@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { commands, help, runCli } from '../src/cli.js'
+import { commands, help, runCli } from '../src/cli.ts'
 import { failure, success } from '../src/lib/json.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -85,7 +85,7 @@ describe('REQ-SDLC-07 AC-1 help and routing', () => {
 
 describe('REQ-SDLC-07 AC-2 command contract registration', () => {
   // Every CLI command is registered, including unshipped commands. New commands
-  // belong in src/cli.js commands and get this contract check automatically.
+  // belong in src/cli.ts commands and get this contract check automatically.
   it.each(commands)('$name always returns a JSON envelope', async ({ name, slice }) => {
     const result = await invoke([name, '--json'])
     const json = assertContract(result, name)
@@ -181,7 +181,7 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
     { data: () => {}, errors: [], exitCode: 0 },
   ])('fails closed on malformed handler result %#', async value => {
     const result = await invoke(['ci', '--json'], {
-      loadCommand: async () => ({ run: /** @type {import('../src/cli.js').CommandHandler} */ (() => value) }),
+      loadCommand: async () => ({ run: /** @type {import('../src/cli.ts').CommandHandler} */ (() => value) }),
     })
     expect(result.exitCode).toBe(1)
     expect(assertContract(result, 'ci').errors).toEqual(['invalid command result'])

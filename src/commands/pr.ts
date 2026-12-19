@@ -1,19 +1,24 @@
-// @ts-check
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
+import type { CommandContext } from '../cli.ts'
 import { createGitHub, GitHubError, readToken } from '../lib/github.ts'
-import { failure, success } from '../lib/json.ts'
+import type { ReviewThread } from '../lib/github.ts'
+import { dig, failure, success } from '../lib/json.ts'
+import type { CommandResult } from '../lib/json.ts'
 import { createScope, describeFinding, PrivacyError, scanHistory, scanText } from '../lib/privacy.ts'
+import type { Finding } from '../lib/privacy.ts'
 
 const exec = promisify(execFile)
+type GitHubApi = ReturnType<typeof createGitHub>
+type Check = { name: string; status: string; conclusion: string | null }
 const MARKER = '<!-- sdlc:pr v1 -->'
 const END = '<!-- /sdlc:pr -->'
 class UsageError extends Error {}
 class PrivacyRefusal extends Error {
-  /** @param {import('../lib/privacy.ts').Finding[]} findings */
-  constructor(findings) {
+  readonly findings: Finding[]
+  constructor(findings: Finding[]) {
     super(`privacy gate refused: ${findings.slice(0, 20).map(describeFinding).join('; ')}`)
     this.findings = findings
   }
@@ -23,12 +28,13 @@ class PrivacyRefusal extends Error {
  * Privacy gate: secrets (gitleaks) and private terms over everything this command
  * would publish: title, body, proof files, and the commits it pushes. Fails closed.
  * Findings carry locations only, never matched text.
- * @param {import('../cli.js').CommandContext} ctx
- * @param {{title?: string, body?: string, proofs?: {name: string, content: Buffer}[], revs?: string[]}} input
  */
-export async function privacyScan(ctx, input) {
+export async function privacyScan(
+  ctx: CommandContext,
+  input: { title?: string; body?: string; proofs?: { name: string; content: Buffer }[]; revs?: string[] },
+): Promise<void> {
   const scope = await createScope(ctx, false)
-  const findings = []
+  const findings: Finding[] = []
   if (input.title !== undefined) findings.push(...await scanText(input.title, 'title', scope))
   if (input.body !== undefined) findings.push(...await scanText(input.body, 'body', scope))
   for (const proof of input.proofs ?? []) findings.push(...(await scanText(proof.content, 'proof', scope)).map(finding => ({ ...finding, file: finding.file ?? 'proof' })))
@@ -36,33 +42,36 @@ export async function privacyScan(ctx, input) {
   if (findings.length) throw new PrivacyRefusal(findings)
 }
 
-/** @param {string[]} args @param {import('../cli.js').CommandContext} ctx */
-async function git(args, ctx) {
+async function git(args: string[], ctx: CommandContext): Promise<string> {
   try { return (await exec('git', args, { cwd: ctx.cwd, env: ctx.env, timeout: 120_000 })).stdout.trim() }
   catch { throw new GitHubError('Git command failed; check branch and origin access') }
 }
 
-/** @param {string[]} args */
-function parse(args) {
+type Options = {
+  action: 'open' | 'shepherd'; number: number; ticket: string; reqs: string[]; proofs: string[]
+  base: string; title: string; wait: boolean; timeout: number; interval: number
+}
+
+function parse(args: string[]): Options {
   const [action, ...rest] = args
-  if (!['open', 'shepherd'].includes(action)) throw new UsageError('Usage: sdlc pr open --ticket JAM-123 --reqs REQ-... [--proof file ...] [--base branch] [--title text] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]')
-  const options = { action, number: 0, ticket: '', reqs: /** @type {string[]} */ ([]), proofs: /** @type {string[]} */ ([]), base: '', title: '', wait: false, timeout: 600, interval: 10 }
+  if (action !== 'open' && action !== 'shepherd') throw new UsageError('Usage: sdlc pr open --ticket JAM-123 --reqs REQ-... [--proof file ...] [--base branch] [--title text] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]')
+  const options: Options = { action, number: 0, ticket: '', reqs: [], proofs: [], base: '', title: '', wait: false, timeout: 600, interval: 10 }
   if (action === 'shepherd') {
     const number = rest.shift()
     if (!/^[1-9]\d*$/.test(number ?? '') || !Number.isSafeInteger(Number(number))) throw new UsageError('PR number must be a positive integer')
     options.number = Number(number)
   }
-  const seen = new Set()
+  const seen = new Set<string>()
   for (let i = 0; i < rest.length; i++) {
-    const flag = rest[i]
+    const flag = rest[i] ?? ''
     if (flag === '--wait' && action === 'open' && !seen.has(flag)) { options.wait = true; seen.add(flag); continue }
     const allowed = action === 'open' ? ['--ticket', '--reqs', '--proof', '--base', '--title', '--timeout', '--interval'] : ['--timeout', '--interval']
     if (!allowed.includes(flag) || (seen.has(flag) && !['--proof', '--reqs'].includes(flag))) throw new UsageError('Unknown or repeated PR option')
     seen.add(flag)
-    const values = []
-    while (i + 1 < rest.length && !rest[i + 1].startsWith('--')) values.push(rest[++i])
+    const values: string[] = []
+    for (let next = rest[i + 1]; next !== undefined && !next.startsWith('--'); next = rest[i + 1]) { values.push(next); i++ }
     if (!values.length || (!['--reqs', '--proof'].includes(flag) && values.length !== 1)) throw new UsageError('PR option requires a value')
-    const value = values[0]
+    const value = values[0] ?? ''
     if (flag === '--reqs') options.reqs.push(...values.flatMap(item => item.split(',')))
     else if (flag === '--proof') options.proofs.push(...values)
     else if (flag === '--ticket') options.ticket = value
@@ -77,10 +86,8 @@ function parse(args) {
   return options
 }
 
-/** Retain all repository-authored headings/text outside one managed section.
- * @param {string} template @param {string} ticket @param {string[]} reqs @param {string[]} proofs
- */
-export function renderBody(template, ticket, reqs, proofs) {
+/** Retain all repository-authored headings/text outside one managed section. */
+export function renderBody(template: string, ticket: string, reqs: string[], proofs: string[]): string {
   const starts = template.split(MARKER).length - 1
   const ends = template.split(END).length - 1
   if (starts > 1 || ends > 1 || ends > starts || (ends && template.indexOf(END) < template.indexOf(MARKER))) throw new UsageError('Malformed or duplicate SDLC template markers')
@@ -93,38 +100,36 @@ export function renderBody(template, ticket, reqs, proofs) {
   return template.slice(0, start) + section + template.slice(template.indexOf(END) + END.length)
 }
 
-/** @param {string} remote */
-function repository(remote) {
+function repository(remote: string) {
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(remote)
-  if (!match) throw new UsageError('origin must be a credential-free github.com repository URL')
-  return { owner: match[1], name: match[2], repo: `${match[1]}/${match[2]}` }
+  const [, owner, name] = match ?? []
+  if (!owner || !name) throw new UsageError('origin must be a credential-free github.com repository URL')
+  return { owner, name, repo: `${owner}/${name}` }
 }
 
-/** @param {any} value */
-function sha(value) {
+function sha(value: unknown): string {
   if (typeof value !== 'string' || !/^[0-9a-f]{40,64}$/.test(value)) throw new GitHubError('Incomplete GitHub SHA response')
   return value
 }
 
-/** @param {ReturnType<typeof createGitHub>} api @param {string} repo @param {number} number @param {{name:string, content:Buffer}[]} proofs */
-async function uploadProofs(api, repo, number, proofs) {
+async function uploadProofs(api: GitHubApi, repo: string, number: number, proofs: { name: string; content: Buffer }[]): Promise<string[]> {
   if (!proofs.length) return []
   const root = `/repos/${repo}/git`
-  let parent
-  let tree
+  let parent: string | undefined
+  let tree: string | undefined
   try {
     const ref = await api.request('GET', `${root}/ref/heads/sdlc-proofs`)
-    parent = sha(ref?.object?.sha)
+    parent = sha(dig(ref, 'object', 'sha'))
   } catch (error) { if (!(error instanceof GitHubError) || error.status !== 404) throw error }
-  if (parent) tree = sha((await api.request('GET', `${root}/commits/${parent}`))?.tree?.sha)
-  const entries = []
+  if (parent) tree = sha(dig(await api.request('GET', `${root}/commits/${parent}`), 'tree', 'sha'))
+  const entries: { path: string; mode: string; type: string; sha: string }[] = []
   for (const proof of proofs) {
     const blob = await api.request('POST', `${root}/blobs`, { content: proof.content.toString('base64'), encoding: 'base64' })
-    entries.push({ path: `${number}/${proof.name}`, mode: '100644', type: 'blob', sha: sha(blob?.sha) })
+    entries.push({ path: `${number}/${proof.name}`, mode: '100644', type: 'blob', sha: sha(dig(blob, 'sha')) })
   }
   const createdTree = await api.request('POST', `${root}/trees`, { ...(tree ? { base_tree: tree } : {}), tree: entries })
-  const commit = await api.request('POST', `${root}/commits`, { message: `Proofs for PR #${number}`, tree: sha(createdTree?.sha), parents: parent ? [parent] : [] })
-  const commitSha = sha(commit?.sha)
+  const commit = await api.request('POST', `${root}/commits`, { message: `Proofs for PR #${number}`, tree: sha(dig(createdTree, 'sha')), parents: parent ? [parent] : [] })
+  const commitSha = sha(dig(commit, 'sha'))
   if (parent) await api.request('PATCH', `${root}/refs/heads/sdlc-proofs`, { sha: commitSha, force: false })
   else await api.request('POST', `${root}/refs`, { ref: 'refs/heads/sdlc-proofs', sha: commitSha })
   return proofs.map(proof => `https://github.com/${repo}/blob/${commitSha}/${number}/${encodeURIComponent(proof.name)}`)
@@ -133,16 +138,15 @@ async function uploadProofs(api, repo, number, proofs) {
 /**
  * Latest decisive review per reviewer. COMMENTED and PENDING never change a verdict;
  * APPROVED and DISMISSED clear an earlier CHANGES_REQUESTED. API order is chronological.
- * @param {any[]} reviews @returns {string[]}
  */
-function changesRequestedBy(reviews) {
-  /** @type {Map<string, string>} */
-  const latest = new Map()
+function changesRequestedBy(reviews: unknown[]): string[] {
+  const latest = new Map<string, string>()
   for (const review of reviews) {
-    if (typeof review?.state !== 'string') throw new GitHubError('Incomplete GitHub review response')
-    const login = review?.user?.login
-    if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) continue
-    latest.set(typeof login === 'string' ? login : 'unknown', review.state)
+    const state = dig(review, 'state')
+    if (typeof state !== 'string') throw new GitHubError('Incomplete GitHub review response')
+    const login = dig(review, 'user', 'login')
+    if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(state)) continue
+    latest.set(typeof login === 'string' ? login : 'unknown', state)
   }
   return [...latest].filter(([, state]) => state === 'CHANGES_REQUESTED').map(([login]) => login)
 }
@@ -150,10 +154,9 @@ function changesRequestedBy(reviews) {
 /**
  * A thread is outstanding when unresolved, or resolved without any reply: someone other
  * than the opener commented, or the PR author opened it themselves.
- * @param {any[]} threads @param {string} author
  */
-function outstandingThreads(threads, author) {
-  const out = []
+function outstandingThreads(threads: ReviewThread[], author: string): { url: string; reason: string }[] {
+  const out: { url: string; reason: string }[] = []
   for (const thread of threads) {
     const comments = thread.comments.nodes
     const url = comments[0]?.url ?? 'unknown'
@@ -165,34 +168,43 @@ function outstandingThreads(threads, author) {
   return out
 }
 
-/** @param {ReturnType<typeof createGitHub>} api @param {{owner:string,name:string,repo:string}} repo @param {ReturnType<typeof parse>} options @param {{now:()=>number,sleep:(ms:number)=>Promise<void>}} clock */
-async function shepherd(api, repo, options, clock) {
+async function shepherd(
+  api: GitHubApi, repo: { owner: string; name: string; repo: string }, options: Options,
+  clock: { now: () => number; sleep: (ms: number) => Promise<void> },
+): Promise<CommandResult> {
   const deadline = clock.now() + options.timeout * 1000
   while (true) {
     const pr = await api.request('GET', `/repos/${repo.repo}/pulls/${options.number}`)
-    const head = sha(pr?.head?.sha)
-    if (pr?.state !== 'open') return failure('PR is not open', 1, { number: options.number })
+    const head = sha(dig(pr, 'head', 'sha'))
+    if (dig(pr, 'state') !== 'open') return failure('PR is not open', 1, { number: options.number })
     const runs = await api.pages(`/repos/${repo.repo}/commits/${head}/check-runs?filter=latest`, 'check_runs')
     const statuses = await api.pages(`/repos/${repo.repo}/commits/${head}/statuses`)
     const threads = await api.reviewThreads(repo.owner, repo.name, options.number)
     const reviews = await api.reviews(repo.repo, options.number)
-    const checks = runs.map(check => {
-      if (typeof check?.name !== 'string' || !['queued', 'in_progress', 'completed', 'waiting', 'requested', 'pending'].includes(check?.status)) throw new GitHubError('Incomplete GitHub check response')
-      return { name: check.name, status: check.status, conclusion: check.conclusion ?? null }
+    const checks = runs.map((check): Check => {
+      const name = dig(check, 'name')
+      const status = dig(check, 'status')
+      const conclusion = dig(check, 'conclusion')
+      if (typeof name !== 'string' || typeof status !== 'string' || !['queued', 'in_progress', 'completed', 'waiting', 'requested', 'pending'].includes(status)) throw new GitHubError('Incomplete GitHub check response')
+      return { name, status, conclusion: typeof conclusion === 'string' ? conclusion : null }
     })
-    const contexts = new Set()
-    for (const status of statuses) {
-      if (typeof status?.context !== 'string' || !['pending', 'success', 'failure', 'error'].includes(status?.state)) throw new GitHubError('Incomplete GitHub status response')
-      if (contexts.has(status.context)) continue // API is newest first.
-      contexts.add(status.context)
-      checks.push({ name: status.context, status: status.state === 'pending' ? 'pending' : 'completed', conclusion: status.state === 'pending' ? null : status.state })
+    const contexts = new Set<string>()
+    for (const entry of statuses) {
+      const context = dig(entry, 'context')
+      const state = dig(entry, 'state')
+      if (typeof context !== 'string' || typeof state !== 'string' || !['pending', 'success', 'failure', 'error'].includes(state)) throw new GitHubError('Incomplete GitHub status response')
+      if (contexts.has(context)) continue // API is newest first.
+      contexts.add(context)
+      checks.push({ name: context, status: state === 'pending' ? 'pending' : 'completed', conclusion: state === 'pending' ? null : state })
     }
     const unresolved = threads.filter(thread => !thread.isResolved).length
-    const failedChecks = checks.filter(check => check.status === 'completed' && !['success', 'neutral', 'skipped'].includes(check.conclusion)).map(check => check.name)
+    const failedChecks = checks.filter(check => check.status === 'completed' && !(check.conclusion !== null && ['success', 'neutral', 'skipped'].includes(check.conclusion))).map(check => check.name)
     const pendingChecks = checks.filter(check => check.status !== 'completed').map(check => check.name)
-    const conflict = pr?.mergeable === false || pr?.mergeable_state === 'dirty'
-    const mergeUnknown = !conflict && pr?.mergeable !== true
-    const author = typeof pr?.user?.login === 'string' ? pr.user.login : ''
+    const mergeableState = dig(pr, 'mergeable_state')
+    const conflict = dig(pr, 'mergeable') === false || mergeableState === 'dirty'
+    const mergeUnknown = !conflict && dig(pr, 'mergeable') !== true
+    const login = dig(pr, 'user', 'login')
+    const author = typeof login === 'string' ? login : ''
     const unfinishedThreads = outstandingThreads(threads, author)
     const changesRequested = changesRequestedBy(reviews)
     const data = {
@@ -201,13 +213,13 @@ async function shepherd(api, repo, options, clock) {
     }
     // Recheck head after collecting all APIs; never certify a previous commit.
     const current = await api.request('GET', `/repos/${repo.repo}/pulls/${options.number}`)
-    if (current?.state !== 'open') return failure('PR is not open', 1, data)
-    const changed = sha(current?.head?.sha) !== head
+    if (dig(current, 'state') !== 'open') return failure('PR is not open', 1, data)
+    const changed = sha(dig(current, 'head', 'sha')) !== head
     data.headChanged = changed
     if (!changed) {
-      const problems = []
+      const problems: string[] = []
       if (failedChecks.length) problems.push(`failed checks: ${failedChecks.join(', ')}`)
-      if (conflict) problems.push(`merge conflict (${pr?.mergeable_state ?? 'dirty'})`)
+      if (conflict) problems.push(`merge conflict (${typeof mergeableState === 'string' ? mergeableState : 'dirty'})`)
       if (unfinishedThreads.length) problems.push(`threads needing reply/resolution: ${unfinishedThreads.map(thread => `${thread.url} (${thread.reason})`).join(', ')}`)
       if (changesRequested.length) problems.push(`changes requested by: ${changesRequested.join(', ')}`)
       if (problems.length) return failure(`PR not ready: ${problems.join('; ')}`, 1, data)
@@ -220,13 +232,16 @@ async function shepherd(api, repo, options, clock) {
 
 /**
  * Test seams keep GitHub fully stubbed and clocks deterministic.
- * @param {string[]} args
- * @param {import('../cli.js').CommandContext} ctx
- * @param {{privacy?:typeof privacyScan, fetchImpl?:typeof fetch, readTokenFile?:(path:string,encoding:'utf8')=>Promise<string>, git?:(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>, now?:()=>number, sleep?:(ms:number)=>Promise<void>}} [dependencies]
- * @returns {Promise<import('../lib/json.ts').CommandResult>}
  */
-export async function run(args, ctx, dependencies = {}) {
-  let opened = null
+export async function run(args: string[], ctx: CommandContext, dependencies: {
+  privacy?: typeof privacyScan
+  fetchImpl?: typeof fetch
+  readTokenFile?: (path: string, encoding: 'utf8') => Promise<string>
+  git?: (args: string[], ctx: CommandContext) => Promise<string>
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+} = {}): Promise<CommandResult> {
+  let opened: { number: number; url: string } | null = null
   try {
     const options = parse(args)
     const runGit = dependencies.git ?? git
@@ -236,16 +251,17 @@ export async function run(args, ctx, dependencies = {}) {
       const branch = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], ctx)
       if (!branch || ['main', 'master', 'sdlc-proofs'].includes(branch)) throw new UsageError('Open PRs from a non-default feature branch, not detached HEAD')
       const metadata = await api.request('GET', `/repos/${repo.repo}`)
-      const base = options.base || metadata?.default_branch
-      if (typeof base !== 'string' || !base || base === branch || branch === metadata?.default_branch) throw new UsageError('PR needs distinct feature and base branches')
+      const defaultBranch = dig(metadata, 'default_branch')
+      const base = options.base || defaultBranch
+      if (typeof base !== 'string' || !base || base === branch || branch === defaultBranch) throw new UsageError('PR needs distinct feature and base branches')
       const title = options.title || await runGit(['log', '-1', '--format=%s'], ctx)
       if (!title.trim()) throw new UsageError('PR title is required')
-      let template
+      let template: string
       try { template = await readFile(resolve(ctx.cwd, '.github/pull_request_template.md'), 'utf8') }
       catch { throw new UsageError('Repository .github/pull_request_template.md is required') }
       const body = renderBody(template, options.ticket, options.reqs, [])
-      const proofs = []
-      const names = new Set()
+      const proofs: { name: string; content: Buffer }[] = []
+      const names = new Set<string>()
       for (const path of options.proofs) {
         const name = basename(path)
         if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name) || names.has(name)) throw new UsageError('Proof filenames must be unique, safe basenames')
@@ -256,7 +272,7 @@ export async function run(args, ctx, dependencies = {}) {
       }
       // Refuse before anything leaves this machine: push, title, body, proofs.
       const gate = dependencies.privacy ?? privacyScan
-      let revs = ['HEAD']
+      let revs: string[] = ['HEAD']
       try { await runGit(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], ctx); revs = [`origin/${base}..HEAD`] } catch { /* unknown base: scan all of HEAD */ }
       await gate(ctx, { title, body, proofs, revs })
       const existing = await api.pages(`/repos/${repo.repo}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${branch}`)}&base=${encodeURIComponent(base)}`)
@@ -273,19 +289,21 @@ export async function run(args, ctx, dependencies = {}) {
           existing.push(pr)
         }
       }
-      if (!Number.isSafeInteger(pr?.number) || pr.number <= 0) throw new GitHubError('Incomplete GitHub pull request response')
-      opened = { number: pr.number, url: `https://github.com/${repo.repo}/pull/${pr.number}` }
+      const number = dig(pr, 'number')
+      if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0) throw new GitHubError('Incomplete GitHub pull request response')
+      opened = { number, url: `https://github.com/${repo.repo}/pull/${number}` }
       // Existing PR prose is authoritative; replace only its managed section.
-      const source = existing.length ? pr.body : template
+      const prBody = dig(pr, 'body')
+      const source = existing.length ? prBody : template
       if (typeof source !== 'string') throw new GitHubError('Incomplete GitHub pull request body')
-      const links = await uploadProofs(api, repo.repo, pr.number, proofs)
+      const links = await uploadProofs(api, repo.repo, number, proofs)
       const filled = renderBody(source, options.ticket, options.reqs, links)
-      if (filled !== pr.body) await gate(ctx, { body: filled })
-      if (filled !== pr.body) await api.request('PATCH', `/repos/${repo.repo}/pulls/${pr.number}`, { body: filled })
+      if (filled !== prBody) await gate(ctx, { body: filled })
+      if (filled !== prBody) await api.request('PATCH', `/repos/${repo.repo}/pulls/${number}`, { body: filled })
       if (!options.wait) return success({ ...opened, proofs: links })
-      options.number = pr.number
+      options.number = number
     }
-    return await shepherd(api, repo, options, { now: dependencies.now ?? Date.now, sleep: dependencies.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))) })
+    return await shepherd(api, repo, options, { now: dependencies.now ?? Date.now, sleep: dependencies.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms))) })
   } catch (error) {
     if (error instanceof PrivacyRefusal) return failure(error.message, 1, { ...(opened ?? {}), findings: error.findings })
     if (error instanceof PrivacyError) return failure(error.message, 1, opened)

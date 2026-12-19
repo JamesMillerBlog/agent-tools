@@ -9,8 +9,8 @@ import {
   run,
   SECRET_WRITE,
   updateKnownHosts,
-} from "../src/commands/recipe.js";
-import { runCli } from "../src/cli.js";
+} from "../src/commands/recipe.ts";
+import { runCli } from "../src/cli.ts";
 
 const ID = "a".repeat(64);
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest";

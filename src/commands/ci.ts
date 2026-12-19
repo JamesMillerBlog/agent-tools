@@ -1,24 +1,24 @@
-// @ts-check
 import { appendFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { failure, success } from '../lib/json.ts'
+import type { CommandContext } from '../cli.ts'
+import { dig, failure, success } from '../lib/json.ts'
 import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.ts'
 
 const exec = promisify(execFile)
 
 const marker = '<!-- sdlc:pr v1 -->'
 
+type Check = { name: string; status: string; message: string }
+
 /**
  * S0 portable glob-list format: one repo-relative path/glob per line. Blank
  * lines and whole-line # comments are ignored. This only validates the list;
  * protected-file change enforcement belongs to S2 (REQ-CI-01).
- * @param {string} text
- * @returns {string[]}
  */
-export function parseProtectedPaths(text) {
-  const paths = []
+export function parseProtectedPaths(text: string): string[] {
+  const paths: string[] = []
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
@@ -32,14 +32,12 @@ export function parseProtectedPaths(text) {
   return paths
 }
 
-/** @param {string} value */
-function escapeCell(value) {
+function escapeCell(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     .replaceAll('|', '&#124;').replaceAll('\n', ' ')
 }
 
-/** @param {{name: string, status: string, message: string}[]} checks */
-export function renderSummary(checks) {
+export function renderSummary(checks: Check[]): string {
   return `## SDLC S0 gate\n\n| Check | Result | Detail |\n| --- | --- | --- |\n${checks.map(check =>
     `| ${escapeCell(check.name)} | ${escapeCell(check.status)} | ${escapeCell(check.message)} |`).join('\n')}\n`
 }
@@ -48,11 +46,8 @@ export function renderSummary(checks) {
  * Shell syntax is intentional: SDLC_TEST_COMMAND is trusted, reviewed workflow
  * configuration, never PR body/branch data. Child output goes to stderr, leaving
  * stdout exclusively to the router's JSON contract.
- * @param {string} command
- * @param {import('../cli.js').CommandContext} context
- * @returns {Promise<{ok: boolean, message: string}>}
  */
-function runTests(command, context) {
+function runTests(command: string, context: CommandContext): Promise<{ ok: boolean; message: string }> {
   return new Promise(resolve => {
     const child = spawn('/bin/sh', ['-c', command], {
       cwd: context.cwd, env: context.env, stdio: ['ignore', 'pipe', 'pipe'],
@@ -73,24 +68,27 @@ function runTests(command, context) {
  * Needs a checkout with the base..head history (fetch-depth: 0). The container
  * user may not own the runner-provided checkout, so git is told to trust cwd
  * (otherwise git refuses with "dubious ownership" and the gate fails closed).
- * @param {import('../cli.js').CommandContext} context
- * @returns {Promise<{name: string, status: string, message: string}>}
  */
-async function secretsCheck(context) {
+async function secretsCheck(context: CommandContext): Promise<Check> {
   const name = 'privacy-secrets'
   try {
-    const pr = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request
+    const event: unknown = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))
+    const title = dig(event, 'pull_request', 'title')
+    const body = dig(event, 'pull_request', 'body')
+    const baseSha = dig(event, 'pull_request', 'base', 'sha')
+    const headSha = dig(event, 'pull_request', 'head', 'sha')
     const hex = /^[0-9a-f]{40,64}$/
-    if (typeof pr?.title !== 'string' || typeof pr?.body !== 'string' || !hex.test(pr?.base?.sha ?? '') || !hex.test(pr?.head?.sha ?? '')) {
+    if (typeof title !== 'string' || typeof body !== 'string' || typeof baseSha !== 'string' || typeof headSha !== 'string' ||
+        !hex.test(baseSha) || !hex.test(headSha)) {
       return { name, status: 'fail', message: 'PR event lacks title, body or base/head SHAs; cannot scan' }
     }
-    let messages
+    let messages: string
     try {
-      messages = (await exec('git', ['-c', `safe.directory=${context.cwd}`, 'log', '--format=%B%n', `${pr.base.sha}..${pr.head.sha}`, '--'], { cwd: context.cwd, env: context.env, maxBuffer: 64 * 1024 * 1024 })).stdout
+      messages = (await exec('git', ['-c', `safe.directory=${context.cwd}`, 'log', '--format=%B%n', `${baseSha}..${headSha}`, '--'], { cwd: context.cwd, env: context.env, maxBuffer: 64 * 1024 * 1024 })).stdout
     } catch { return { name, status: 'fail', message: 'cannot read commit messages; checkout needs fetch-depth: 0' } }
     const scope = await createScope(context, true)
     const findings = [
-      ...await scanText(pr.title, 'title', scope), ...await scanText(pr.body, 'body', scope),
+      ...await scanText(title, 'title', scope), ...await scanText(body, 'body', scope),
       ...await scanText(messages, 'commit-messages', scope),
     ]
     if (findings.length) return { name, status: 'fail', message: `${findings.length} secret finding(s): ${findings.slice(0, 10).map(describeFinding).join('; ')}` }
@@ -101,19 +99,17 @@ async function secretsCheck(context) {
 }
 
 /**
- * Automatically registered by src/cli.js's ci -> commands/ci.js loader.
+ * Automatically registered by src/cli.ts's ci -> commands/ci.ts loader.
  * PR body comes only from the Actions event file, never shell interpolation.
  * S0 marker semantics: exact v1 literal anywhere in body; duplicates harmless.
- * @param {string[]} args
- * @param {import('../cli.js').CommandContext} context
  */
-export async function run(args, context) {
+export async function run(args: string[], context: CommandContext) {
   if (args.length !== 1 || args[0] !== 'gate') return failure('usage: sdlc ci gate [--json]', 2)
-  /** @type {{name: string, status: string, message: string}[]} */
-  const checks = []
+  const checks: Check[] = []
   try {
-    const event = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))
-    if (!event || typeof event.pull_request?.body !== 'string' || !event.pull_request.body.includes(marker)) {
+    const event: unknown = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))
+    const body = dig(event, 'pull_request', 'body')
+    if (!event || typeof body !== 'string' || !body.includes(marker)) {
       checks.push({ name: 'pr-marker', status: 'fail', message: `PR body must contain ${marker}; use sdlc pr` })
     } else {
       checks.push({ name: 'pr-marker', status: 'pass', message: 'sdlc PR marker present' })

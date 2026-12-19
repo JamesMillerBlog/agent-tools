@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { dig } from './json.ts'
 
 export class GitHubError extends Error {
   readonly status: number
@@ -24,24 +25,14 @@ export async function readToken(
 export type ReviewComment = { url: string; author?: { login?: string } | null }
 export type ReviewThread = { isResolved: boolean; comments: { nodes: ReviewComment[] } }
 
-/** Walk plain-object keys; anything that is not an object ends the walk with undefined. */
-function get(value: unknown, ...keys: string[]): unknown {
-  let current = value
-  for (const key of keys) {
-    if (!current || typeof current !== 'object') return undefined
-    current = Reflect.get(current, key)
-  }
-  return current
-}
-
 function isReviewThread(node: unknown): node is ReviewThread {
-  const comments = get(node, 'comments', 'nodes')
-  return typeof get(node, 'isResolved') === 'boolean' && Array.isArray(comments) &&
-    comments.every(comment => typeof get(comment, 'url') === 'string')
+  const comments = dig(node, 'comments', 'nodes')
+  return typeof dig(node, 'isResolved') === 'boolean' && Array.isArray(comments) &&
+    comments.every(comment => typeof dig(comment, 'url') === 'string')
 }
 
 /** Fixed GitHub origin prevents credentials following caller-controlled URLs. */
-export function createGitHub({ token, fetchImpl = fetch }: { token: string; fetchImpl?: typeof fetch }) {
+export function createGitHub({ token, fetchImpl = fetch }: { token: string; fetchImpl?: typeof fetch | undefined }) {
   async function request(method: string, path: string, body?: unknown): Promise<unknown> {
     if (!/^\/(repos\/|graphql$)/.test(path)) throw new GitHubError('Invalid GitHub API path')
     let response
@@ -60,7 +51,7 @@ export function createGitHub({ token, fetchImpl = fetch }: { token: string; fetc
     const result: unknown[] = []
     for (let page = 1; page <= 1000; page++) {
       const data = await request('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`)
-      const items = key ? get(data, key) : data
+      const items = key ? dig(data, key) : data
       if (!Array.isArray(items)) throw new GitHubError('Incomplete GitHub list response')
       result.push(...items)
       if (items.length < 100) return result
@@ -79,17 +70,17 @@ export function createGitHub({ token, fetchImpl = fetch }: { token: string; fetc
           } }
         }`, variables: { owner, name, number, cursor },
       })
-      const connection = get(data, 'data', 'repository', 'pullRequest', 'reviewThreads')
-      const errors = get(data, 'errors')
-      const nodes = get(connection, 'nodes')
-      const hasNextPage = get(connection, 'pageInfo', 'hasNextPage')
+      const connection = dig(data, 'data', 'repository', 'pullRequest', 'reviewThreads')
+      const errors = dig(data, 'errors')
+      const nodes = dig(connection, 'nodes')
+      const hasNextPage = dig(connection, 'pageInfo', 'hasNextPage')
       if (((Array.isArray(errors) || typeof errors === 'string') && errors.length > 0) || !Array.isArray(nodes) ||
           typeof hasNextPage !== 'boolean' || !nodes.every(isReviewThread)) {
         throw new GitHubError('Incomplete GitHub review thread response')
       }
       threads.push(...nodes)
       if (!hasNextPage) return threads
-      const next = get(connection, 'pageInfo', 'endCursor')
+      const next = dig(connection, 'pageInfo', 'endCursor')
       if (typeof next !== 'string' || !next || seen.has(next)) throw new GitHubError('Invalid GitHub review pagination')
       cursor = next
       seen.add(next)

@@ -2,9 +2,9 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { run as runPr, renderBody } from '../src/commands/pr.js'
+import { run as runPr, renderBody } from '../src/commands/pr.ts'
 import { createGitHub, readToken } from '../src/lib/github.ts'
-import { runCli } from '../src/cli.js'
+import { runCli } from '../src/cli.ts'
 
 // Existing suites exercise PR flow only; privacy has its own suite (privacy.test.js)
 // plus the pr integration cases at the end of this file.
@@ -19,7 +19,7 @@ const missingToken = async () => { throw Object.assign(new Error('not found'), {
 /** @template T @param {T|null|undefined} value @returns {T} */
 function required(value) { if (value == null) throw new Error('Expected fixture value'); return value }
 
-const git = vi.fn(async (/** @type {string[]} */ args, /** @type {import('../src/cli.js').CommandContext} */ _context) => {
+const git = vi.fn(async (/** @type {string[]} */ args, /** @type {import('../src/cli.ts').CommandContext} */ _context) => {
   if (args[0] === 'remote') return 'git@github.com:owner/repo.git'
   if (args[0] === 'symbolic-ref') return 'feature/demo'
   if (args[0] === 'log') return 'feat: example'

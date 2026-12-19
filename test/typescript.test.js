@@ -1,6 +1,6 @@
 // @ts-check
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -11,6 +11,13 @@ const tsc = `${root}/node_modules/typescript/bin/tsc`
 /** @param {string[]} args @param {string} [cwd] */
 function runTsc(args, cwd = root) {
   return spawnSync(process.execPath, [tsc, ...args], { cwd, encoding: 'utf8' })
+}
+
+/** @param {string} dir @returns {string[]} */
+function filesUnder(dir) {
+  return readdirSync(`${root}/${dir}`, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? filesUnder(`${dir}/${entry.name}`) : [`${dir}/${entry.name}`],
+  )
 }
 
 describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
@@ -100,4 +107,46 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   }, 180_000)
+
+  it('has no JavaScript left under src', () => {
+    expect(filesUnder('src').filter(file => /\.(js|mjs|cjs)$/.test(file))).toEqual([])
+  })
+
+  it('carries real types, not JSDoc type annotations', () => {
+    const offenders = []
+    for (const file of filesUnder('src').filter(name => name.endsWith('.ts'))) {
+      const text = readFileSync(`${root}/${file}`, 'utf8')
+      if (/@ts-check|@typedef|@param\s*\{|@returns?\s*\{|@type\s*\{/.test(text)) offenders.push(file)
+    }
+    expect(offenders).toEqual([])
+  })
+
+  it('keeps bin/sdlc a tiny JS shim that registers tsx and loads src/cli.ts', () => {
+    const shim = readFileSync(`${root}/bin/sdlc`, 'utf8')
+    expect(shim).toContain("from 'tsx/esm/api'")
+    expect(shim).toContain("import('../src/cli.ts')")
+    expect(shim.trim().split('\n').length).toBeLessThanOrEqual(10)
+  })
+
+  it('prints help with exit 0 and empty stderr', () => {
+    const result = spawnSync(process.execPath, [`${root}/bin/sdlc`, '--help'], { cwd: root, encoding: 'utf8' })
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(result.stdout).toContain('Usage: sdlc <command> [options]')
+  })
+
+  it.each(['pr', 'setup-repo', 'recipe', 'token', 'ci', 'privacy', 'status'])(
+    '%s --help --json exits 0 with one JSON envelope',
+    command => {
+      const result = spawnSync(process.execPath, [`${root}/bin/sdlc`, command, '--help', '--json'], {
+        cwd: root,
+        encoding: 'utf8',
+      })
+      expect(result.status).toBe(0)
+      expect(result.stderr).toBe('')
+      const envelope = JSON.parse(result.stdout)
+      expect(envelope.ok).toBe(true)
+      expect(envelope.command).toBe(command)
+    },
+  )
 })

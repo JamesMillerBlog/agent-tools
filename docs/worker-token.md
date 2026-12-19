@@ -109,7 +109,7 @@ and replacing that tmpfs file; do not print the helper's returned object.
 
 ## Router and recipe integration
 
-`src/commands/token.js` exports `run(args, {json,cwd,env,stdout,stderr})`, returning
+`src/commands/token.ts` exports `run(args, {json,cwd,env,stdout,stderr})`, returning
 `{data, errors: string[], exitCode}`. T2's router removes `--json` and owns the
 standard JSON envelope. Exit 0 means success, 1 operational failure, 2 usage error.
 `--raw` writes through the `context.stdout(text)` function, then returns null data.

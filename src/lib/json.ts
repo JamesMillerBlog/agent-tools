@@ -25,6 +25,21 @@ export function isCommandResult(value: unknown): value is CommandResult {
     (exitCode === 0 ? errors.length === 0 : errors.length > 0)
 }
 
+/** Walk plain-object keys; anything that is not an object ends the walk with undefined. */
+export function dig(value: unknown, ...keys: string[]): unknown {
+  let current = value
+  for (const key of keys) {
+    if (!current || typeof current !== 'object') return undefined
+    current = Reflect.get(current, key)
+  }
+  return current
+}
+
+/** The value itself when it is an array, otherwise an empty array. */
+export function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
 export function envelope(command: string, result: CommandResult) {
   return { ok: result.exitCode === 0, command, data: result.data, errors: result.errors }
 }

@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as childProcess from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { run, paths, unifiedDiff } from '../src/commands/setup-repo.js'
-import { runCli } from '../src/cli.js'
+import { run, paths, unifiedDiff } from '../src/commands/setup-repo.ts'
+import { runCli } from '../src/cli.ts'
 
 vi.mock('node:child_process', async importOriginal => {
   const actual = /** @type {typeof import('node:child_process')} */ (await importOriginal())

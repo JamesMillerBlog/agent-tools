@@ -4,6 +4,6 @@
 import { register } from 'tsx/esm/api'
 
 register({ tsconfig: false })
-const { runCli } = await import('../src/cli.js')
+const { runCli } = await import('../src/cli.ts')
 
 process.exitCode = await runCli(process.argv.slice(2))

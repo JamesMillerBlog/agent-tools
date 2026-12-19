@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { dig } from './json.ts'
 
 /**
  * Privacy gate library. Two detectors:
@@ -121,10 +122,10 @@ async function gitleaks(args: string[], scope: Scope, where: string, input?: str
     try { parsed = JSON.parse(await readFile(report, 'utf8')) } catch { throw new PrivacyError('gitleaks report unreadable; refusing (fail closed)') }
     if (!Array.isArray(parsed) || !parsed.length) throw new PrivacyError('gitleaks report invalid; refusing (fail closed)')
     return parsed.map((item: unknown): Finding => {
-      const file: unknown = field(item, 'File')
-      const commit: unknown = field(item, 'Commit')
-      const line: unknown = field(item, 'StartLine')
-      const rule: unknown = field(item, 'RuleID')
+      const file: unknown = dig(item, 'File')
+      const commit: unknown = dig(item, 'Commit')
+      const line: unknown = dig(item, 'StartLine')
+      const rule: unknown = dig(item, 'RuleID')
       return {
         kind: 'secret', where,
         ...(typeof file === 'string' && file ? { file: safePath(file, scope.terms) } : {}),
@@ -134,11 +135,6 @@ async function gitleaks(args: string[], scope: Scope, where: string, input?: str
       }
     })
   } finally { await rm(dir, { recursive: true, force: true }) }
-}
-
-/** Property of an unknown value, or undefined when it is not an object. */
-function field(value: unknown, key: string): unknown {
-  return value && typeof value === 'object' ? Reflect.get(value, key) : undefined
 }
 
 async function git(args: string[], scope: Scope): Promise<string> {

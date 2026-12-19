@@ -1,10 +1,11 @@
-// @ts-check
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import type { CommandContext } from '../cli.ts'
 import { failure, success } from '../lib/json.ts'
 import { createScope, describeFinding, PrivacyError, scanHistory, scanStaged, scanText } from '../lib/privacy.ts'
+import type { Finding } from '../lib/privacy.ts'
 
 const exec = promisify(execFile)
 const HOOK_MARK = '# sdlc-privacy-hook v1'
@@ -24,17 +25,14 @@ const HOOKS = {
 
 class UsageError extends Error {}
 
-/** @param {string[]} args @param {string[]} valued @param {string[]} flags */
-function parseOptions(args, valued, flags) {
-  /** @type {Record<string, string | boolean>} */
-  const options = {}
-  /** @type {string[]} */
-  const positional = []
+function parseOptions(args: string[], valued: string[], flags: string[]) {
+  const options: Record<string, string | boolean> = {}
+  const positional: string[] = []
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i]
+    const arg = args[i] ?? ''
     if (valued.includes(arg)) {
       if (arg in options || i + 1 >= args.length) throw new UsageError(`bad or repeated ${arg}`)
-      options[arg] = args[++i]
+      options[arg] = args[++i] ?? ''
     } else if (flags.includes(arg)) {
       if (arg in options) throw new UsageError(`repeated ${arg}`)
       options[arg] = true
@@ -44,35 +42,30 @@ function parseOptions(args, valued, flags) {
   return { options, positional }
 }
 
-/** @param {import('../lib/privacy.ts').Finding[]} findings @param {number} sources */
-function report(findings, sources) {
+function report(findings: Finding[], sources: number) {
   if (!findings.length) return success({ clean: true, findings: [], sources })
   return failure(`privacy scan refused: ${findings.length} finding(s); ${findings.slice(0, 20).map(describeFinding).join('; ')}`, 1, { clean: false, findings, sources })
 }
 
-/** @param {NodeJS.ReadableStream} stream */
-async function readAll(stream) {
-  /** @type {Buffer[]} */
-  const chunks = []
+async function readAll(stream: NodeJS.ReadableStream): Promise<Buffer> {
+  const chunks: Buffer[] = []
   for await (const chunk of stream) chunks.push(Buffer.from(chunk))
   return Buffer.concat(chunks)
 }
 
-/** @param {string} cwd @param {NodeJS.ProcessEnv} env @param {string} path */
-async function gitPath(cwd, env, path) {
+async function gitPath(cwd: string, env: NodeJS.ProcessEnv, path: string): Promise<string> {
   try { return resolve(cwd, (await exec('git', ['rev-parse', '--git-path', path], { cwd, env })).stdout.trim()) }
   catch { throw new PrivacyError('not a git repository') }
 }
 
-/** @param {import('../cli.js').CommandContext} context @param {boolean} force */
-async function installHooks(context, force) {
+async function installHooks(context: CommandContext, force: boolean) {
   const dir = await gitPath(context.cwd, context.env, 'hooks')
   await mkdir(dir, { recursive: true })
-  const written = []
+  const written: string[] = []
   // Check every target first so a foreign hook never leaves a partial install.
   for (const name of Object.keys(HOOKS)) {
     const target = resolve(dir, name)
-    let existing = null
+    let existing: Awaited<ReturnType<typeof lstat>> | null = null
     try { existing = await lstat(target) } catch { /* absent */ }
     if (existing && !force && !(existing.isFile() && (await readFile(target, 'utf8')).includes(HOOK_MARK))) {
       throw new PrivacyError(`${name} hook exists and is not an sdlc hook; use --force to replace it`)
@@ -89,15 +82,10 @@ async function installHooks(context, force) {
   return { hooksDir: dir, installed: written }
 }
 
-/**
- * @param {string[]} args
- * @param {import('../cli.js').CommandContext} context
- * @param {{stdin?: NodeJS.ReadableStream}} [dependencies]
- */
-export async function run(args, context, dependencies = {}) {
+export async function run(args: string[], context: CommandContext, dependencies: { stdin?: NodeJS.ReadableStream } = {}) {
   try {
     const [sub, ...rest] = args
-    if (!['scan-staged', 'scan-text', 'scan-history', 'install-hook'].includes(sub)) throw new UsageError(USAGE)
+    if (sub !== 'scan-staged' && sub !== 'scan-text' && sub !== 'scan-history' && sub !== 'install-hook') throw new UsageError(USAGE)
     const { options, positional } = parseOptions(rest, ['--message-file', '--file', '--label'], ['--secrets-only', '--force'])
     const allowed = {
       'scan-staged': ['--message-file', '--secrets-only'], 'scan-text': ['--file', '--label', '--secrets-only'],
@@ -113,7 +101,7 @@ export async function run(args, context, dependencies = {}) {
     }
     const secretsOnly = options['--secrets-only'] === true
     const scope = await createScope(context, secretsOnly)
-    let findings
+    let findings: Finding[]
     const sources = 1
     if (sub === 'scan-staged') {
       scope.cwd = resolve(context.cwd)
@@ -124,7 +112,7 @@ export async function run(args, context, dependencies = {}) {
     } else {
       const label = String(options['--label'] ?? 'text')
       if (!/^[\w.-]{1,32}$/.test(label)) throw new UsageError('--label must be 1-32 word characters')
-      let text
+      let text: Buffer
       try {
         text = options['--file'] ? await readFile(resolve(context.cwd, String(options['--file']))) : await readAll(dependencies.stdin ?? process.stdin)
       } catch { throw new PrivacyError('cannot read input to scan; refusing') }

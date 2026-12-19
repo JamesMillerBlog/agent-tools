@@ -1,5 +1,5 @@
-// @ts-check
 import { envelope, failure, isCommandResult, success } from './lib/json.ts'
+import type { CommandResult } from './lib/json.ts'
 
 /**
  * Core consumes --json, --help/-h and --version/-v before dispatch (unless after
@@ -8,11 +8,15 @@ import { envelope, failure, isCommandResult, success } from './lib/json.ts'
  * stdout/stderr accept strings; JSON handlers must leave stdout to the router.
  * Human-mode stdout is buffered and replaces default data rendering on success
  * (e.g. token --raw). Failed handlers never flush buffered stdout.
- * @typedef {{json: boolean, cwd: string, env: NodeJS.ProcessEnv,
- *   stdout: (text: string) => void, stderr: (text: string) => void}} CommandContext
- * @typedef {(args: string[], context: CommandContext) =>
- *   import('./lib/json.ts').CommandResult | Promise<import('./lib/json.ts').CommandResult>} CommandHandler
  */
+export type CommandContext = {
+  json: boolean
+  cwd: string
+  env: NodeJS.ProcessEnv
+  stdout: (text: string) => void
+  stderr: (text: string) => void
+}
+export type CommandHandler = (args: string[], context: CommandContext) => CommandResult | Promise<CommandResult>
 
 export const commands = [
   { name: 'pr', slice: 'S0', description: 'Open a pull request and shepherd it to ready' },
@@ -49,21 +53,22 @@ Exit codes: 0 ok, 1 check failed, 2 usage error, 3 pending timeout (pr shepherd)
 Command options are validated by each handler. S0 handlers arrive in stacked PRs.
 `
 
-/** @param {string} name */
-async function loadCommand(name) {
-  return import(`./commands/${name}.js`)
+async function loadCommand(name: string): Promise<{ run?: CommandHandler }> {
+  // reason: dynamic import is untyped; each command module exports run as a CommandHandler by contract.
+  return import(`./commands/${name}.ts`) as Promise<{ run?: CommandHandler }>
 }
 
 /**
  * Main entry, also the contract-test seam for future command implementations.
  * Inject loadCommand to exercise handler outcomes without network or secrets.
- * @param {string[]} argv
- * @param {{cwd?: string, env?: NodeJS.ProcessEnv, stdout?: (text: string) => void,
- *   stderr?: (text: string) => void,
- *   loadCommand?: (name: string) => Promise<{run?: CommandHandler}>}} [options]
- * @returns {Promise<number>}
  */
-export async function runCli(argv, options = {}) {
+export async function runCli(argv: string[], options: {
+  cwd?: string
+  env?: NodeJS.ProcessEnv
+  stdout?: (text: string) => void
+  stderr?: (text: string) => void
+  loadCommand?: (name: string) => Promise<{ run?: CommandHandler }>
+} = {}): Promise<number> {
   const stdout = options.stdout ?? (text => { process.stdout.write(text) })
   const stderr = options.stderr ?? (text => { process.stderr.write(text) })
   const separator = argv.indexOf('--')
@@ -73,14 +78,14 @@ export async function runCli(argv, options = {}) {
   if (separator !== -1) args.push(...argv.slice(separator + 1))
   const command = args[0] && !args[0].startsWith('-') ? args[0] : 'sdlc'
 
-  /** @param {import('./lib/json.ts').CommandResult} input @param {string} [text] */
-  function finish(input, text) {
+  function finish(input: CommandResult, text?: string): number {
     let result = input
     // Validate serializability even for human output. Never leak exception text.
-    let output
+    let output: string
     try {
       output = JSON.stringify(envelope(command, result))
-      if (JSON.parse(output).data === undefined) throw new Error('invalid data')
+      const parsed: unknown = JSON.parse(output)
+      if (!parsed || typeof parsed !== 'object' || !('data' in parsed)) throw new Error('invalid data')
     } catch {
       result = failure('invalid command result')
       output = JSON.stringify(envelope(command, result))
@@ -109,7 +114,7 @@ export async function runCli(argv, options = {}) {
     if (args.length !== 1) return finish(failure('invalid version arguments', 2))
     try {
       const { readFile } = await import('node:fs/promises')
-      const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+      const pkg: { version?: string } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
       return finish(success({ version: pkg.version }), `${pkg.version}\n`)
     } catch {
       return finish(failure('cannot read installed version'))
@@ -128,7 +133,7 @@ export async function runCli(argv, options = {}) {
     let handlerOutput = ''
     const result = await module.run(args.slice(1), {
       json, cwd: options.cwd ?? process.cwd(), env: options.env ?? process.env,
-      stdout: (/** @type {string} */ text) => {
+      stdout: (text: string) => {
         if (json) throw new Error('JSON stdout belongs to router')
         handlerOutput += text
       },

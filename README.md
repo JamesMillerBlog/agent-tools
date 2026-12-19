@@ -12,9 +12,14 @@ exit code 2 until S0-T2 replaces it. Do not run placeholder shell/config files.
 `image.lock` intentionally has no digest until S0-T6 builds an image.
 No license is granted by this skeleton.
 
-Runtime target: Node.js 22 (>=22.18). Source is migrating to strict, erasable-syntax
-TypeScript that Node runs directly: no build step, `pnpm typecheck` runs `tsc --noEmit`.
-`src/lib/*.ts` are converted; the rest follows. No runtime dependencies.
+Runtime target: Node.js 22 (`engines` is `>=22.18 <23`). Source is migrating to strict,
+erasable-syntax TypeScript with no build step. `pnpm typecheck` runs `tsc --noEmit`;
+`src/lib/*.ts` are converted and the rest follows.
+
+`tsx` is a runtime dependency. Node refuses to strip types from files under
+`node_modules`, so `bin/sdlc` registers tsx's ESM loader (`tsx/esm/api`) before it
+imports the sources. That keeps `sdlc` installable the normal way, including from git
+and under `node_modules`. Tests and `tsc` do not need it.
 
 ```sh
   pnpm install --frozen-lockfile --ignore-scripts
@@ -22,11 +27,8 @@ TypeScript that Node runs directly: no build step, `pnpm typecheck` runs `tsc --
 ```
 
 pnpm is the only package manager: `packageManager` pins `pnpm@10.33.2` and
-`pnpm-lock.yaml` pins dependencies. CI and the image use Node.js 22 (`engines`
-is `>=22.18 <23`). Install `sdlc` by cloning this repository and symlinking
-`bin/sdlc` into a directory on `PATH` (`ln -s "$PWD/bin/sdlc" <dir>/sdlc`).
-Do not install it as a package dependency (never from inside `node_modules`):
-the later TypeScript sources cannot load from there. Host validation versions are recorded
+`pnpm-lock.yaml` pins dependencies. The published file set is limited by `files`
+in `package.json`. Host validation versions are recorded
 in the pull request rather than implied to match the target runtime.
 
 ## Layout and next owners

@@ -1,4 +1,4 @@
-// @ts-check
+
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,14 +18,15 @@ const fakeSecret = () => `gh${'p'}_${[...randomBytes(36)].map(byte => 'abcdefghi
 const hasGitleaks = spawnSync('gitleaks', ['version']).status === 0
 if (!hasGitleaks && process.env.CI) throw new Error('gitleaks must be installed in CI')
 
-/** @type {string} */ let dir
-/** @type {string} */ let repo
-/** @type {string} */ let denylist
-/** @type {string[]} */ let terms
-/** @type {NodeJS.ProcessEnv} */ let env
+let dir = ''
+let home = ''
+let repo = ''
+let denylist = ''
+let terms: [string, string] = ['', '']
+let env: NodeJS.ProcessEnv = {}
 
-const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.test', ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim()
-const commit = async (/** @type {Record<string,string>} */ files, message = 'chore: change') => {
+const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.test', ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim()
+const commit = async (files: Record<string, string>, message = 'chore: change') => {
   for (const [name, content] of Object.entries(files)) {
     await mkdir(join(repo, name, '..'), { recursive: true })
     await writeFile(join(repo, name), content)
@@ -34,17 +35,17 @@ const commit = async (/** @type {Record<string,string>} */ files, message = 'cho
   git('commit', '-qm', message)
   return git('rev-parse', 'HEAD')
 }
-async function writeTerms(/** @type {string} */ text, mode = 0o600) {
+async function writeTerms(text: string, mode = 0o600) {
   await writeFile(denylist, text)
   await chmod(denylist, mode)
 }
-async function invoke(/** @type {string[]} */ args, extra = {}) {
+async function invoke(args: string[], extra: Parameters<typeof runCli>[1] = {}) {
   let stdout = ''
   let stderr = ''
   const exitCode = await runCli(args, { cwd: repo, env, stdout: t => { stdout += t }, stderr: t => { stderr += t }, ...extra })
   return { exitCode, stdout, stderr, all: stdout + stderr }
 }
-const json = async (/** @type {string[]} */ args) => {
+const json = async (args: string[]) => {
   const result = await invoke([...args, '--json'])
   return { ...result, body: JSON.parse(result.stdout) }
 }
@@ -56,7 +57,8 @@ beforeEach(async () => {
   denylist = join(dir, 'terms')
   terms = [word(), word()]
   await writeTerms(`# synthetic\n\n${terms[0]}\n  ${terms[1].toUpperCase()}  \n`)
-  env = { PATH: process.env.PATH, HOME: join(dir, 'home'), SDLC_PRIVATE_TERMS: denylist }
+  home = join(dir, 'home')
+  env = { PATH: process.env.PATH, HOME: home, SDLC_PRIVATE_TERMS: denylist }
   git('init', '-q', '-b', 'main')
   await commit({ 'README.md': 'hello\n' }, 'init')
 })
@@ -87,8 +89,8 @@ describe('denylist loading fails closed', () => {
   })
   it('reads ~/.config/sdlc/private-terms by default', async () => {
     delete env.SDLC_PRIVATE_TERMS
-    await mkdir(join(/** @type {string} */ (env.HOME), '.config/sdlc'), { recursive: true })
-    await writeFile(join(/** @type {string} */ (env.HOME), '.config/sdlc/private-terms'), `${terms[0]}\n`, { mode: 0o600 })
+    await mkdir(join(home, '.config/sdlc'), { recursive: true })
+    await writeFile(join(home, '.config/sdlc/private-terms'), `${terms[0]}\n`, { mode: 0o600 })
     await writeFile(join(repo, 'n.txt'), `has ${terms[0]}\n`)
     expect((await invoke(['privacy', 'scan-text', '--file', 'n.txt'])).exitCode).toBe(1)
   })
@@ -203,7 +205,7 @@ describe.skipIf(!hasGitleaks)('scan-history', () => {
     expect(result.body.data.findings).toContainEqual({ kind: 'term', where: 'message', commit: sha, line: 3, denylistLine: 4 })
     git('-c', `user.email=${terms[0]}@example.test`, 'commit', '-q', '--allow-empty', '-m', 'who')
     const author = (await json(['privacy', 'scan-history'])).body.data.findings
-    expect(author.some((/** @type {any} */ f) => f.where === 'author')).toBe(true)
+    expect(author.some((f: { where: string }) => f.where === 'author')).toBe(true)
   })
   it('finds a historic secret that was later removed, and accepts a PATH argument', async () => {
     const secret = fakeSecret()
@@ -226,8 +228,7 @@ describe('usage and contract', () => {
 })
 
 describe.skipIf(!hasGitleaks)('install-hook', () => {
-  /** @param {string[]} args */
-  const commitWith = (...args) => spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.test', 'commit', '-q', ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...env, PATH: `${join(dir, 'shim')}:${process.env.PATH}` } })
+  const commitWith = (...args: string[]) => spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.test', 'commit', '-q', ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...env, PATH: `${join(dir, 'shim')}:${process.env.PATH}` } })
   beforeEach(async () => {
     await mkdir(join(dir, 'shim'))
     await writeFile(join(dir, 'shim/sdlc'), `#!/bin/sh\nexec ${JSON.stringify(bin)} "$@"\n`, { mode: 0o755 })
@@ -273,24 +274,24 @@ describe.skipIf(!hasGitleaks)('install-hook', () => {
 })
 
 describe.skipIf(!hasGitleaks)('sdlc pr refuses before anything is pushed or sent', () => {
-  /** @param {{title?: string, body?: string}} [input] */
-  async function openPr(input = {}) {
+  async function openPr(input: { title?: string; body?: string } = {}) {
     await mkdir(join(repo, '.github'), { recursive: true })
     await writeFile(join(repo, '.github/pull_request_template.md'), input.body ?? '## Summary\n')
     git('checkout', '-q', '-b', 'feature/x')
     await commit({ 'f.txt': 'ok\n' }, input.title ?? 'feat: safe title')
-    const calls = /** @type {string[]} */ ([])
-    const gitStub = vi.fn(async (/** @type {string[]} */ args) => {
-      calls.push(args[0])
+    const calls: string[] = []
+    const gitStub = vi.fn(async (args: string[]) => {
+      calls.push(args[0] ?? '')
       if (args[0] === 'remote') return 'git@github.com:owner/repo.git'
       if (args[0] === 'symbolic-ref') return 'feature/x'
       if (args[0] === 'log') return input.title ?? 'feat: safe title'
       if (args[0] === 'rev-parse') throw new Error('no remote ref') // forces whole-HEAD scan
       return ''
     })
-    const fetchImpl = vi.fn(async (/** @type {any} */ url, /** @type {any} */ options) => {
-      calls.push(`${options.method} ${new URL(url).pathname}`)
-      return new Response(JSON.stringify(new URL(url).pathname === '/repos/owner/repo' ? { default_branch: 'main' } : []), { status: 200 })
+    const fetchImpl = vi.fn(async (url: string | URL | Request, options?: RequestInit) => {
+      const target = new URL(url instanceof Request ? url.url : url)
+      calls.push(`${options?.method ?? "GET"} ${target.pathname}`)
+      return new Response(JSON.stringify(target.pathname === '/repos/owner/repo' ? { default_branch: 'main' } : []), { status: 200 })
     })
     const result = await runPr(['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-05', ...(input.title ? ['--title', input.title] : [])],
       { cwd: repo, env: { ...env, GH_TOKEN: 'stub-token' }, json: true, stdout: () => {}, stderr: () => {} }, { git: gitStub, fetchImpl })
@@ -319,7 +320,7 @@ describe.skipIf(!hasGitleaks)('sdlc pr refuses before anything is pushed or sent
     await commit({ 's.txt': `k=${secret}\n` }, 'feat: more')
     const again = await runPr(['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-05', '--title', 'feat: clean'],
       { cwd: repo, env: { ...env, GH_TOKEN: 'stub-token' }, json: true, stdout: () => {}, stderr: () => {} },
-      { git: async args => args[0] === 'remote' ? 'git@github.com:owner/repo.git' : args[0] === 'symbolic-ref' ? 'feature/x' : args[0] === 'rev-parse' ? (() => { throw new Error('x') })() : '',
+      { git: async (args: string[]) => args[0] === 'remote' ? 'git@github.com:owner/repo.git' : args[0] === 'symbolic-ref' ? 'feature/x' : args[0] === 'rev-parse' ? (() => { throw new Error('x') })() : '',
         fetchImpl: async () => new Response(JSON.stringify({ default_branch: 'main' })) })
     expect(again.exitCode).toBe(1)
     expect(JSON.stringify(again)).not.toContain(secret)

@@ -1,20 +1,8 @@
-// @ts-check
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-
-const root = fileURLToPath(new URL('../', import.meta.url))
+import { filesUnder, root } from './helpers/files.ts'
 const pkg = JSON.parse(readFileSync(`${root}/package.json`, 'utf8'))
-
-/** @param {string} path @returns {string[]} */
-function filesUnder(path) {
-  const full = `${root}/${path}`
-  if (!existsSync(full)) return []
-  if (statSync(full).isFile()) return [path]
-  return readdirSync(full, { withFileTypes: true }).flatMap(entry =>
-    entry.isDirectory() ? filesUnder(`${path}/${entry.name}`) : [`${path}/${entry.name}`],
-  )
-}
 
 describe('REQ-TOOLS-08 pnpm only', () => {
   it('has a pnpm lockfile and no npm lockfile', () => {
@@ -30,7 +18,7 @@ describe('REQ-TOOLS-08 pnpm only', () => {
   it('mentions no npm install commands in workflows, image, templates, recipes or docs', () => {
     const files = ['.github/workflows', 'image', 'templates', 'recipes', 'docs', 'README.md'].flatMap(filesUnder)
     expect(files.length).toBeGreaterThan(0)
-    const offenders = []
+    const offenders: string[] = []
     for (const file of files) {
       readFileSync(`${root}/${file}`, 'utf8')
         .split('\n')

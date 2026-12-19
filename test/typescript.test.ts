@@ -1,23 +1,14 @@
-// @ts-check
+
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { filesUnder, root } from './helpers/files.ts'
 
-const root = fileURLToPath(new URL('../', import.meta.url))
 const tsc = `${root}/node_modules/typescript/bin/tsc`
 
-/** @param {string[]} args @param {string} [cwd] */
-function runTsc(args, cwd = root) {
+function runTsc(args: string[], cwd = root) {
   return spawnSync(process.execPath, [tsc, ...args], { cwd, encoding: 'utf8' })
-}
-
-/** @param {string} dir @returns {string[]} */
-function filesUnder(dir) {
-  return readdirSync(`${root}/${dir}`, { withFileTypes: true }).flatMap(entry =>
-    entry.isDirectory() ? filesUnder(`${dir}/${entry.name}`) : [`${dir}/${entry.name}`],
-  )
 }
 
 describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
@@ -113,7 +104,7 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
   })
 
   it('carries real types, not JSDoc type annotations', () => {
-    const offenders = []
+    const offenders: string[] = []
     for (const file of filesUnder('src').filter(name => name.endsWith('.ts'))) {
       const text = readFileSync(`${root}/${file}`, 'utf8')
       if (/@ts-check|@typedef|@param\s*\{|@returns?\s*\{|@type\s*\{/.test(text)) offenders.push(file)
@@ -149,4 +140,30 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
       expect(envelope.command).toBe(command)
     },
   )
+
+  it('has no JavaScript tracked except the gitleaks installer', () => {
+    const result = spawnSync('git', ['ls-files', '*.js', '*.mjs', '*.cjs'], { cwd: root, encoding: 'utf8' })
+    expect(result.stdout.trim().split('\n').filter(Boolean)).toEqual(['image/install-gitleaks.mjs'])
+  })
+
+  it('type-checks every test file and never allows JS', () => {
+    const result = runTsc(['--showConfig', '-p', 'tsconfig.json'])
+    expect(result.status, result.stderr || result.stdout).toBe(0)
+    const config = JSON.parse(result.stdout)
+    expect(config.compilerOptions.allowJs).toBeUndefined()
+    const tests = filesUnder('test').filter(file => /^test\/[^/]+\.test\.ts$/.test(file))
+    expect(tests.length).toBeGreaterThan(0)
+    for (const file of tests) expect(config.files, file).toContain(`./${file}`)
+  })
+
+  it('configures v8 coverage for src with a json-summary and a test:coverage script', () => {
+    const pkg = JSON.parse(readFileSync(`${root}/package.json`, 'utf8'))
+    expect(pkg.scripts['test:coverage']).toBe('vitest run --coverage')
+    expect(pkg.devDependencies['@vitest/coverage-v8']).toBe('5.1.2')
+    const config = readFileSync(`${root}/vitest.config.ts`, 'utf8')
+    expect(config).toContain("include: ['test/**/*.test.ts']")
+    expect(config).toContain("provider: 'v8'")
+    expect(config).toContain("include: ['src/**/*.ts']")
+    expect(config).toContain("'json-summary'")
+  })
 })

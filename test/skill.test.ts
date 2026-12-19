@@ -1,12 +1,11 @@
-// @ts-check
+
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const skill = readFileSync(new URL('../skills/sdlc-build/SKILL.md', import.meta.url), 'utf8')
 const template = readFileSync(new URL('../docs/worker-start-template.md', import.meta.url), 'utf8')
 
-/** @param {string} heading */
-function section(heading) {
+function section(heading: string): string {
   const body = skill.split(`## ${heading}\n`)[1]?.split('\n## ')[0]
   expect(body, `Missing section: ${heading}`).toBeTruthy()
   return body ?? ''

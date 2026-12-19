@@ -132,7 +132,7 @@ wrapping stubbed GitHub and Keychain services; it does not prove live minting.
 ## Proofs
 
 ```sh
-npx vitest run test/token.test.js
+pnpm exec vitest run test/token.test.ts
 sdlc token app-manifest --json | jq '.data.manifest.default_permissions'
 ```
 

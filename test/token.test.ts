@@ -1,12 +1,15 @@
-// @ts-check
+
 import { EventEmitter } from 'node:events'
 import { generateKeyPairSync, verify } from 'node:crypto'
 import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import type { spawn } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli.ts'
+import type { CommandContext } from '../src/cli.ts'
+import { required } from './helpers/required.ts'
 import { appManifest, assertAllowedRepo, createAppJwt, keychainPem, mintInstallationToken, openAppManifest, PERMISSIONS, run, runProcess, storeKey } from '../src/commands/token.ts'
 
 // Ephemeral test key only. No private key fixtures or real credentials on disk.
@@ -15,8 +18,7 @@ const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
 const now = Date.parse('2030-01-01T00:00:00Z')
 const fakeToken = 'test-only-installation-credential'
 const expectedPermissions = { contents: 'write', pull_requests: 'write', metadata: 'read', checks: 'read', statuses: 'read', actions: 'read' }
-/** @param {string} name */
-const fixture = async name => JSON.parse(await readFile(new URL(`./fixtures/github/app-${name}.json`, import.meta.url), 'utf8'))
+const fixture = async (name: string) => JSON.parse(await readFile(new URL(`./fixtures/github/app-${name}.json`, import.meta.url), 'utf8'))
 let directory = ''
 let env = { HOME: '', XDG_CONFIG_HOME: '' }
 let stdout = { write: vi.fn() }
@@ -31,8 +33,7 @@ beforeEach(async () => {
 afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 const configFile = () => join(env.XDG_CONFIG_HOME, 'sdlc/config.json')
 async function configure() { return run(['configure', '--app-id', '123', '--installation-id', '456'], context) }
-/** @param {unknown} repos */
-async function allowRepos(repos) {
+async function allowRepos(repos: unknown) {
   const current = JSON.parse(await readFile(configFile(), 'utf8').catch(() => '{}'))
   await mkdir(join(env.XDG_CONFIG_HOME, 'sdlc'), { recursive: true })
   await writeFile(configFile(), JSON.stringify(repos === undefined ? current : { ...current, allowed_repos: repos }))
@@ -41,12 +42,11 @@ async function mintReady() { await configure(); await allowRepos(['JamesMillerBl
 async function mintDependencies(change = {}) {
   const installation = await fixture('installation')
   const response = { ...await fixture('token'), token: fakeToken, ...change }
-  const fetchImpl = vi.fn(async (_url, options) => new Response(JSON.stringify(options.method === 'GET' ? installation : response), { status: 201 }))
+  const fetchImpl = vi.fn(async (_url: string | URL | Request, options?: RequestInit) => new Response(JSON.stringify(options?.method === 'GET' ? installation : response), { status: 201 }))
   return { fetchImpl, now: () => now, processRunner: vi.fn(async () => pem), platform: 'darwin' }
 }
 
-/** @param {string} html */
-function browserContext(html) {
+function browserContext(html: string) {
   const action = /action="([^"]+)"/.exec(html)?.[1] || ''
   const serialized = /name="manifest" value="([^"]+)"/.exec(html)?.[1] || ''
   const manifest = JSON.parse(serialized.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&'))
@@ -63,7 +63,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     expect(PERMISSIONS).toEqual(expectedPermissions)
     const result = await run(['app-manifest'], context)
     expect(result).toEqual({ data: { manifest: appManifest() }, errors: [], exitCode: 0 })
-    const data = /** @type {{manifest: ReturnType<typeof appManifest>}} */ (result.data)
+    const data = { manifest: appManifest() }
     expect(data.manifest.default_permissions).toEqual(expectedPermissions)
     expect(data.manifest.public).toBe(false)
     expect(data.manifest.hook_attributes.active).toBe(false)
@@ -89,10 +89,9 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     const dependencies = await mintDependencies()
     let output = ''
     let errorOutput = ''
-    /** @type {Parameters<typeof runCli>[1]} */
-    const options = {
+    const options: Parameters<typeof runCli>[1] = {
       env, stdout: text => { output += text }, stderr: text => { errorOutput += text },
-      loadCommand: async () => ({ run: (args, ctx) => run(args, ctx, dependencies) }),
+      loadCommand: async () => ({ run: (args: string[], ctx: CommandContext) => run(args, ctx, dependencies) }),
     }
     expect(await runCli(['token', 'mint', '--repo', 'JamesMillerBlog/blog', '--raw'], options)).toBe(0)
     expect(output === `${fakeToken}\n`).toBe(true)
@@ -166,7 +165,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
 
   it('signs standard RS256 JWT with bounded claims and test key', () => {
     const jwt = createAppJwt('123', pem, now)
-    const [header, claims, signature] = jwt.split('.')
+    const [header = '', claims = '', signature = ''] = jwt.split('.')
     expect(JSON.parse(Buffer.from(header, 'base64url').toString())).toEqual({ alg: 'RS256', typ: 'JWT' })
     expect(JSON.parse(Buffer.from(claims, 'base64url').toString())).toEqual({ iat: now / 1000 - 60, exp: now / 1000 + 540, iss: '123' })
     expect(verify('RSA-SHA256', Buffer.from(`${header}.${claims}`), publicKey, Buffer.from(signature, 'base64url'))).toBe(true)
@@ -178,12 +177,15 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     const result = await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)
     expect(result).toEqual({ data: { token_expires_at: '2030-01-01T01:00:00Z', repo: 'JamesMillerBlog/blog', permissions: expectedPermissions }, errors: [], exitCode: 0 })
     const calls = dependencies.fetchImpl.mock.calls
-    expect(calls[0][0]).toBe('https://api.github.com/app/installations/456')
-    expect(calls[1][0]).toBe('https://api.github.com/app/installations/456/access_tokens')
-    expect(JSON.parse(calls[1][1].body)).toEqual({ repositories: ['blog'], permissions: expectedPermissions })
-    expect(calls[1][1].headers.Authorization).toMatch(/^Bearer /)
-    expect(calls[1][1].headers['X-GitHub-Api-Version']).toBe('2022-11-28')
-    expect(calls[1][1].redirect).toBe('error')
+    const first = required(calls[0])
+    const second = required(calls[1])
+    const secondHeaders = new Headers(second[1]?.headers)
+    expect(first[0]).toBe('https://api.github.com/app/installations/456')
+    expect(second[0]).toBe('https://api.github.com/app/installations/456/access_tokens')
+    expect(JSON.parse(String(second[1]?.body))).toEqual({ repositories: ['blog'], permissions: expectedPermissions })
+    expect(secondHeaders.get('Authorization')).toMatch(/^Bearer /)
+    expect(secondHeaders.get('X-GitHub-Api-Version')).toBe('2022-11-28')
+    expect(second[1]?.redirect).toBe('error')
     expect(dependencies.processRunner).toHaveBeenCalledWith('/usr/bin/security', ['find-generic-password', '-s', 'sdlc-worker-app-key', '-a', 'JamesMillerBlog', '-w'])
     expect(JSON.stringify(result)).not.toContain(fakeToken)
     expect(JSON.stringify(result)).not.toContain(pem)
@@ -254,9 +256,9 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   })
 
   it('keeps PEM and hex off process argv and passes Keychain command through stdin', async () => {
-    const processRunner = vi.fn(/** @param {string} _command @param {string[]} _args @param {string} [_input] */ async (_command, _args, _input) => '')
+    const processRunner = vi.fn(async (_command: string, _args: string[], _input?: string) => '')
     await storeKey(pem, processRunner)
-    const [command, args, input] = processRunner.mock.calls[0]
+    const [command, args, input] = required(processRunner.mock.calls[0])
     expect(command).toBe('/usr/bin/security')
     expect(args).toEqual(['-i'])
     expect(input).toBe(`add-generic-password -U -s sdlc-worker-app-key -a JamesMillerBlog -X ${Buffer.from(pem).toString('hex')}\n`)
@@ -266,7 +268,8 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: vi.fn(),
     })
-    const spawnImpl = /** @type {typeof import('node:child_process').spawn} */ (/** @type {unknown} */ (vi.fn(() => child)))
+    // reason: the double only implements the spawn call shape runProcess uses.
+    const spawnImpl = vi.fn(() => child) as unknown as typeof spawn
     const result = runProcess('/usr/bin/security', ['-i'], 'not-a-real-secret\n', spawnImpl)
     child.stderr.write('SecKeychainItem: failed with sensitive details')
     child.emit('close', 0)
@@ -277,10 +280,10 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   it('opens auto-post form, rejects wrong state/path/method, exchanges once and stores key only in Keychain', async () => {
     await configure()
     let htmlPath = ''
-    const fetched = vi.fn(/** @param {any} _url @param {any} _options */ async (_url, _options) => Response.json({ ...await fixture('manifest'), pem, client_secret: 'unused-sensitive-data' }))
-    const processRunner = vi.fn(async (command, args) => {
+    const fetched = vi.fn(async (_url: string | URL | Request, _options?: RequestInit) => Response.json({ ...await fixture('manifest'), pem, client_secret: 'unused-sensitive-data' }))
+    const processRunner = vi.fn(async (command: string, args: string[]) => {
       if (command === '/usr/bin/open') {
-        htmlPath = args[0]
+        htmlPath = required(args[0])
         const html = await readFile(htmlPath, 'utf8')
         expect((await stat(htmlPath)).mode & 0o777).toBe(0o600)
         expect(html).toContain('document.forms[0].submit()')
@@ -301,10 +304,10 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     const result = await openAppManifest({ env, platform: 'darwin', fetchImpl: fetched, processRunner })
     expect(result).toEqual({ app_id: '123', keychain_service: 'sdlc-worker-app-key' })
     expect(fetched).toHaveBeenCalledTimes(1)
-    expect(fetched.mock.calls[0][0]).toBe('https://api.github.com/app-manifests/test-code/conversions')
-    expect(fetched.mock.calls[0][1].headers.Authorization).toBeUndefined()
-    expect(processRunner.mock.calls[1][0]).toBe('/usr/bin/security')
-    expect(processRunner.mock.calls[1][1]).toEqual(['-i'])
+    expect(required(fetched.mock.calls[0])[0]).toBe('https://api.github.com/app-manifests/test-code/conversions')
+    expect(new Headers(required(fetched.mock.calls[0])[1]?.headers).get('Authorization')).toBeNull()
+    expect(required(processRunner.mock.calls[1])[0]).toBe('/usr/bin/security')
+    expect(required(processRunner.mock.calls[1])[1]).toEqual(['-i'])
     expect(JSON.parse(await readFile(configFile(), 'utf8'))).toEqual({ app_id: '123', installation_id: null })
     expect(await readFile(configFile(), 'utf8')).not.toContain('PRIVATE KEY')
     await expect(access(htmlPath)).rejects.toThrow()

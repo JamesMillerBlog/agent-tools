@@ -1,61 +1,61 @@
-// @ts-check
+
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { run as runPr, renderBody } from '../src/commands/pr.ts'
 import { createGitHub, readToken } from '../src/lib/github.ts'
 import { runCli } from '../src/cli.ts'
+import type { CommandContext } from '../src/cli.ts'
+import { dig } from '../src/lib/json.ts'
+import { required } from './helpers/required.ts'
 
 // Existing suites exercise PR flow only; privacy has its own suite (privacy.test.js)
 // plus the pr integration cases at the end of this file.
-const run = (/** @type {any} */ args, /** @type {any} */ context, /** @type {any} */ deps = {}) => runPr(args, context, { privacy: async () => {}, ...deps })
+const run = (args: string[], context: CommandContext, deps: Parameters<typeof runPr>[2] = {}) => runPr(args, context, { privacy: async () => {}, ...deps })
 const cwd = fileURLToPath(new URL('./fixtures/repo', import.meta.url))
 const head = 'a'.repeat(40)
 const other = 'b'.repeat(40)
 const ctx = { cwd, env: { GH_TOKEN: 'stub-token' }, json: true, stdout: vi.fn(), stderr: vi.fn() }
 const missingToken = async () => { throw Object.assign(new Error('not found'), { code: 'ENOENT' }) }
-/** @typedef {{path:string,search:URLSearchParams,method:string,body:any}} Request */
-/** @typedef {{request?:(request:Request)=>Response|undefined}} Overrides */
-/** @template T @param {T|null|undefined} value @returns {T} */
-function required(value) { if (value == null) throw new Error('Expected fixture value'); return value }
+type Req = { path: string; search: URLSearchParams; method: string; body: unknown }
+type Overrides = { request?: (request: Req) => Response | undefined }
 
-const git = vi.fn(async (/** @type {string[]} */ args, /** @type {import('../src/cli.ts').CommandContext} */ _context) => {
+const git = vi.fn(async (args: string[], _context: CommandContext) => {
   if (args[0] === 'remote') return 'git@github.com:owner/repo.git'
   if (args[0] === 'symbolic-ref') return 'feature/demo'
   if (args[0] === 'log') return 'feat: example'
   if (args[0] === 'push') return ''
   throw new Error(`Unexpected git ${args}`)
 })
-/** @param {unknown} data @param {number} [status] */
-const reply = (data, status = 200) => new Response(JSON.stringify(data), { status })
+const reply = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status })
 
-/** Request-boundary fake. Unknown requests throw; no real network fallback.
- * @param {(request:Request)=>Response} handler
- */
-function network(handler) {
-  return vi.fn(async (/** @type {any} */ url, /** @type {any} */ options) => {
-    expect(String(url).startsWith('https://api.github.com/')).toBe(true)
-    expect(options.headers.Authorization).toBe('Bearer stub-token')
+/** Request-boundary fake. Unknown requests throw; no real network fallback. */
+type Opts = { method: string; body?: string; redirect: string; headers: Record<string, string> }
+type FakeFetch = (url: string, options: Opts) => Promise<Response>
+// reason: the double only accepts the string URL and plain-object options that src/lib/github.ts sends.
+const asFetch = (fake: FakeFetch) => fake as unknown as typeof fetch
+
+function network(handler: (request: Req) => Response) {
+  return vi.fn(async (url: string, options: Opts) => {
+    expect(url.startsWith('https://api.github.com/')).toBe(true)
+    expect(options.headers['Authorization']).toBe('Bearer stub-token')
     expect(options.redirect).toBe('error')
     expect(options.headers['X-GitHub-Api-Version']).toBe('2022-11-28')
     const parsed = new URL(url)
-    return handler({ path: parsed.pathname, search: parsed.searchParams, method: options.method, body: options.body ? JSON.parse(options.body) : undefined })
+    const body: unknown = options.body ? JSON.parse(options.body) : undefined
+    return handler({ path: parsed.pathname, search: parsed.searchParams, method: options.method, body })
   })
 }
 
-/** @param {string} state */
-async function fixture(state) {
+async function fixture(state: string) {
   return JSON.parse(await readFile(new URL(`./fixtures/github/pr-${state}.json`, import.meta.url), 'utf8'))
 }
 
-/** @param {Record<string, unknown>} [extra] */
-const openPr = (extra = {}) => ({ state: 'open', head: { sha: head }, mergeable: true, mergeable_state: 'clean', user: { login: 'author' }, ...extra })
-/** Review thread as GitHub returns it: opened by a reviewer, optionally replied to.
- * @param {boolean} resolved @param {string[]} [repliers] */
-const thread = (resolved, repliers = ['author'], id = 1) => ({ isResolved: resolved, comments: { nodes: [{ url: `https://github.com/owner/repo/pull/7#discussion_r${id}`, author: { login: 'reviewer' } }, ...repliers.map(login => ({ url: `https://github.com/owner/repo/pull/7#discussion_r${id}0`, author: { login } }))] } })
+const openPr = (extra: Record<string, unknown> = {}) => ({ state: 'open', head: { sha: head }, mergeable: true, mergeable_state: 'clean', user: { login: 'author' }, ...extra })
+/** Review thread as GitHub returns it: opened by a reviewer, optionally replied to. */
+const thread = (resolved: boolean, repliers = ['author'], id = 1) => ({ isResolved: resolved, comments: { nodes: [{ url: `https://github.com/owner/repo/pull/7#discussion_r${id}`, author: { login: 'reviewer' } }, ...repliers.map(login => ({ url: `https://github.com/owner/repo/pull/7#discussion_r${id}0`, author: { login } }))] } })
 
-/** @param {any} state @param {Overrides} [overrides] */
-function waitNetwork(state, overrides = {}) {
+function waitNetwork(state: { check_runs: unknown; resolved: boolean }, overrides: Overrides = {}) {
   return network(request => {
     const { path, method, body, search } = request
     if (overrides.request) {
@@ -71,22 +71,20 @@ function waitNetwork(state, overrides = {}) {
     }
     if (path.endsWith('/statuses')) return reply([])
     if (path === '/graphql') {
-      expect(body.variables).toMatchObject({ owner: 'owner', name: 'repo', number: 7 })
-      expect(body.query).toContain('isResolved')
+      expect(dig(body, 'variables')).toMatchObject({ owner: 'owner', name: 'repo', number: 7 })
+      expect(dig(body, 'query')).toContain('isResolved')
       return reply({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread(state.resolved)], pageInfo: { hasNextPage: false, endCursor: null } } } } } })
     }
     throw new Error(`Unexpected ${method} ${path}`)
   })
 }
 
-/** @param {string[]} args @param {typeof fetch} fetchImpl @param {Parameters<typeof run>[2]} [extra] */
-function invoke(args, fetchImpl, extra = {}) {
-  return run(args, ctx, { fetchImpl, git, readTokenFile: missingToken, ...extra })
+function invoke(args: string[], fetchImpl: FakeFetch, extra: Parameters<typeof run>[2] = {}) {
+  return run(args, ctx, { fetchImpl: asFetch(fetchImpl), git, readTokenFile: missingToken, ...extra })
 }
 
 const openArgs = ['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-02', 'REQ-SDLC-07']
-/** @param {Overrides} [overrides] */
-function openNetwork(overrides = {}) {
+function openNetwork(overrides: Overrides = {}) {
   return network(request => {
     const { path, method, body } = request
     if (overrides.request) {
@@ -95,11 +93,11 @@ function openNetwork(overrides = {}) {
     }
     if (path === '/repos/owner/repo' && method === 'GET') return reply({ default_branch: 'main' })
     if (path === '/repos/owner/repo/pulls' && method === 'GET') return reply([])
-    if (path === '/repos/owner/repo/pulls' && method === 'POST') return reply({ number: 7, body: body.body }, 201)
+    if (path === '/repos/owner/repo/pulls' && method === 'POST') return reply({ number: 7, body: dig(body, 'body') }, 201)
     if (path === '/repos/owner/repo/pulls/7' && method === 'PATCH') return reply({ number: 7 })
     if (path.endsWith('/git/ref/heads/sdlc-proofs')) return reply({ message: 'Not Found' }, 404)
     if (path.endsWith('/git/blobs') || path.endsWith('/git/trees') || path.endsWith('/git/commits')) return reply({ sha: other }, 201)
-    if (path.endsWith('/git/refs') && method === 'POST') return reply({ ref: body.ref }, 201)
+    if (path.endsWith('/git/refs') && method === 'POST') return reply({ ref: dig(body, 'ref') }, 201)
     throw new Error(`Unexpected ${method} ${path}`)
   })
 }
@@ -109,7 +107,7 @@ describe('REQ-TOOLS-02 AC-1 PR open and proofs', () => {
     const api = openNetwork()
     const result = await invoke([...openArgs, '--proof', '.github/pull_request_template.md', '--base', 's0/token'], api)
     expect(result.exitCode).toBe(0)
-    const requests = api.mock.calls.map(([url, options]) => ({ url, method: options.method, body: options.body && JSON.parse(options.body) }))
+    const requests = api.mock.calls.map(([url, options]) => ({ url, method: options.method, body: options.body ? JSON.parse(options.body) : undefined }))
     const created = required(requests.find(req => req.url.endsWith('/pulls') && req.method === 'POST'))
     expect(created.body).toMatchObject({ title: 'feat: example', head: 'feature/demo', base: 's0/token' })
     const filled = required(requests.find(req => req.method === 'PATCH')).body.body
@@ -133,13 +131,14 @@ describe('REQ-TOOLS-02 AC-1 PR open and proofs', () => {
       if (path.endsWith('/git/ref/heads/sdlc-proofs')) return reply({ object: { sha: head } })
       if (path.endsWith(`/git/commits/${head}`)) return reply({ tree: { sha: head } })
       if (path.endsWith('/git/refs/heads/sdlc-proofs') && method === 'PATCH') return reply({})
+      return undefined
     } })
     expect((await invoke([...openArgs, '--proof', '.github/pull_request_template.md'], api)).exitCode).toBe(0)
-    const payload = (/** @type {string} */ suffix) => JSON.parse(required(api.mock.calls.find(([url, options]) => url.endsWith(suffix) && options.method === 'POST'))[1].body)
+    const payload = (suffix: string) => JSON.parse(required(required(api.mock.calls.find(([url, options]) => url.endsWith(suffix) && options.method === 'POST'))[1].body))
     expect(payload('/git/trees').base_tree).toBe(head)
     expect(payload('/git/commits').parents).toEqual([head])
     const update = required(api.mock.calls.find(([url]) => url.endsWith('/git/refs/heads/sdlc-proofs')))
-    expect(JSON.parse(update[1].body)).toEqual({ sha: other, force: false })
+    expect(JSON.parse(required(update[1].body))).toEqual({ sha: other, force: false })
   })
 
   it.each([409, 422])('fails safely when orphan ref creation races (HTTP %i)', async status => {
@@ -154,6 +153,7 @@ describe('REQ-TOOLS-02 AC-1 PR open and proofs', () => {
     const api = openNetwork({ request: ({ path }) => {
       if (path.endsWith('/git/ref/heads/sdlc-proofs')) return reply({ object: { sha: head } })
       if (path.endsWith(`/git/commits/${head}`)) return reply({}, 404)
+      return undefined
     } })
     expect((await invoke([...openArgs, '--proof', '.github/pull_request_template.md'], api)).exitCode).toBe(1)
     expect(api.mock.calls.some(([url, options]) => url.endsWith('/git/refs') && options.method === 'POST')).toBe(false)
@@ -163,7 +163,7 @@ describe('REQ-TOOLS-02 AC-1 PR open and proofs', () => {
     const api = openNetwork({ request: ({ path, method }) => path.endsWith('/pulls') && method === 'GET' ? reply([{ number: 7, body: 'Human summary\n\n<!-- sdlc:pr v1 -->old<!-- /sdlc:pr -->\nHuman footer' }]) : undefined })
     expect((await invoke(openArgs, api)).exitCode).toBe(0)
     expect(api.mock.calls.some(([url, options]) => url.endsWith('/pulls') && options.method === 'POST')).toBe(false)
-    const body = JSON.parse(required(api.mock.calls.find(([, options]) => options.method === 'PATCH'))[1].body).body
+    const body = JSON.parse(required(required(api.mock.calls.find(([, options]) => options.method === 'PATCH'))[1].body)).body
     expect(body.startsWith('Human summary')).toBe(true)
     expect(body.endsWith('Human footer')).toBe(true)
     expect(body).not.toContain('old')
@@ -174,6 +174,7 @@ describe('REQ-TOOLS-02 AC-1 PR open and proofs', () => {
     const api = openNetwork({ request: ({ path, method }) => {
       if (path.endsWith('/pulls') && method === 'GET') return reply(++lookups === 1 ? [] : [{ number: 7, body: 'Concurrent PR' }])
       if (path.endsWith('/pulls') && method === 'POST') return reply({}, 422)
+      return undefined
     } })
     expect((await invoke(openArgs, api)).exitCode).toBe(0)
     expect(lookups).toBe(2)
@@ -203,7 +204,7 @@ describe('REQ-TOOLS-02 AC-1 PR open and proofs', () => {
   it('supports --wait after opening', async () => {
     const open = openNetwork()
     const wait = waitNetwork(await fixture('green-resolved'))
-    const api = async (/** @type {any} */ url, /** @type {any} */ options) => /\/pulls\/7$/.test(url) && options.method === 'GET' || url.includes('/check-runs') || url.includes('/statuses') || url.includes('/reviews') || url.endsWith('/graphql') ? wait(url, options) : open(url, options)
+    const api = async (url: string, options: Opts) => /\/pulls\/7$/.test(url) && options.method === 'GET' || url.includes('/check-runs') || url.includes('/statuses') || url.includes('/reviews') || url.endsWith('/graphql') ? wait(url, options) : open(url, options)
     expect((await invoke([...openArgs, '--wait'], api)).exitCode).toBe(0)
   })
 })
@@ -224,7 +225,7 @@ describe('REQ-TOOLS-03 AC-1 fail-closed shepherd', () => {
   it.each([['pending', 3], ['red', 1], ['green-unresolved', 1], ['green-resolved', 0]])('%s returns %i', async (state, code) => {
     const result = await invoke(['shepherd', '7', '--timeout', '0'], waitNetwork(await fixture(state)))
     expect(result.exitCode).toBe(code)
-    expect(/** @type {{checks:unknown[]}} */ (result.data).checks).toHaveLength(1)
+    expect(dig(result.data, 'checks')).toHaveLength(1)
   })
 
   it.each(['cancelled', 'timed_out', 'stale', 'action_required', 'startup_failure', 'unknown', null])('does not pass conclusion %j', async conclusion => {
@@ -247,8 +248,9 @@ describe('REQ-TOOLS-03 AC-1 fail-closed shepherd', () => {
     let polls = 0
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => {
       if (path.endsWith('/check-runs') && ++polls === 1) return reply({ check_runs: [{ name: 'gate', status: 'queued', conclusion: null }] })
+      return undefined
     } })
-    const sleep = vi.fn(async ms => { now += ms })
+    const sleep = vi.fn(async (ms: number) => { now += ms })
     expect((await invoke(['shepherd', '7', '--timeout', '2', '--interval', '1'], api, { now: () => now, sleep })).exitCode).toBe(0)
     expect(sleep).toHaveBeenCalledExactlyOnceWith(1000)
   })
@@ -262,15 +264,17 @@ describe('REQ-TOOLS-03 AC-1 fail-closed shepherd', () => {
   it('paginates check runs and fails on a red check on page 2', async () => {
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path, search }) => {
       if (path.endsWith('/check-runs')) return reply({ check_runs: search.get('page') === '1' ? Array.from({ length: 100 }, (_, i) => ({ name: `check-${i}`, status: 'completed', conclusion: 'success' })) : [{ name: 'red', status: 'completed', conclusion: 'failure' }] })
+      return undefined
     } })
     const result = await invoke(['shepherd', '7'], api)
     expect(result.exitCode).toBe(1)
-    expect(/** @type {{checks:unknown[]}} */ (result.data).checks).toHaveLength(101)
+    expect(dig(result.data, 'checks')).toHaveLength(101)
   })
 
   it('paginates review threads and fails on an unresolved thread on page 2', async () => {
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path, body }) => {
-      if (path === '/graphql') return reply({ data: { repository: { pullRequest: { reviewThreads: body.variables.cursor ? { nodes: [thread(false)], pageInfo: { hasNextPage: false } } : { nodes: [thread(true)], pageInfo: { hasNextPage: true, endCursor: 'next' } } } } } })
+      if (path === '/graphql') return reply({ data: { repository: { pullRequest: { reviewThreads: dig(body, 'variables', 'cursor') ? { nodes: [thread(false)], pageInfo: { hasNextPage: false } } : { nodes: [thread(true)], pageInfo: { hasNextPage: true, endCursor: 'next' } } } } } })
+      return undefined
     } })
     expect((await invoke(['shepherd', '7'], api)).exitCode).toBe(1)
     expect(api.mock.calls.filter(([url]) => url.endsWith('/graphql'))).toHaveLength(2)
@@ -326,7 +330,7 @@ describe('REQ-TOOLS-03 AC-1 fail-closed shepherd', () => {
     expect((await invoke(['shepherd', '7', '--timeout', '5', '--interval', '1'], api, { now: () => now, sleep: async ms => { now += ms } })).exitCode).toBe(0)
   })
 
-  const review = (/** @type {string} */ login, /** @type {string} */ state) => ({ user: { login }, state })
+  const review = (login: string, state: string) => ({ user: { login }, state })
   it('reports reviewers with changes requested', async () => {
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/reviews') ? reply([review('alice', 'CHANGES_REQUESTED'), review('bob', 'APPROVED'), review('carol', 'COMMENTED')]) : undefined })
     const result = await invoke(['shepherd', '7'], api)
@@ -363,7 +367,7 @@ describe('REQ-TOOLS-03 AC-1 fail-closed shepherd', () => {
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/statuses') ? reply([{ context: 'legacy', state: 'success' }, { context: 'legacy', state: 'failure' }]) : undefined })
     const result = await invoke(['shepherd', '7'], api)
     expect(result.exitCode).toBe(0)
-    expect(/** @type {{checks:unknown[]}} */ (result.data).checks).toHaveLength(2)
+    expect(dig(result.data, 'checks')).toHaveLength(2)
   })
 
   it.each(['pending', 'failure', 'error'])('honors non-green legacy commit status %s', async state => {
@@ -383,7 +387,7 @@ describe('REQ-SDLC-07 AC-2 PR contract, credentials and errors', () => {
     let stdout = ''
     let stderr = ''
     const api = waitNetwork(await fixture(state))
-    const exit = await runCli(['pr', 'shepherd', '7', '--timeout', '0', '--json'], { cwd, env: ctx.env, stdout: text => { stdout += text }, stderr: text => { stderr += text }, loadCommand: async () => ({ run: (args, context) => run(args, context, { git, fetchImpl: api, readTokenFile: missingToken }) }) })
+    const exit = await runCli(['pr', 'shepherd', '7', '--timeout', '0', '--json'], { cwd, env: ctx.env, stdout: text => { stdout += text }, stderr: text => { stderr += text }, loadCommand: async () => ({ run: (args: string[], context: CommandContext) => run(args, context, { git, fetchImpl: asFetch(api), readTokenFile: missingToken }) }) })
     expect(exit).toBe(code)
     expect(stdout.trim().split('\n')).toHaveLength(1)
     expect(JSON.parse(stdout)).toMatchObject({ ok: code === 0, command: 'pr', data: { number: 7 } })
@@ -395,7 +399,7 @@ describe('REQ-SDLC-07 AC-2 PR contract, credentials and errors', () => {
     let stdout = ''
     let stderr = ''
     const api = waitNetwork(await fixture('pending'))
-    const exit = await runCli(['pr', 'shepherd', '7', '--timeout', '0'], { cwd, env: ctx.env, stdout: text => { stdout += text }, stderr: text => { stderr += text }, loadCommand: async () => ({ run: (args, context) => run(args, context, { git, fetchImpl: api, readTokenFile: missingToken }) }) })
+    const exit = await runCli(['pr', 'shepherd', '7', '--timeout', '0'], { cwd, env: ctx.env, stdout: text => { stdout += text }, stderr: text => { stderr += text }, loadCommand: async () => ({ run: (args: string[], context: CommandContext) => run(args, context, { git, fetchImpl: asFetch(api), readTokenFile: missingToken }) }) })
     expect(exit).toBe(3)
     expect(JSON.parse(stdout).checks[0].name).toBe('gate')
     expect(stderr).toContain('pending at timeout')

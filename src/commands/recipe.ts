@@ -22,7 +22,7 @@ type Env = Record<string, string | undefined>;
 type Runner = (command: string, args: string[], input?: string) => Promise<string>;
 type Dependencies = {
   processRunner?: Runner;
-  mint?: typeof mintInstallationToken;
+  mint?: (repo: string, options: { env: Env }) => Promise<{ token: string; token_expires_at: string }>;
   delay?: (ms: number) => Promise<void>;
   platform?: string;
 };
@@ -304,7 +304,7 @@ async function create(env: Env, dependencies: Dependencies, stderr: (text: strin
   const entrypoint = parseDockerJson(imageConfig);
   if (JSON.stringify(entrypoint) !== '["/usr/local/bin/sdlc-entrypoint"]')
     throw new RecipeError("Image must use sdlc-entrypoint");
-  let token: Awaited<ReturnType<typeof mintInstallationToken>> | undefined;
+  let token: { token: string; token_expires_at: string } | undefined;
   let opencode: string | undefined;
   if (!publicOnly) {
     token = await (dependencies.mint || mintInstallationToken)(repo, { env });

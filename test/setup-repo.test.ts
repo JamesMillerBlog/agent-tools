@@ -1,4 +1,4 @@
-// @ts-check
+
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,33 +6,61 @@ import * as childProcess from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { run, paths, unifiedDiff } from '../src/commands/setup-repo.ts'
 import { runCli } from '../src/cli.ts'
+import type { CommandContext } from '../src/cli.ts'
+import { asArray, dig } from '../src/lib/json.ts'
+import { required } from './helpers/required.ts'
+
+type Call = { path: string; method: string; body: unknown; query: string }
+type Reply = (value: unknown, status?: number) => { ok: boolean; status: number; json: () => Promise<unknown> }
+type Options = {
+  files?: Record<string, string>
+  setupFiles?: Record<string, string>
+  own?: Record<string, unknown> | null
+  branch?: boolean
+  pulls?: { html_url: string }[]
+  defaultBranch?: string
+  private?: boolean
+  rules?: unknown
+  override?: (call: Call, reply: Reply) => ReturnType<Reply> | null
+}
+// reason: the handler's data shape is asserted by these tests; the command types it as unknown.
+const setupData = (result: { data: unknown }) => result.data as { files: { path: string; content: string }[]; diff: string; message: string; rules: string; warnings: string[] }
+const treeOf = (call: Call) => asArray(dig(call.body, 'tree')).map(file => ({ path: String(dig(file, 'path')), mode: String(dig(file, 'mode')) }))
+const ownRules = (state: { own: Record<string, unknown> | null }) => asArray(dig(state.own, 'rules'))
+const objectOf = (value: unknown): object => {
+  if (!value || typeof value !== 'object') throw new Error('Expected an object')
+  return value
+}
+const ruleOfType = (rules: unknown[], type: string) => required(rules.find(rule => dig(rule, 'type') === type))
 
 vi.mock('node:child_process', async importOriginal => {
-  const actual = /** @type {typeof import('node:child_process')} */ (await importOriginal())
+  const actual = await importOriginal<typeof import('node:child_process')>()
   return { ...actual, execFileSync: vi.fn(actual.execFileSync) }
 })
 
 const sha = 'a'.repeat(40)
-const directories = []
+const workflowPath = required(paths[1])
+const prTemplatePath = required(paths[4])
+const directories: string[] = []
 afterEach(async () => {
-  const actual = /** @type {typeof import('node:child_process')} */ (await vi.importActual('node:child_process'))
+  const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process')
   vi.mocked(childProcess.execFileSync).mockReset().mockImplementation(actual.execFileSync)
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
-async function harness(options = {}) {
+async function harness(options: Options = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'setup-repo-'))
   directories.push(cwd)
-  const state = { files: {}, setupFiles: {}, own: null, branch: false, pulls: [], ...options }
-  const calls = []
+  const state: Required<Pick<Options, 'files' | 'setupFiles' | 'own' | 'branch' | 'pulls'>> = { files: {}, setupFiles: {}, own: null, branch: false, pulls: [], ...options }
+  const calls: Call[] = []
   const rules = JSON.parse(await readFile(new URL('./fixtures/github/rules-good.json', import.meta.url), 'utf8'))
   const goodFiles = Object.fromEntries(await Promise.all(paths.map(async path => [path, await readFile(new URL(`./fixtures/setup/good/${path}`, import.meta.url), 'utf8')])))
-  const fetch = async (url, init) => {
+  const fetch = async (url: string, init: { method: string; body?: string }) => {
     const u = new URL(url)
     const path = u.pathname.replace('/repos/owner/repo', '')
     const method = init.method
     const body = init.body ? JSON.parse(init.body) : undefined
     calls.push({ path, method, body, query: u.search })
-    const reply = (value, status = 200) => ({ ok: status < 400, status, json: async () => value })
+    const reply: Reply = (value, status = 200) => ({ ok: status < 400, status, json: async () => value })
     if (options.override) {
       const result = options.override({ path, method, body, query: u.search }, reply)
       if (result) return result
@@ -51,42 +79,43 @@ async function harness(options = {}) {
     if (path.startsWith('/git/ref/heads/')) return path.endsWith('sdlc/setup') ? state.branch ? reply({ object: { sha: 'setup' } }) : reply({}, 404) : reply({ object: { sha: 'base' } })
     if (path.startsWith('/compare/')) return reply({ status: 'ahead', files: paths.map(filename => ({ filename })) })
     if (path.startsWith('/git/commits/') && method === 'GET') return reply({ tree: { sha: 'tree' } })
-    if (path === '/git/trees') { for (const entry of body.tree) state.setupFiles[entry.path] = entry.content; return reply({ sha: 'tree-next' }) }
+    if (path === '/git/trees') { for (const entry of asArray(dig(body, 'tree'))) state.setupFiles[String(dig(entry, 'path'))] = String(dig(entry, 'content')); return reply({ sha: 'tree-next' }) }
     if (path === '/git/commits') return reply({ sha: 'commit-next' })
     if (path === '/git/refs') { state.branch = true; return reply({}) }
     if (path === '/pulls' && method === 'GET') return reply(state.pulls)
     if (path === '/pulls' && method === 'POST') { state.pulls.push({ html_url: 'https://example.test/pull/1' }); return reply(state.pulls[0]) }
     throw new Error(`unhandled stub ${method} ${path}`)
   }
+  // reason: the double returns only the ok/status/json fields the command reads, not a full Response.
   let stdout = ''
-  const ctx = { cwd, env: { SDLC_WORKFLOW_REF: sha }, json: true, stdout: text => { stdout += text }, stderr: () => {} }
-  return { cwd, state, rules, calls, ctx, goodFiles, invoke: args => run(['owner/repo', ...args], ctx, { fetch, token: 'fixture-only', confirm: async () => false }), output: () => stdout }
+  const ctx: CommandContext = { cwd, env: { SDLC_WORKFLOW_REF: sha }, json: true, stdout: (text: string) => { stdout += text }, stderr: () => {} }
+  return { cwd, state, rules, calls, ctx, goodFiles, invoke: (args: string[]) => run(['owner/repo', ...args], ctx, { fetch: fetch as unknown as typeof globalThis.fetch, token: 'fixture-only', confirm: async () => false }), output: () => stdout }
 }
 
 describe('REQ-SETUP-01 / REQ-REPO-02 deterministic adoption kit', () => {
   it('defaults to GET-only dry-run, creates exactly seven local files and preserves PR template', async () => {
-    const h = await harness({ files: { [paths[4]]: '# Existing\n\n## Summary\n' } })
+    const h = await harness({ files: { [prTemplatePath]: '# Existing\n\n## Summary\n' } })
     const result = await h.invoke([])
     expect(result.exitCode).toBe(0)
-    expect(result.data.files).toHaveLength(7)
-    expect(result.data.files.map(file => file.path)).toEqual(['orca.yaml', '.github/workflows/sdlc.yml', '.github/CODEOWNERS', '.sdlc/protected-paths', '.github/pull_request_template.md', 'scripts/orca/mac-docker-create.sh', 'scripts/orca/mac-docker-destroy.sh'])
-    for (const file of result.data.files.slice(5)) expect((await stat(join(h.cwd, 'out/repo/files', file.path))).mode & 0o111).toBe(0o111)
-    const orca = result.data.files[0].content
+    expect(setupData(result).files).toHaveLength(7)
+    expect(setupData(result).files.map((file: { path: string }) => file.path)).toEqual(['orca.yaml', '.github/workflows/sdlc.yml', '.github/CODEOWNERS', '.sdlc/protected-paths', '.github/pull_request_template.md', 'scripts/orca/mac-docker-create.sh', 'scripts/orca/mac-docker-destroy.sh'])
+    for (const file of setupData(result).files.slice(5)) expect((await stat(join(h.cwd, 'out/repo/files', file.path))).mode & 0o111).toBe(0o111)
+    const orca = required(setupData(result).files[0]).content
     expect(orca).toContain('create: ./scripts/orca/mac-docker-create.sh')
     expect(orca).toContain('destroy: ./scripts/orca/mac-docker-destroy.sh')
-    expect(result.data.files[5].content).toBe('#!/usr/bin/env bash\nset -euo pipefail\nexec sdlc recipe create mac-docker\n')
-    expect(result.data.files[6].content).toBe('#!/usr/bin/env bash\nset -euo pipefail\nexec sdlc recipe destroy mac-docker\n')
+    expect(required(setupData(result).files[5]).content).toBe('#!/usr/bin/env bash\nset -euo pipefail\nexec sdlc recipe create mac-docker\n')
+    expect(required(setupData(result).files[6]).content).toBe('#!/usr/bin/env bash\nset -euo pipefail\nexec sdlc recipe destroy mac-docker\n')
     expect(h.calls.every(call => call.method === 'GET')).toBe(true)
     expect(h.output()).toBe('')
-    for (const file of result.data.files) expect(await readFile(join(h.cwd, 'out/repo/files', file.path), 'utf8')).toBe(file.content)
-    expect(result.data.files[4].content).toContain('# Existing\n\n## Summary\n\n## SDLC')
-    expect(result.data.diff).toContain('--- /dev/null\n+++ b/orca.yaml')
+    for (const file of setupData(result).files) expect(await readFile(join(h.cwd, 'out/repo/files', file.path), 'utf8')).toBe(file.content)
+    expect(required(setupData(result).files[4]).content).toContain('# Existing\n\n## Summary\n\n## SDLC')
+    expect(setupData(result).diff).toContain('--- /dev/null\n+++ b/orca.yaml')
     expect(JSON.parse(await readFile(join(h.cwd, 'out/repo/ruleset.json'), 'utf8'))).toEqual(h.rules)
     expect(await readFile(join(h.cwd, 'out/repo/apply-steps.md'), 'utf8')).toContain("gh api --method POST '/repos/owner/repo/rulesets'")
-    h.state.files = Object.fromEntries(result.data.files.map(file => [file.path, file.content]))
+    h.state.files = Object.fromEntries(setupData(result).files.map(file => [file.path, file.content]))
     const rerun = await h.invoke(['--dry-run'])
-    expect(rerun.data.message).toBe('no changes')
-    expect(rerun.data.diff).toBe('')
+    expect(setupData(rerun).message).toBe('no changes')
+    expect(setupData(rerun).diff).toBe('')
   })
   it('creates files PR then own ruleset through stubs; second run changes nothing', async () => {
     const h = await harness()
@@ -94,21 +123,21 @@ describe('REQ-SETUP-01 / REQ-REPO-02 deterministic adoption kit', () => {
     expect(first.exitCode).toBe(0)
     expect(Object.keys(h.state.setupFiles).sort()).toEqual([...paths].sort())
     const trees = h.calls.filter(call => call.path === '/git/trees')
-    expect(trees.map(call => call.body.tree.map(file => file.path))).toEqual([paths.filter(path => path !== paths[1]), [paths[1]]])
-    expect(trees[0].body.tree.map(file => [file.path, file.mode]).filter(([, mode]) => mode === '100755').map(([path]) => path)).toEqual(paths.slice(5))
-    expect(trees[1].body.tree[0].mode).toBe('100644')
-    expect(h.calls.find(call => call.path === '/git/refs').body).toEqual({ ref: 'refs/heads/sdlc/setup', sha: 'commit-next' })
-    expect(h.calls.find(call => call.path === '/pulls' && call.method === 'POST').body.base).toBe('main')
+    expect(trees.map(call => treeOf(call).map(file => file.path))).toEqual([paths.filter(path => path !== workflowPath), [workflowPath]])
+    expect(treeOf(required(trees[0])).filter(file => file.mode === '100755').map(file => file.path)).toEqual(paths.slice(5))
+    expect(required(treeOf(required(trees[1]))[0]).mode).toBe('100644')
+    expect(required(h.calls.find(call => call.path === '/git/refs')).body).toEqual({ ref: 'refs/heads/sdlc/setup', sha: 'commit-next' })
+    expect(dig(required(h.calls.find(call => call.path === '/pulls' && call.method === 'POST')).body, 'base')).toBe('main')
     expect(h.calls.some(call => call.path.startsWith('/rulesets') && call.method !== 'GET')).toBe(false)
     h.calls.length = 0
-    expect((await h.invoke(['--files-pr'])).data.message).toBe('no changes; existing PR')
+    expect(setupData(await h.invoke(['--files-pr'])).message).toBe('no changes; existing PR')
     expect(h.calls.every(call => call.method === 'GET')).toBe(true)
     expect((await h.invoke(['--apply-rules', '--yes'])).exitCode).toBe(0)
-    expect(h.calls.find(call => call.path === '/rulesets' && call.method === 'POST').body).toEqual(h.rules)
-    h.state.own.rules.reverse()
-    h.state.own.rules.find(rule => rule.type === 'required_status_checks').parameters.required_status_checks[0].integration_id = null
+    expect(required(h.calls.find(call => call.path === '/rulesets' && call.method === 'POST')).body).toEqual(h.rules)
+    ownRules(h.state).reverse()
+    Reflect.set(objectOf(asArray(dig(ruleOfType(ownRules(h.state), 'required_status_checks'), 'parameters', 'required_status_checks'))[0]), 'integration_id', null)
     h.calls.length = 0
-    expect((await h.invoke(['--apply-rules', '--yes'])).data.message).toBe('no changes')
+    expect(setupData(await h.invoke(['--apply-rules', '--yes'])).message).toBe('no changes')
     expect(h.calls.every(call => call.method === 'GET')).toBe(true)
   })
   it('updates only own ruleset and writes exact PUT step', async () => {
@@ -121,15 +150,15 @@ describe('REQ-SETUP-01 / REQ-REPO-02 deterministic adoption kit', () => {
   it('keeps unrelated null configuration significant', async () => {
     const h = await harness()
     await h.invoke(['--apply-rules', '--yes'])
-    h.state.own.rules.find(rule => rule.type === 'pull_request').parameters.integration_id = null
+    Reflect.set(objectOf(dig(ruleOfType(ownRules(h.state), 'pull_request'), 'parameters')), 'integration_id', null)
     h.calls.length = 0
-    expect((await h.invoke(['--apply-rules', '--yes'])).data.message).toBe('ruleset updated')
+    expect(setupData(await h.invoke(['--apply-rules', '--yes'])).message).toBe('ruleset updated')
     expect(h.calls.filter(call => call.method !== 'GET').map(call => call.path)).toEqual(['/rulesets/42'])
   })
   it('refuses publishing from a checkout without the reusable gate unless pin is explicit', async () => {
     const h = await harness()
     delete h.ctx.env.SDLC_WORKFLOW_REF
-    const { execFileSync: exec } = /** @type {typeof import('node:child_process')} */ (await vi.importActual('node:child_process'))
+    const { execFileSync: exec } = await vi.importActual<typeof import('node:child_process')>('node:child_process')
     const git = vi.mocked(childProcess.execFileSync).mockImplementation((command, args, options) => {
       if (command === 'git' && args?.length === 4 && args[0] === '-C' && args[2] === 'rev-parse' && args[3] === 'HEAD') return `${sha}\n`
       if (command === 'git' && args?.length === 4 && args[0] === '-C' && args[2] === 'show' && args[3] === `${sha}:.github/workflows/gate.yml`) throw new Error('fixture: gate missing')
@@ -149,9 +178,9 @@ describe('REQ-SETUP-01 / REQ-REPO-02 deterministic adoption kit', () => {
   it('handles non-main default branch without mutating main', async () => {
     const h = await harness({ defaultBranch: 'trunk' })
     await h.invoke(['--files-pr'])
-    expect(h.calls.find(call => call.path === '/pulls' && call.method === 'POST').body.base).toBe('trunk')
+    expect(dig(required(h.calls.find(call => call.path === '/pulls' && call.method === 'POST')).body, 'base')).toBe('trunk')
     await h.invoke(['--apply-rules', '--yes'])
-    expect(h.state.own.conditions.ref_name.include).toEqual(['refs/heads/trunk'])
+    expect(dig(h.state.own, 'conditions', 'ref_name', 'include')).toEqual(['refs/heads/trunk'])
   })
   it('refuses conflicting setup branch rather than overwriting it', async () => {
     const h = await harness({ branch: true, setupFiles: { 'orca.yaml': 'foreign' } })
@@ -194,17 +223,17 @@ describe('REQ-SETUP-02 item-by-item checks', () => {
   it('accepts the rendered caller and keeps the good fixture in sync', async () => {
     const h = await harness()
     const rendered = await h.invoke(['--dry-run'])
-    expect(rendered.data.files.find(file => file.path === paths[1]).content).toBe(h.goodFiles[paths[1]])
-    h.state.files = Object.fromEntries(rendered.data.files.map(file => [file.path, file.content]))
+    expect(required(setupData(rendered).files.find(file => file.path === workflowPath)).content).toBe(h.goodFiles[workflowPath])
+    h.state.files = Object.fromEntries(setupData(rendered).files.map(file => [file.path, file.content]))
     expect((await h.invoke(['--check'])).exitCode).toBe(0)
   })
   it.each(['unpinned ref', 'extra permission', 'extra event'])('rejects caller with %s', async variant => {
     const h = await harness()
-    const caller = h.goodFiles[paths[1]]
+    const caller = h.goodFiles[workflowPath]
     const invalid = variant === 'unpinned ref' ? caller.replace(`@${sha}`, '@main')
       : variant === 'extra permission' ? caller.replace('  packages: read', '  packages: read\n  actions: write')
         : caller.replace('reopened, edited]', 'reopened, edited, closed]')
-    h.state.files = { ...h.goodFiles, [paths[1]]: invalid }
+    h.state.files = { ...h.goodFiles, [workflowPath]: invalid }
     expect((await h.invoke(['--check'])).errors).toEqual(['missing: workflow only uses agent-tools'])
   })
   it.each(paths)('missing file %s has exactly one named failure', async path => {
@@ -219,7 +248,7 @@ describe('REQ-SETUP-02 item-by-item checks', () => {
     const fixture = JSON.parse(await readFile(new URL(`./fixtures/setup/missing-${name}/item.json`, import.meta.url), 'utf8'))
     const h = await harness()
     h.state.files = h.goodFiles
-    h.rules.rules.find(rule => rule.type === fixture.type).parameters[fixture.parameter] = fixture.value
+    Reflect.set(objectOf(dig(ruleOfType(asArray(h.rules.rules), fixture.type), 'parameters')), fixture.parameter, fixture.value)
     expect((await h.invoke(['--check'])).errors).toEqual([`missing: ${fixture.item}`])
   })
   it('detects app bypass in active rulesets', async () => {
@@ -229,7 +258,7 @@ describe('REQ-SETUP-02 item-by-item checks', () => {
   })
   it('rejects caller workflow with inline logic', async () => {
     const h = await harness()
-    h.state.files = { ...h.goodFiles, [paths[1]]: `${h.goodFiles[paths[1]]}    steps:\n      - run: echo no\n` }
+    h.state.files = { ...h.goodFiles, [workflowPath]: `${h.goodFiles[workflowPath]}    steps:\n      - run: echo no\n` }
     expect((await h.invoke(['--check'])).errors).toEqual(['missing: workflow only uses agent-tools'])
   })
   it('private-plan rules unavailability is a warning, not a failed rule', async () => {
@@ -237,14 +266,14 @@ describe('REQ-SETUP-02 item-by-item checks', () => {
     h.state.files = h.goodFiles
     const result = await h.invoke(['--check'])
     expect(result.exitCode).toBe(0)
-    expect(result.data.rules).toBe('unavailable (plan)')
-    expect(result.data.warnings).toHaveLength(1)
+    expect(setupData(result).rules).toBe('unavailable (plan)')
+    expect(setupData(result).warnings).toHaveLength(1)
   })
   it('private-plan warning does not hide absent adoption files', async () => {
     const h = await harness({ private: true, override: ({ path }, reply) => path === '/rules/branches/main' ? reply({ message: 'Upgrade to GitHub Pro or make this repository public' }, 403) : null })
     const result = await h.invoke(['--check'])
     expect(result.exitCode).toBe(1)
-    expect(result.data.rules).toBe('unavailable (plan)')
+    expect(setupData(result).rules).toBe('unavailable (plan)')
     expect(result.errors).toEqual(paths.map(path => `missing: ${path}`))
   })
   it.each([401, 403, 500])('does not suppress non-plan API error %s', async status => {

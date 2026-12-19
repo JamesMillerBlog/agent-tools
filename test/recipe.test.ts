@@ -11,10 +11,17 @@ import {
   updateKnownHosts,
 } from "../src/commands/recipe.ts";
 import { runCli } from "../src/cli.ts";
+import { dig } from "../src/lib/json.ts";
+
+function implementation<A extends unknown[], R>(mock: { getMockImplementation(): ((...args: A) => R) | undefined }): (...args: A) => R {
+  const original = mock.getMockImplementation();
+  if (!original) throw new Error("mock has no implementation");
+  return original;
+}
 
 const ID = "a".repeat(64);
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest";
-const homes = [];
+const homes: string[] = [];
 afterEach(async () => {
   for (const home of homes.splice(0))
     await rm(home, { recursive: true, force: true });
@@ -41,6 +48,7 @@ async function fixture(publicClone = true) {
     ...(publicClone ? { SDLC_PUBLIC_CLONE: "1" } : {}),
   };
   let exists = false;
+  const mounts: { Type: string; Destination: string }[] = [];
   const info = () => ({
     Id: ID,
     Name: "/orca-mac-docker-test-123",
@@ -51,13 +59,13 @@ async function fixture(publicClone = true) {
         "dev.sdlc.repo": "JamesMillerBlog/blog",
       },
     },
-    Mounts: [],
+    Mounts: mounts,
     HostConfig: { Tmpfs: { "/run/sdlc": "rw,noexec,nosuid,size=1m,mode=0700" } },
     NetworkSettings: {
       Ports: { "22/tcp": [{ HostIp: "127.0.0.1", HostPort: "49152" }] },
     },
   });
-  const processRunner = vi.fn(async (command, args) => {
+  const processRunner = vi.fn(async (command: string, args: string[], _input?: string) => {
     if (command === "ssh-keygen") return `${KEY} machine-comment`;
     if (command === "/usr/bin/security") return "OPENCODE_SENTINEL";
     if (args[0] === "image") return '["/usr/local/bin/sdlc-entrypoint"]';
@@ -75,7 +83,7 @@ async function fixture(publicClone = true) {
       return `${KEY} container-comment`;
     return "";
   });
-  const mint = vi.fn(async () => ({
+  const mint = vi.fn(async (_repo: string, _options: { env: Record<string, string | undefined> }) => ({
     token: "TOKEN_SENTINEL",
     token_expires_at: "2099-01-01T00:00:00Z",
     repo: env.SDLC_REPO,
@@ -95,7 +103,7 @@ async function fixture(publicClone = true) {
   };
 }
 
-const context = (f) => ({ env: f.env, stdout: vi.fn(), stderr: vi.fn() });
+const context = (f: Awaited<ReturnType<typeof fixture>>) => ({ env: f.env, stdout: vi.fn(), stderr: vi.fn() });
 
 describe("REQ-CONT-02 / REQ-CONT-04 no host mounts", () => {
   it("builds exact isolated docker argv, no volume flags or secrets", () => {
@@ -137,7 +145,7 @@ describe("REQ-CONT-02 / REQ-CONT-04 no host mounts", () => {
           args.includes("agent"),
       ),
     ).toBe(true);
-    expect(result.data.connection).toEqual({
+    expect(dig(result.data, "connection")).toEqual({
       type: "ssh",
       projectRoot: "/work/blog",
       target: {
@@ -149,13 +157,13 @@ describe("REQ-CONT-02 / REQ-CONT-04 no host mounts", () => {
         identitiesOnly: true,
       },
     });
-    expect(result.data.schemaVersion).toBe(1);
+    expect(dig(result.data, "schemaVersion")).toBe(1);
     expect(result.data).not.toHaveProperty("pairingCode");
     expect(result.data).not.toHaveProperty("checkoutMode");
-    expect(result.data.connection.target).not.toHaveProperty(
+    expect(dig(result.data, "connection", "target")).not.toHaveProperty(
       "relayGracePeriodSeconds",
     );
-    expect(JSON.parse(c.stdout.mock.calls[0][0])).toEqual(result.data);
+    expect(JSON.parse(c.stdout.mock.calls[0]?.[0] ?? '')).toEqual(result.data);
   });
 
   it("rejects private repo in public proof mode before invoking host services", async () => {
@@ -275,10 +283,10 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
 
   it("cleans up failed clone and never exposes secret-bearing errors", async () => {
     const f = await fixture(false);
-    const original = f.processRunner.getMockImplementation();
-    f.processRunner.mockImplementation(async (command, args) => {
+    const original = implementation(f.processRunner);
+    f.processRunner.mockImplementation(async (command: string, args: string[], input?: string) => {
       if (args.includes("clone")) throw new Error("TOKEN_SENTINEL");
-      return original(command, args);
+      return original(command, args, input);
     });
     const result = await run(
       ["create", "mac-docker"],
@@ -302,7 +310,7 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
       f.dependencies,
     );
     expect(result.exitCode).toBe(0);
-    expect(result.data.token_expires_at).toBe("2099-01-01T00:00:00Z");
+    expect(dig(result.data, "token_expires_at")).toBe("2099-01-01T00:00:00Z");
     expect(JSON.stringify(result)).not.toContain("TOKEN_SENTINEL");
     expect(f.processRunner).toHaveBeenCalledWith(
       "docker",
@@ -334,13 +342,13 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
 
   it.each(["docker", "image", "run", "ssh"])("fails safely when %s unavailable", async (stage) => {
     const f = await fixture();
-    const original = f.processRunner.getMockImplementation();
-    f.processRunner.mockImplementation(async (command, args) => {
+    const original = implementation(f.processRunner);
+    f.processRunner.mockImplementation(async (command: string, args: string[], input?: string) => {
       if ((stage === "docker" && args[0] === "info") ||
           args[0] === stage || (stage === "ssh" && command === "ssh")) {
         throw new Error("secret-bearing failure");
       }
-      return original(command, args);
+      return original(command, args, input);
     });
     const result = await run(["create", "mac-docker"], context(f), f.dependencies);
     expect(result.exitCode).toBe(1);
@@ -350,14 +358,14 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
 
   it("rejects unexpected host bind mount and cleans container", async () => {
     const f = await fixture();
-    const original = f.processRunner.getMockImplementation();
-    f.processRunner.mockImplementation(async (command, args) => {
+    const original = implementation(f.processRunner);
+    f.processRunner.mockImplementation(async (command: string, args: string[], input?: string) => {
       if (args[0] === "inspect") {
         const info = f.info();
         info.Mounts.push({ Type: "bind", Destination: "/host" });
         return JSON.stringify([info]);
       }
-      return original(command, args);
+      return original(command, args, input);
     });
     const result = await run(["create", "mac-docker"], context(f), f.dependencies);
     expect(result.errors[0]).toContain("zero host bind mounts");
@@ -368,10 +376,10 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
     const f = await fixture();
     await run(["create", "mac-docker"], context(f), f.dependencies);
     f.processRunner.mockClear();
-    const original = f.processRunner.getMockImplementation();
-    f.processRunner.mockImplementation(async (command, args) => {
+    const original = implementation(f.processRunner);
+    f.processRunner.mockImplementation(async (command: string, args: string[], input?: string) => {
       if (args[0] === "run") throw new Error("name already in use");
-      return original(command, args);
+      return original(command, args, input);
     });
     expect((await run(["create", "mac-docker"], context(f), f.dependencies)).exitCode).toBe(1);
     expect(f.processRunner.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
@@ -381,14 +389,14 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
     const f = await fixture();
     await run(["create", "mac-docker"], context(f), f.dependencies);
     f.processRunner.mockClear();
-    const original = f.processRunner.getMockImplementation();
-    f.processRunner.mockImplementation(async (command, args) => {
+    const original = implementation(f.processRunner);
+    f.processRunner.mockImplementation(async (command: string, args: string[], input?: string) => {
       if (args[0] === "inspect") {
         const info = f.info();
         info.Config.Labels["dev.sdlc.instance"] = "someone-else";
         return JSON.stringify([info]);
       }
-      return original(command, args);
+      return original(command, args, input);
     });
     expect((await run(["destroy", "mac-docker"], context(f), f.dependencies)).exitCode).toBe(1);
     expect(f.processRunner.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);

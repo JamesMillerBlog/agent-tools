@@ -1,7 +1,7 @@
 Usage: sdlc <command> [options]
 
 Shipped in S0:
-  pr           Open a pull request and wait for green
+  pr           Open a pull request and shepherd it to ready
   setup-repo   Prepare or check repository setup
   recipe       Manage Mac Docker environments
   token        Configure and mint worker tokens
@@ -24,5 +24,5 @@ Options:
   --json       Emit one JSON envelope: {ok, command, data, errors}
   --           End global options; pass remaining arguments to command
 
-Exit codes: 0 ok, 1 check failed, 2 usage error, 3 pending timeout (pr wait).
+Exit codes: 0 ok, 1 check failed, 2 usage error, 3 pending timeout (pr shepherd).
 Command options are validated by each handler. S0 handlers arrive in stacked PRs.

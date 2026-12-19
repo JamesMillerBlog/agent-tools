@@ -25,10 +25,10 @@ container or expose secrets in logs, commits or proof artifacts.
 Proof commands:
 <exact runnable commands and expected results>
 
-Own the PR through checks and review feedback. Use sdlc pr wait <n> --json;
-report merge-ready only after exit 0, required proofs pass and all review
-threads are resolved. The S0 wait subcommand implements the lifecycle called
-sdlc pr --wait in the plan; do not assume a literal --wait flag exists.
+Own the PR through checks and review feedback. Use sdlc pr shepherd <n> --json;
+report merge-ready only after exit 0 (READY), required proofs pass and all review
+threads are replied to and resolved. Shepherd also fails on a merge conflict or
+a changes-requested review and names what is outstanding.
 If blocked, pending or a command is unavailable, report that honestly without
 bypassing sdlc pr or claiming completion.
 

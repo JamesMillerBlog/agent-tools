@@ -3,7 +3,7 @@
 /**
  * Handlers export run(args, context) and return this result. Errors are public,
  * safe-to-print strings. Do not include credentials or raw upstream responses.
- * Exit codes: 0 success, 1 failed check, 2 usage, 3 pending timeout (pr wait).
+ * Exit codes: 0 success, 1 failed check, 2 usage, 3 pending timeout (pr shepherd).
  * Handlers may throw; the router replaces unexpected exceptions with a generic
  * failure. Handlers must not write stdout in JSON mode; the router owns it.
  * @typedef {{data: unknown, errors: string[], exitCode: 0 | 1 | 2 | 3}} CommandResult

@@ -15,7 +15,7 @@ import { envelope, failure, isCommandResult, success } from './lib/json.js'
  */
 
 export const commands = [
-  { name: 'pr', slice: 'S0', description: 'Open a pull request and wait for green' },
+  { name: 'pr', slice: 'S0', description: 'Open a pull request and shepherd it to ready' },
   { name: 'setup-repo', slice: 'S0', description: 'Prepare or check repository setup' },
   { name: 'recipe', slice: 'S0', description: 'Manage Mac Docker environments' },
   { name: 'token', slice: 'S0', description: 'Configure and mint worker tokens' },
@@ -45,7 +45,7 @@ Options:
   --json       Emit one JSON envelope: {ok, command, data, errors}
   --           End global options; pass remaining arguments to command
 
-Exit codes: 0 ok, 1 check failed, 2 usage error, 3 pending timeout (pr wait).
+Exit codes: 0 ok, 1 check failed, 2 usage error, 3 pending timeout (pr shepherd).
 Command options are validated by each handler. S0 handlers arrive in stacked PRs.
 `
 

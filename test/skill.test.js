@@ -45,16 +45,16 @@ describe('REQ-SKILL-02 sdlc-build text contract (not runtime enforcement)', () =
     expect(section('Build and prove')).toContain('Never push directly to `main`')
   })
 
-  it('requires sdlc pr and wait success plus checks and resolved threads', () => {
+  it('requires sdlc pr and shepherd success plus checks and resolved threads', () => {
     const policy = section('Open and own the PR')
     expect(policy).toContain('Open PRs only with `sdlc pr`')
     expect(policy).toContain('Do not use `gh pr create`, the REST API, browser UI or another agent as a fallback')
     expect(policy).toContain('`sdlc pr open --ticket JAM-xxx --reqs REQ-...`')
     expect(policy).toContain('Use the assigned base')
-    expect(policy).toContain('`sdlc pr wait <n> --json` exits 0')
-    expect(policy).toContain('no review thread is unresolved')
+    expect(policy).toContain('`sdlc pr shepherd <n> --json` exits 0')
+    expect(policy).toContain('every review thread has a reply and is resolved')
     expect(policy).toContain('missing or skipped required proof is not evidence that it ran')
-    expect(policy).toContain('Pending/timeout, red checks or unresolved threads mean work is not complete')
+    expect(policy).toContain('Pending/timeout, red checks, a merge conflict, unreplied or unresolved threads or changes requested mean work is not complete')
     expect(policy).toContain('never weaken checks or dismiss reviews to get green')
   })
 
@@ -86,8 +86,8 @@ describe('REQ-SKILL-02 sdlc-build text contract (not runtime enforcement)', () =
     }
     expect(spec).toContain('Open PRs only with sdlc pr. Never merge or enable auto-merge')
     expect(spec).toContain('Never edit locked paths or .github/workflows/**')
-    expect(spec).toContain('sdlc pr wait <n> --json')
-    expect(spec).toContain('all review\nthreads are resolved')
+    expect(spec).toContain('sdlc pr shepherd <n> --json')
+    expect(spec).toContain('all review\nthreads are replied to and resolved')
     expect(spec).toContain('never use James\'s host token')
   })
 })

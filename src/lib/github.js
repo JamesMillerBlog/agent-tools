@@ -62,14 +62,15 @@ export function createGitHub({ token, fetchImpl = fetch }) {
       const data = await request('POST', '/graphql', {
         query: `query($owner:String!,$name:String!,$number:Int!,$cursor:String) {
           repository(owner:$owner,name:$name) { pullRequest(number:$number) {
-            reviewThreads(first:100,after:$cursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
+            reviewThreads(first:100,after:$cursor) { nodes { isResolved comments(first:100) { nodes { url author { login } } } } pageInfo { hasNextPage endCursor } }
           } }
         }`, variables: { owner, name, number, cursor },
       })
       const connection = data?.data?.repository?.pullRequest?.reviewThreads
       if (data?.errors?.length || !Array.isArray(connection?.nodes) ||
           typeof connection?.pageInfo?.hasNextPage !== 'boolean' ||
-          connection.nodes.some((/** @type {any} */ node) => typeof node?.isResolved !== 'boolean')) {
+          connection.nodes.some((/** @type {any} */ node) => typeof node?.isResolved !== 'boolean' || !Array.isArray(node?.comments?.nodes) ||
+            node.comments.nodes.some((/** @type {any} */ comment) => typeof comment?.url !== 'string'))) {
         throw new GitHubError('Incomplete GitHub review thread response')
       }
       threads.push(...connection.nodes)
@@ -80,5 +81,7 @@ export function createGitHub({ token, fetchImpl = fetch }) {
     }
     throw new GitHubError('GitHub pagination limit exceeded')
   }
-  return { request, pages, reviewThreads }
+  /** @param {string} repo @param {number} number */
+  const reviews = (repo, number) => pages(`/repos/${repo}/pulls/${number}/reviews`)
+  return { request, pages, reviewThreads, reviews }
 }

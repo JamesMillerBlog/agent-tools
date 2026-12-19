@@ -48,6 +48,12 @@ async function fixture(state) {
   return JSON.parse(await readFile(new URL(`./fixtures/github/pr-${state}.json`, import.meta.url), 'utf8'))
 }
 
+/** @param {Record<string, unknown>} [extra] */
+const openPr = (extra = {}) => ({ state: 'open', head: { sha: head }, mergeable: true, mergeable_state: 'clean', user: { login: 'author' }, ...extra })
+/** Review thread as GitHub returns it: opened by a reviewer, optionally replied to.
+ * @param {boolean} resolved @param {string[]} [repliers] */
+const thread = (resolved, repliers = ['author'], id = 1) => ({ isResolved: resolved, comments: { nodes: [{ url: `https://github.com/owner/repo/pull/7#discussion_r${id}`, author: { login: 'reviewer' } }, ...repliers.map(login => ({ url: `https://github.com/owner/repo/pull/7#discussion_r${id}0`, author: { login } }))] } })
+
 /** @param {any} state @param {Overrides} [overrides] */
 function waitNetwork(state, overrides = {}) {
   return network(request => {
@@ -56,7 +62,8 @@ function waitNetwork(state, overrides = {}) {
       const response = overrides.request(request)
       if (response) return response
     }
-    if (method === 'GET' && path === '/repos/owner/repo/pulls/7') return reply({ state: 'open', head: { sha: head } })
+    if (method === 'GET' && path === '/repos/owner/repo/pulls/7') return reply(openPr())
+    if (path.endsWith('/pulls/7/reviews')) return reply([])
     if (path.endsWith('/check-runs')) {
       expect(search.get('filter')).toBe('latest')
       expect(search.get('per_page')).toBe('100')
@@ -66,7 +73,7 @@ function waitNetwork(state, overrides = {}) {
     if (path === '/graphql') {
       expect(body.variables).toMatchObject({ owner: 'owner', name: 'repo', number: 7 })
       expect(body.query).toContain('isResolved')
-      return reply({ data: { repository: { pullRequest: { reviewThreads: { nodes: [{ isResolved: state.resolved }], pageInfo: { hasNextPage: false, endCursor: null } } } } } })
+      return reply({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread(state.resolved)], pageInfo: { hasNextPage: false, endCursor: null } } } } } })
     }
     throw new Error(`Unexpected ${method} ${path}`)
   })
@@ -196,7 +203,7 @@ describe('REQ-TOOLS-02 AC-1 PR open and proofs', () => {
   it('supports --wait after opening', async () => {
     const open = openNetwork()
     const wait = waitNetwork(await fixture('green-resolved'))
-    const api = async (/** @type {any} */ url, /** @type {any} */ options) => /\/pulls\/7$/.test(url) && options.method === 'GET' || url.includes('/check-runs') || url.includes('/statuses') || url.endsWith('/graphql') ? wait(url, options) : open(url, options)
+    const api = async (/** @type {any} */ url, /** @type {any} */ options) => /\/pulls\/7$/.test(url) && options.method === 'GET' || url.includes('/check-runs') || url.includes('/statuses') || url.includes('/reviews') || url.endsWith('/graphql') ? wait(url, options) : open(url, options)
     expect((await invoke([...openArgs, '--wait'], api)).exitCode).toBe(0)
   })
 })
@@ -213,9 +220,9 @@ describe('template section safety', () => {
   })
 })
 
-describe('REQ-TOOLS-03 AC-1 fail-closed wait', () => {
+describe('REQ-TOOLS-03 AC-1 fail-closed shepherd', () => {
   it.each([['pending', 3], ['red', 1], ['green-unresolved', 1], ['green-resolved', 0]])('%s returns %i', async (state, code) => {
-    const result = await invoke(['wait', '7', '--timeout', '0'], waitNetwork(await fixture(state)))
+    const result = await invoke(['shepherd', '7', '--timeout', '0'], waitNetwork(await fixture(state)))
     expect(result.exitCode).toBe(code)
     expect(/** @type {{checks:unknown[]}} */ (result.data).checks).toHaveLength(1)
   })
@@ -223,16 +230,16 @@ describe('REQ-TOOLS-03 AC-1 fail-closed wait', () => {
   it.each(['cancelled', 'timed_out', 'stale', 'action_required', 'startup_failure', 'unknown', null])('does not pass conclusion %j', async conclusion => {
     const state = await fixture('green-resolved')
     state.check_runs[0].conclusion = conclusion
-    expect((await invoke(['wait', '7', '--timeout', '0'], waitNetwork(state))).exitCode).toBe(1)
+    expect((await invoke(['shepherd', '7', '--timeout', '0'], waitNetwork(state))).exitCode).toBe(1)
   })
   it.each(['success', 'neutral', 'skipped'])('accepts conclusion %s', async conclusion => {
     const state = await fixture('green-resolved')
     state.check_runs[0].conclusion = conclusion
-    expect((await invoke(['wait', '7'], waitNetwork(state))).exitCode).toBe(0)
+    expect((await invoke(['shepherd', '7'], waitNetwork(state))).exitCode).toBe(0)
   })
 
   it('does not pass zero checks', async () => {
-    expect((await invoke(['wait', '7', '--timeout', '0'], waitNetwork({ check_runs: [], resolved: true }))).exitCode).toBe(3)
+    expect((await invoke(['shepherd', '7', '--timeout', '0'], waitNetwork({ check_runs: [], resolved: true }))).exitCode).toBe(3)
   })
 
   it('polls deterministically from pending to green', async () => {
@@ -242,55 +249,131 @@ describe('REQ-TOOLS-03 AC-1 fail-closed wait', () => {
       if (path.endsWith('/check-runs') && ++polls === 1) return reply({ check_runs: [{ name: 'gate', status: 'queued', conclusion: null }] })
     } })
     const sleep = vi.fn(async ms => { now += ms })
-    expect((await invoke(['wait', '7', '--timeout', '2', '--interval', '1'], api, { now: () => now, sleep })).exitCode).toBe(0)
+    expect((await invoke(['shepherd', '7', '--timeout', '2', '--interval', '1'], api, { now: () => now, sleep })).exitCode).toBe(0)
     expect(sleep).toHaveBeenCalledExactlyOnceWith(1000)
   })
 
   it('does not certify a changed head', async () => {
     let gets = 0
-    const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/pulls/7') ? reply({ state: 'open', head: { sha: ++gets % 2 ? head : other } }) : undefined })
-    expect((await invoke(['wait', '7', '--timeout', '0'], api)).exitCode).toBe(3)
+    const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/pulls/7') ? reply(openPr({ head: { sha: ++gets % 2 ? head : other } })) : undefined })
+    expect((await invoke(['shepherd', '7', '--timeout', '0'], api)).exitCode).toBe(3)
   })
 
   it('paginates check runs and fails on a red check on page 2', async () => {
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path, search }) => {
       if (path.endsWith('/check-runs')) return reply({ check_runs: search.get('page') === '1' ? Array.from({ length: 100 }, (_, i) => ({ name: `check-${i}`, status: 'completed', conclusion: 'success' })) : [{ name: 'red', status: 'completed', conclusion: 'failure' }] })
     } })
-    const result = await invoke(['wait', '7'], api)
+    const result = await invoke(['shepherd', '7'], api)
     expect(result.exitCode).toBe(1)
     expect(/** @type {{checks:unknown[]}} */ (result.data).checks).toHaveLength(101)
   })
 
   it('paginates review threads and fails on an unresolved thread on page 2', async () => {
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path, body }) => {
-      if (path === '/graphql') return reply({ data: { repository: { pullRequest: { reviewThreads: body.variables.cursor ? { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false } } : { nodes: [{ isResolved: true }], pageInfo: { hasNextPage: true, endCursor: 'next' } } } } } })
+      if (path === '/graphql') return reply({ data: { repository: { pullRequest: { reviewThreads: body.variables.cursor ? { nodes: [thread(false)], pageInfo: { hasNextPage: false } } : { nodes: [thread(true)], pageInfo: { hasNextPage: true, endCursor: 'next' } } } } } })
     } })
-    expect((await invoke(['wait', '7'], api)).exitCode).toBe(1)
+    expect((await invoke(['shepherd', '7'], api)).exitCode).toBe(1)
     expect(api.mock.calls.filter(([url]) => url.endsWith('/graphql'))).toHaveLength(2)
   })
 
   it.each([{ errors: [{ message: 'SECRET' }] }, { data: {} }, { data: { repository: { pullRequest: null } } }])('fails closed on partial/error GraphQL payload', async payload => {
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path === '/graphql' ? reply(payload) : undefined })
-    const result = await invoke(['wait', '7'], api)
+    const result = await invoke(['shepherd', '7'], api)
     expect(result.exitCode).toBe(1)
     expect(JSON.stringify(result)).not.toContain('SECRET')
   })
 
+  it('READY names status and empty outstanding list', async () => {
+    const result = await invoke(['shepherd', '7'], waitNetwork(await fixture('green-resolved')))
+    expect(result.data).toMatchObject({ status: 'READY', outstanding: { failedChecks: [], pendingChecks: [], threads: [], conflict: false, changesRequested: [] } })
+  })
+
+  it('names failed checks', async () => {
+    const result = await invoke(['shepherd', '7'], waitNetwork(await fixture('red')))
+    expect(result.exitCode).toBe(1)
+    expect(result.errors[0]).toContain('failed checks: gate')
+    expect(result.data).toMatchObject({ status: 'NOT READY', outstanding: { failedChecks: ['gate'] } })
+  })
+
+  it('links unresolved threads', async () => {
+    const result = await invoke(['shepherd', '7'], waitNetwork(await fixture('green-unresolved')))
+    expect(result.exitCode).toBe(1)
+    expect(result.errors[0]).toContain('https://github.com/owner/repo/pull/7#discussion_r1 (unresolved)')
+  })
+
+  it('fails a resolved thread nobody replied to, but accepts one the author opened', async () => {
+    const unreplied = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path === '/graphql' ? reply({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread(true, [], 3)], pageInfo: { hasNextPage: false } } } } } }) : undefined })
+    const result = await invoke(['shepherd', '7'], unreplied)
+    expect(result.exitCode).toBe(1)
+    expect(result.errors[0]).toContain('discussion_r3 (no reply)')
+    const own = { isResolved: true, comments: { nodes: [{ url: 'https://github.com/owner/repo/pull/7#discussion_r4', author: { login: 'author' } }] } }
+    const authored = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path === '/graphql' ? reply({ data: { repository: { pullRequest: { reviewThreads: { nodes: [own], pageInfo: { hasNextPage: false } } } } } }) : undefined })
+    expect((await invoke(['shepherd', '7'], authored)).exitCode).toBe(0)
+  })
+
+  it.each([[{ mergeable: false, mergeable_state: 'dirty' }], [{ mergeable: null, mergeable_state: 'dirty' }]])('reports merge conflict %j', async extra => {
+    const result = await invoke(['shepherd', '7'], waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/pulls/7') ? reply(openPr(extra)) : undefined }))
+    expect(result.exitCode).toBe(1)
+    expect(result.errors[0]).toContain('merge conflict')
+    expect(result.data).toMatchObject({ outstanding: { conflict: true } })
+  })
+
+  it('treats unknown mergeability as pending, then READY once computed', async () => {
+    expect((await invoke(['shepherd', '7', '--timeout', '0'], waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/pulls/7') ? reply(openPr({ mergeable: null, mergeable_state: 'unknown' })) : undefined }))).exitCode).toBe(3)
+    let now = 0
+    let gets = 0
+    const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/pulls/7') ? reply(openPr(++gets <= 2 ? { mergeable: null } : {})) : undefined })
+    expect((await invoke(['shepherd', '7', '--timeout', '5', '--interval', '1'], api, { now: () => now, sleep: async ms => { now += ms } })).exitCode).toBe(0)
+  })
+
+  const review = (/** @type {string} */ login, /** @type {string} */ state) => ({ user: { login }, state })
+  it('reports reviewers with changes requested', async () => {
+    const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/reviews') ? reply([review('alice', 'CHANGES_REQUESTED'), review('bob', 'APPROVED'), review('carol', 'COMMENTED')]) : undefined })
+    const result = await invoke(['shepherd', '7'], api)
+    expect(result.exitCode).toBe(1)
+    expect(result.errors[0]).toContain('changes requested by: alice')
+    expect(result.errors[0]).not.toContain('bob')
+  })
+
+  it.each([['APPROVED'], ['DISMISSED']])('later %s clears an earlier changes-requested review; COMMENTED does not', async state => {
+    const clear = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/reviews') ? reply([review('alice', 'CHANGES_REQUESTED'), review('alice', state)]) : undefined })
+    expect((await invoke(['shepherd', '7'], clear)).exitCode).toBe(0)
+    const kept = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/reviews') ? reply([review('alice', 'CHANGES_REQUESTED'), review('alice', 'COMMENTED')]) : undefined })
+    expect((await invoke(['shepherd', '7'], kept)).exitCode).toBe(1)
+  })
+
+  it('reports every outstanding reason together', async () => {
+    const api = waitNetwork(await fixture('red'), { request: ({ path }) => path.endsWith('/pulls/7') ? reply(openPr({ mergeable: false, mergeable_state: 'dirty' })) : path.endsWith('/reviews') ? reply([review('alice', 'CHANGES_REQUESTED')]) : path === '/graphql' ? reply({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread(false)], pageInfo: { hasNextPage: false } } } } } }) : undefined })
+    const result = await invoke(['shepherd', '7'], api)
+    for (const part of ['failed checks: gate', 'merge conflict', 'discussion_r1 (unresolved)', 'changes requested by: alice']) expect(result.errors[0]).toContain(part)
+  })
+
+  it('paginates reviews', async () => {
+    const api = waitNetwork(await fixture('green-resolved'), { request: ({ path, search }) => path.endsWith('/reviews') ? reply(search.get('page') === '1' ? Array.from({ length: 100 }, () => review('bob', 'APPROVED')) : [review('alice', 'CHANGES_REQUESTED')]) : undefined })
+    expect((await invoke(['shepherd', '7'], api)).exitCode).toBe(1)
+  })
+
+  it('the old wait subcommand is gone: usage error, no I/O', async () => {
+    const api = network(() => { throw new Error('must not request') })
+    expect((await invoke(['wait', '7'], api)).exitCode).toBe(2)
+    expect(api).not.toHaveBeenCalled()
+  })
+
   it('honors latest legacy commit status, not historical failures', async () => {
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/statuses') ? reply([{ context: 'legacy', state: 'success' }, { context: 'legacy', state: 'failure' }]) : undefined })
-    const result = await invoke(['wait', '7'], api)
+    const result = await invoke(['shepherd', '7'], api)
     expect(result.exitCode).toBe(0)
     expect(/** @type {{checks:unknown[]}} */ (result.data).checks).toHaveLength(2)
   })
 
   it.each(['pending', 'failure', 'error'])('honors non-green legacy commit status %s', async state => {
     const api = waitNetwork(await fixture('green-resolved'), { request: ({ path }) => path.endsWith('/statuses') ? reply([{ context: 'legacy', state }]) : undefined })
-    expect((await invoke(['wait', '7', '--timeout', '0'], api)).exitCode).toBe(state === 'pending' ? 3 : 1)
+    expect((await invoke(['shepherd', '7', '--timeout', '0'], api)).exitCode).toBe(state === 'pending' ? 3 : 1)
   })
 })
 
 describe('REQ-SDLC-07 AC-2 PR contract, credentials and errors', () => {
-  it.each([[], ['merge'], ['wait'], ['wait', '0'], ['wait', '7', '--timeout', '-1'], ['wait', '7', '--interval', '0'], ['open'], [...openArgs, '--wat'], [...openArgs, '--base'], [...openArgs, '--ticket', 'JAM-1']])('rejects usage %j before I/O', async (...args) => {
+  it.each([[], ['merge'], ['shepherd'], ['shepherd', '0'], ['shepherd', '7', '--timeout', '-1'], ['shepherd', '7', '--interval', '0'], ['open'], [...openArgs, '--wat'], [...openArgs, '--base'], [...openArgs, '--ticket', 'JAM-1']])('rejects usage %j before I/O', async (...args) => {
     const api = network(() => { throw new Error('must not request') })
     expect((await invoke(args, api)).exitCode).toBe(2)
     expect(api).not.toHaveBeenCalled()
@@ -300,7 +383,7 @@ describe('REQ-SDLC-07 AC-2 PR contract, credentials and errors', () => {
     let stdout = ''
     let stderr = ''
     const api = waitNetwork(await fixture(state))
-    const exit = await runCli(['pr', 'wait', '7', '--timeout', '0', '--json'], { cwd, env: ctx.env, stdout: text => { stdout += text }, stderr: text => { stderr += text }, loadCommand: async () => ({ run: (args, context) => run(args, context, { git, fetchImpl: api, readTokenFile: missingToken }) }) })
+    const exit = await runCli(['pr', 'shepherd', '7', '--timeout', '0', '--json'], { cwd, env: ctx.env, stdout: text => { stdout += text }, stderr: text => { stderr += text }, loadCommand: async () => ({ run: (args, context) => run(args, context, { git, fetchImpl: api, readTokenFile: missingToken }) }) })
     expect(exit).toBe(code)
     expect(stdout.trim().split('\n')).toHaveLength(1)
     expect(JSON.parse(stdout)).toMatchObject({ ok: code === 0, command: 'pr', data: { number: 7 } })
@@ -312,7 +395,7 @@ describe('REQ-SDLC-07 AC-2 PR contract, credentials and errors', () => {
     let stdout = ''
     let stderr = ''
     const api = waitNetwork(await fixture('pending'))
-    const exit = await runCli(['pr', 'wait', '7', '--timeout', '0'], { cwd, env: ctx.env, stdout: text => { stdout += text }, stderr: text => { stderr += text }, loadCommand: async () => ({ run: (args, context) => run(args, context, { git, fetchImpl: api, readTokenFile: missingToken }) }) })
+    const exit = await runCli(['pr', 'shepherd', '7', '--timeout', '0'], { cwd, env: ctx.env, stdout: text => { stdout += text }, stderr: text => { stderr += text }, loadCommand: async () => ({ run: (args, context) => run(args, context, { git, fetchImpl: api, readTokenFile: missingToken }) }) })
     expect(exit).toBe(3)
     expect(JSON.parse(stdout).checks[0].name).toBe('gate')
     expect(stderr).toContain('pending at timeout')
@@ -328,7 +411,7 @@ describe('REQ-SDLC-07 AC-2 PR contract, credentials and errors', () => {
 
   it('sanitizes API transport errors, HTTP error payloads and malformed JSON', async () => {
     for (const fetchImpl of [async () => { throw new Error('SECRET') }, async () => reply({ message: 'SECRET' }, 401), async () => new Response('SECRET')]) {
-      const result = await invoke(['wait', '7'], fetchImpl)
+      const result = await invoke(['shepherd', '7'], fetchImpl)
       expect(result.exitCode).toBe(1)
       expect(JSON.stringify(result)).not.toContain('SECRET')
     }

@@ -45,9 +45,9 @@ async function git(args, ctx) {
 /** @param {string[]} args */
 function parse(args) {
   const [action, ...rest] = args
-  if (!['open', 'wait'].includes(action)) throw new UsageError('Usage: sdlc pr open --ticket JAM-123 --reqs REQ-... [--proof file ...] [--base branch] [--title text] [--wait] | sdlc pr wait <number> [--timeout seconds] [--interval seconds]')
+  if (!['open', 'shepherd'].includes(action)) throw new UsageError('Usage: sdlc pr open --ticket JAM-123 --reqs REQ-... [--proof file ...] [--base branch] [--title text] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]')
   const options = { action, number: 0, ticket: '', reqs: /** @type {string[]} */ ([]), proofs: /** @type {string[]} */ ([]), base: '', title: '', wait: false, timeout: 600, interval: 10 }
-  if (action === 'wait') {
+  if (action === 'shepherd') {
     const number = rest.shift()
     if (!/^[1-9]\d*$/.test(number ?? '') || !Number.isSafeInteger(Number(number))) throw new UsageError('PR number must be a positive integer')
     options.number = Number(number)
@@ -130,8 +130,43 @@ async function uploadProofs(api, repo, number, proofs) {
   return proofs.map(proof => `https://github.com/${repo}/blob/${commitSha}/${number}/${encodeURIComponent(proof.name)}`)
 }
 
+/**
+ * Latest decisive review per reviewer. COMMENTED and PENDING never change a verdict;
+ * APPROVED and DISMISSED clear an earlier CHANGES_REQUESTED. API order is chronological.
+ * @param {any[]} reviews @returns {string[]}
+ */
+function changesRequestedBy(reviews) {
+  /** @type {Map<string, string>} */
+  const latest = new Map()
+  for (const review of reviews) {
+    if (typeof review?.state !== 'string') throw new GitHubError('Incomplete GitHub review response')
+    const login = review?.user?.login
+    if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) continue
+    latest.set(typeof login === 'string' ? login : 'unknown', review.state)
+  }
+  return [...latest].filter(([, state]) => state === 'CHANGES_REQUESTED').map(([login]) => login)
+}
+
+/**
+ * A thread is outstanding when unresolved, or resolved without any reply: someone other
+ * than the opener commented, or the PR author opened it themselves.
+ * @param {any[]} threads @param {string} author
+ */
+function outstandingThreads(threads, author) {
+  const out = []
+  for (const thread of threads) {
+    const comments = thread.comments.nodes
+    const url = comments[0]?.url ?? 'unknown'
+    if (!thread.isResolved) { out.push({ url, reason: 'unresolved' }); continue }
+    const opener = comments[0]?.author?.login
+    const replied = opener === author || comments.length > 1
+    if (!replied) out.push({ url, reason: 'no reply' })
+  }
+  return out
+}
+
 /** @param {ReturnType<typeof createGitHub>} api @param {{owner:string,name:string,repo:string}} repo @param {ReturnType<typeof parse>} options @param {{now:()=>number,sleep:(ms:number)=>Promise<void>}} clock */
-async function waitForGreen(api, repo, options, clock) {
+async function shepherd(api, repo, options, clock) {
   const deadline = clock.now() + options.timeout * 1000
   while (true) {
     const pr = await api.request('GET', `/repos/${repo.repo}/pulls/${options.number}`)
@@ -140,6 +175,7 @@ async function waitForGreen(api, repo, options, clock) {
     const runs = await api.pages(`/repos/${repo.repo}/commits/${head}/check-runs?filter=latest`, 'check_runs')
     const statuses = await api.pages(`/repos/${repo.repo}/commits/${head}/statuses`)
     const threads = await api.reviewThreads(repo.owner, repo.name, options.number)
+    const reviews = await api.reviews(repo.repo, options.number)
     const checks = runs.map(check => {
       if (typeof check?.name !== 'string' || !['queued', 'in_progress', 'completed', 'waiting', 'requested', 'pending'].includes(check?.status)) throw new GitHubError('Incomplete GitHub check response')
       return { name: check.name, status: check.status, conclusion: check.conclusion ?? null }
@@ -152,18 +188,32 @@ async function waitForGreen(api, repo, options, clock) {
       checks.push({ name: status.context, status: status.state === 'pending' ? 'pending' : 'completed', conclusion: status.state === 'pending' ? null : status.state })
     }
     const unresolved = threads.filter(thread => !thread.isResolved).length
-    const data = { number: options.number, head, checks, unresolvedThreads: unresolved, headChanged: false }
-    // Recheck head after collecting both APIs; never certify a previous commit.
+    const failedChecks = checks.filter(check => check.status === 'completed' && !['success', 'neutral', 'skipped'].includes(check.conclusion)).map(check => check.name)
+    const pendingChecks = checks.filter(check => check.status !== 'completed').map(check => check.name)
+    const conflict = pr?.mergeable === false || pr?.mergeable_state === 'dirty'
+    const mergeUnknown = !conflict && pr?.mergeable !== true
+    const author = typeof pr?.user?.login === 'string' ? pr.user.login : ''
+    const unfinishedThreads = outstandingThreads(threads, author)
+    const changesRequested = changesRequestedBy(reviews)
+    const data = {
+      number: options.number, head, checks, unresolvedThreads: unresolved, headChanged: false, status: 'NOT READY',
+      outstanding: { failedChecks, pendingChecks, threads: unfinishedThreads, conflict, mergeUnknown, changesRequested },
+    }
+    // Recheck head after collecting all APIs; never certify a previous commit.
     const current = await api.request('GET', `/repos/${repo.repo}/pulls/${options.number}`)
     if (current?.state !== 'open') return failure('PR is not open', 1, data)
     const changed = sha(current?.head?.sha) !== head
     data.headChanged = changed
     if (!changed) {
-      if (unresolved) return failure('PR has unresolved review threads', 1, data)
-      if (checks.some(check => check.status === 'completed' && !['success', 'neutral', 'skipped'].includes(check.conclusion))) return failure('PR checks failed', 1, data)
-      if (checks.length && checks.every(check => check.status === 'completed')) return success(data)
+      const problems = []
+      if (failedChecks.length) problems.push(`failed checks: ${failedChecks.join(', ')}`)
+      if (conflict) problems.push(`merge conflict (${pr?.mergeable_state ?? 'dirty'})`)
+      if (unfinishedThreads.length) problems.push(`threads needing reply/resolution: ${unfinishedThreads.map(thread => `${thread.url} (${thread.reason})`).join(', ')}`)
+      if (changesRequested.length) problems.push(`changes requested by: ${changesRequested.join(', ')}`)
+      if (problems.length) return failure(`PR not ready: ${problems.join('; ')}`, 1, data)
+      if (checks.length && !pendingChecks.length && !mergeUnknown) { data.status = 'READY'; return success(data) }
     }
-    if (clock.now() >= deadline) return failure('PR checks pending at timeout', 3, data)
+    if (clock.now() >= deadline) return failure(`PR pending at timeout${pendingChecks.length ? `: checks ${pendingChecks.join(', ')}` : ''}${mergeUnknown ? ': mergeability unknown' : ''}`, 3, data)
     await clock.sleep(Math.min(options.interval * 1000, Math.max(0, deadline - clock.now())))
   }
 }
@@ -235,7 +285,7 @@ export async function run(args, ctx, dependencies = {}) {
       if (!options.wait) return success({ ...opened, proofs: links })
       options.number = pr.number
     }
-    return await waitForGreen(api, repo, options, { now: dependencies.now ?? Date.now, sleep: dependencies.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))) })
+    return await shepherd(api, repo, options, { now: dependencies.now ?? Date.now, sleep: dependencies.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))) })
   } catch (error) {
     if (error instanceof PrivacyRefusal) return failure(error.message, 1, { ...(opened ?? {}), findings: error.findings })
     if (error instanceof PrivacyError) return failure(error.message, 1, opened)

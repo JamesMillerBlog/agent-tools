@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { run as runPr, renderBody } from '../src/commands/pr.js'
-import { createGitHub, readToken } from '../src/lib/github.js'
+import { createGitHub, readToken } from '../src/lib/github.ts'
 import { runCli } from '../src/cli.js'
 
 // Existing suites exercise PR flow only; privacy has its own suite (privacy.test.js)

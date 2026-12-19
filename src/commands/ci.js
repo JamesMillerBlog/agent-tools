@@ -3,8 +3,8 @@ import { appendFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { failure, success } from '../lib/json.js'
-import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
+import { failure, success } from '../lib/json.ts'
+import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.ts'
 
 const exec = promisify(execFile)
 

@@ -21,4 +21,5 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       # Pinned, checksum-verified gitleaks for the privacy tests (no secrets involved).
       - run: mkdir -p "$RUNNER_TEMP/bin" && node image/install-gitleaks.mjs "$RUNNER_TEMP/bin" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: pnpm typecheck
       - run: pnpm test

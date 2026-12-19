@@ -3,8 +3,8 @@ import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { failure, success } from '../lib/json.js'
-import { createScope, describeFinding, PrivacyError, scanHistory, scanStaged, scanText } from '../lib/privacy.js'
+import { failure, success } from '../lib/json.ts'
+import { createScope, describeFinding, PrivacyError, scanHistory, scanStaged, scanText } from '../lib/privacy.ts'
 
 const exec = promisify(execFile)
 const HOOK_MARK = '# sdlc-privacy-hook v1'
@@ -44,7 +44,7 @@ function parseOptions(args, valued, flags) {
   return { options, positional }
 }
 
-/** @param {import('../lib/privacy.js').Finding[]} findings @param {number} sources */
+/** @param {import('../lib/privacy.ts').Finding[]} findings @param {number} sources */
 function report(findings, sources) {
   if (!findings.length) return success({ clean: true, findings: [], sources })
   return failure(`privacy scan refused: ${findings.length} finding(s); ${findings.slice(0, 20).map(describeFinding).join('; ')}`, 1, { clean: false, findings, sources })

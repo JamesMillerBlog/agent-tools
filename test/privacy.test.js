@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli.js'
 import { run as runPr } from '../src/commands/pr.js'
-import { parseDenylist } from '../src/lib/privacy.js'
+import { parseDenylist } from '../src/lib/privacy.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const bin = join(root, 'bin/sdlc')

@@ -1,4 +1,3 @@
-// @ts-check
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
@@ -11,19 +10,25 @@ import { join } from 'node:path'
  *  - private terms: local denylist, one case-insensitive substring per line.
  * Findings NEVER carry matched text, the term, or the secret. Only locations:
  * kind, where, file, commit, line, denylistLine, rule.
- * @typedef {{kind: 'term' | 'secret', where: string, file?: string, commit?: string,
- *   line?: number, denylistLine?: number, rule?: string}} Finding
- * @typedef {{line: number, needle: string}} Term
- * @typedef {{cwd: string, env: NodeJS.ProcessEnv, terms: Term[] | null}} Scope
  */
+export type Finding = {
+  kind: 'term' | 'secret'
+  where: string
+  file?: string
+  commit?: string
+  line?: number
+  denylistLine?: number
+  rule?: string
+}
+export type Term = { line: number; needle: string }
+export type Scope = { cwd: string; env: NodeJS.ProcessEnv; terms: Term[] | null }
 
 /** Safe-to-print failure. Messages must never include denylist content. */
 export class PrivacyError extends Error {}
 
 const LEAK_EXIT = 42
 
-/** @param {NodeJS.ProcessEnv} env */
-export function denylistPath(env) {
+export function denylistPath(env: NodeJS.ProcessEnv): string {
   if (env.SDLC_PRIVATE_TERMS) return env.SDLC_PRIVATE_TERMS
   if (!env.HOME) throw new PrivacyError('cannot locate private-terms: HOME and SDLC_PRIVATE_TERMS unset')
   return join(env.HOME, '.config/sdlc/private-terms')
@@ -32,10 +37,8 @@ export function denylistPath(env) {
 /**
  * Fail closed: missing, unreadable, not a regular file, group/world accessible
  * or empty denylist all throw. Never echo the file content.
- * @param {NodeJS.ProcessEnv} env
- * @returns {Promise<Term[]>}
  */
-export async function loadDenylist(env) {
+export async function loadDenylist(env: NodeJS.ProcessEnv): Promise<Term[]> {
   const path = denylistPath(env)
   let info
   try { info = await stat(path) } catch { throw new PrivacyError('private-terms denylist missing or unreadable; refusing') }
@@ -46,10 +49,8 @@ export async function loadDenylist(env) {
   return parseDenylist(text)
 }
 
-/** @param {string} text @returns {Term[]} */
-export function parseDenylist(text) {
-  /** @type {Term[]} */
-  const terms = []
+export function parseDenylist(text: string): Term[] {
+  const terms: Term[] = []
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
@@ -59,29 +60,22 @@ export function parseDenylist(text) {
   return terms
 }
 
-/** Denylist line numbers whose term occurs in text.
- * @param {string} text @param {Term[]} terms */
-export function matchTerms(text, terms) {
+/** Denylist line numbers whose term occurs in text. */
+export function matchTerms(text: string, terms: Term[]): number[] {
   const lower = text.toLowerCase()
   return terms.filter(term => lower.includes(term.needle)).map(term => term.line)
 }
 
-/** Path shown in findings; a path containing a term is redacted entirely.
- * @param {string | undefined} path @param {Term[] | null} terms */
-function safePath(path, terms) {
-  if (!path) return undefined
+/** Path shown in findings; a path containing a term is redacted entirely. */
+function safePath(path: string, terms: Term[] | null): string {
   return terms && matchTerms(path, terms).length ? '(redacted path)' : path
 }
 
-/**
- * Term findings for plain text (title, body, message, stdin file).
- * @param {string} text @param {string} where @param {Term[]} terms
- * @param {{file?: string, commit?: string}} [origin]
- * @returns {Finding[]}
- */
-export function scanTermsInText(text, where, terms, origin = {}) {
-  /** @type {Finding[]} */
-  const findings = []
+/** Term findings for plain text (title, body, message, stdin file). */
+export function scanTermsInText(
+  text: string, where: string, terms: Term[], origin: { file?: string; commit?: string } = {},
+): Finding[] {
+  const findings: Finding[] = []
   for (const [index, line] of text.split(/\r?\n/).entries()) {
     for (const denylistLine of matchTerms(line, terms)) {
       findings.push({ kind: 'term', where, ...(origin.file ? { file: safePath(origin.file, terms) } : {}),
@@ -91,18 +85,17 @@ export function scanTermsInText(text, where, terms, origin = {}) {
   return findings
 }
 
-/**
- * Run a process, optionally feeding stdin. Resolves with code (null if signal).
- * @param {string} command @param {string[]} args
- * @param {{cwd: string, env: NodeJS.ProcessEnv, input?: string | Buffer}} options
- * @returns {Promise<{code: number | null, stdout: string, error?: NodeJS.ErrnoException}>}
- */
-function spawnCollect(command, args, options) {
+type Collected = { code: number | null; stdout: string; error?: NodeJS.ErrnoException }
+
+/** Run a process, optionally feeding stdin. Resolves with code (null if signal). */
+function spawnCollect(
+  command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; input?: string | Buffer | undefined },
+): Promise<Collected> {
   return new Promise(resolve => {
     const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'ignore'] })
     let stdout = ''
     child.stdout.on('data', chunk => { stdout += chunk })
-    child.on('error', error => resolve({ code: null, stdout, error: /** @type {NodeJS.ErrnoException} */ (error) }))
+    child.on('error', (error: NodeJS.ErrnoException) => resolve({ code: null, stdout, error }))
     child.on('close', code => resolve({ code, stdout }))
     child.stdin.on('error', () => {})
     child.stdin.end(options.input)
@@ -112,11 +105,9 @@ function spawnCollect(command, args, options) {
 /**
  * Run gitleaks and map its JSON report to location-only findings.
  * Exit 0 clean, LEAK_EXIT leaks, anything else (incl. missing binary) fails closed.
- * @param {string[]} args gitleaks subcommand and flags
- * @param {Scope} scope @param {string} where @param {string | Buffer} [input]
- * @returns {Promise<Finding[]>}
+ * `args` is the gitleaks subcommand and flags.
  */
-async function gitleaks(args, scope, where, input) {
+async function gitleaks(args: string[], scope: Scope, where: string, input?: string | Buffer): Promise<Finding[]> {
   const dir = await mkdtemp(join(tmpdir(), 'sdlc-gitleaks-'))
   const report = join(dir, 'report.json')
   try {
@@ -126,55 +117,52 @@ async function gitleaks(args, scope, where, input) {
     if (result.error) throw new PrivacyError('gitleaks could not start; refusing (fail closed)')
     if (result.code === 0) return []
     if (result.code !== LEAK_EXIT) throw new PrivacyError('gitleaks failed to scan; refusing (fail closed)')
-    let parsed
+    let parsed: unknown
     try { parsed = JSON.parse(await readFile(report, 'utf8')) } catch { throw new PrivacyError('gitleaks report unreadable; refusing (fail closed)') }
     if (!Array.isArray(parsed) || !parsed.length) throw new PrivacyError('gitleaks report invalid; refusing (fail closed)')
-    return parsed.map((/** @type {any} */ item) => ({
-      kind: /** @type {const} */ ('secret'), where,
-      ...(typeof item?.File === 'string' && item.File ? { file: safePath(item.File, scope.terms) } : {}),
-      ...(typeof item?.Commit === 'string' && item.Commit ? { commit: item.Commit } : {}),
-      ...(Number.isSafeInteger(item?.StartLine) ? { line: item.StartLine } : {}),
-      rule: typeof item?.RuleID === 'string' ? item.RuleID.replace(/[^\w.-]/g, '') : 'unknown',
-    }))
+    return parsed.map((item: unknown): Finding => {
+      const file: unknown = field(item, 'File')
+      const commit: unknown = field(item, 'Commit')
+      const line: unknown = field(item, 'StartLine')
+      const rule: unknown = field(item, 'RuleID')
+      return {
+        kind: 'secret', where,
+        ...(typeof file === 'string' && file ? { file: safePath(file, scope.terms) } : {}),
+        ...(typeof commit === 'string' && commit ? { commit } : {}),
+        ...(typeof line === 'number' && Number.isSafeInteger(line) ? { line } : {}),
+        rule: typeof rule === 'string' ? rule.replace(/[^\w.-]/g, '') : 'unknown',
+      }
+    })
   } finally { await rm(dir, { recursive: true, force: true }) }
 }
 
-/** @param {string[]} args @param {Scope} scope */
-async function git(args, scope) {
+/** Property of an unknown value, or undefined when it is not an object. */
+function field(value: unknown, key: string): unknown {
+  return value && typeof value === 'object' ? Reflect.get(value, key) : undefined
+}
+
+async function git(args: string[], scope: Scope): Promise<string> {
   const result = await spawnCollect('git', args, { cwd: scope.cwd, env: scope.env })
   if (result.code !== 0) throw new PrivacyError('git command failed during privacy scan; refusing')
   return result.stdout
 }
 
-/**
- * Build a scope. secretsOnly skips the denylist entirely (CI mode).
- * @param {{cwd: string, env: NodeJS.ProcessEnv}} context @param {boolean} secretsOnly
- * @returns {Promise<Scope>}
- */
-export async function createScope(context, secretsOnly) {
+/** Build a scope. secretsOnly skips the denylist entirely (CI mode). */
+export async function createScope(context: { cwd: string; env: NodeJS.ProcessEnv }, secretsOnly: boolean): Promise<Scope> {
   return { cwd: context.cwd, env: context.env, terms: secretsOnly ? null : await loadDenylist(context.env) }
 }
 
-/**
- * Scan free text (PR title/body, commit message, stdin).
- * @param {string | Buffer} text @param {string} where @param {Scope} scope
- * @returns {Promise<Finding[]>}
- */
-export async function scanText(text, where, scope) {
+/** Scan free text (PR title/body, commit message, stdin). */
+export async function scanText(text: string | Buffer, where: string, scope: Scope): Promise<Finding[]> {
   const string = typeof text === 'string' ? text : text.toString('utf8')
   const findings = scope.terms ? scanTermsInText(string, where, scope.terms) : []
   findings.push(...await gitleaks(['stdin'], scope, where, text))
   return findings
 }
 
-/**
- * Staged diff (added lines + paths) and optional commit message file.
- * @param {Scope} scope @param {{messageFile?: string}} options
- * @returns {Promise<Finding[]>}
- */
-export async function scanStaged(scope, options = {}) {
-  /** @type {Finding[]} */
-  const findings = []
+/** Staged diff (added lines + paths) and optional commit message file. */
+export async function scanStaged(scope: Scope, options: { messageFile?: string } = {}): Promise<Finding[]> {
+  const findings: Finding[] = []
   if (scope.terms) {
     const names = (await git(['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only', '-z', '--no-renames'], scope)).split('\0').filter(Boolean)
     for (const name of names) {
@@ -185,21 +173,16 @@ export async function scanStaged(scope, options = {}) {
   }
   findings.push(...await gitleaks(['git', '--staged', scope.cwd], scope, 'diff'))
   if (options.messageFile) {
-    let message
+    let message: Buffer
     try { message = await readFile(options.messageFile) } catch { throw new PrivacyError('commit message file unreadable; refusing') }
     findings.push(...await scanText(message, 'message', scope))
   }
   return findings
 }
 
-/**
- * Walk a unified diff and flag added lines containing terms.
- * @param {string} diff @param {Term[]} terms @param {{commit?: string}} origin
- * @returns {Finding[]}
- */
-export function scanDiffText(diff, terms, origin) {
-  /** @type {Finding[]} */
-  const findings = []
+/** Walk a unified diff and flag added lines containing terms. */
+export function scanDiffText(diff: string, terms: Term[], origin: { commit?: string }): Finding[] {
+  const findings: Finding[] = []
   let file = ''
   let line = 0
   for (const text of diff.split('\n')) {
@@ -221,13 +204,9 @@ export function scanDiffText(diff, terms, origin) {
 /**
  * Scan git history for terms (messages, author/committer identities, paths, added
  * lines), streamed so large repos do not buffer. revs defaults to --all.
- * @param {Scope} scope @param {string[]} revs
- * @returns {Promise<Finding[]>}
  */
-async function scanLogTerms(scope, revs) {
-  const terms = /** @type {Term[]} */ (scope.terms)
-  /** @type {Finding[]} */
-  const findings = []
+async function scanLogTerms(scope: Scope, terms: Term[], revs: string[]): Promise<Finding[]> {
+  const findings: Finding[] = []
   const child = spawn('git', ['-c', 'core.quotepath=false', 'log', '-p', '-U0', '--no-color', '--no-ext-diff', '--no-renames',
     '--format=%x01%H%x02%an <%ae>%x02%cn <%ce>%x02%B%x03', ...revs, '--'], { cwd: scope.cwd, env: scope.env, stdio: ['ignore', 'pipe', 'ignore'] })
   const exited = new Promise(resolve => { child.on('close', resolve); child.on('error', () => resolve(-1)) })
@@ -236,8 +215,7 @@ async function scanLogTerms(scope, revs) {
   let messageLine = 0
   let file = ''
   let line = 0
-  /** @param {string} where @param {string} text @param {number} [at] @param {string} [path] */
-  const flag = (where, text, at, path) => {
+  const flag = (where: string, text: string, at?: number, path?: string) => {
     for (const denylistLine of matchTerms(text, terms)) {
       findings.push({ kind: 'term', where, ...(path ? { file: safePath(path, terms) } : {}), commit, ...(at ? { line: at } : {}), denylistLine })
     }
@@ -246,7 +224,7 @@ async function scanLogTerms(scope, revs) {
     if (state === 'idle' || state === 'diff') {
       if (text.startsWith('\x01')) {
         const parts = text.slice(1).split('\x02')
-        commit = parts[0]
+        commit = parts[0] ?? ''
         flag('author', parts.slice(1, 3).join(' '))
         messageLine = 1
         const first = parts.slice(3).join('\x02')
@@ -271,22 +249,17 @@ async function scanLogTerms(scope, revs) {
   return findings
 }
 
-/**
- * Whole history (default) or an explicit rev list/range for secrets and terms.
- * @param {Scope} scope @param {{revs?: string[]}} [options]
- * @returns {Promise<Finding[]>}
- */
-export async function scanHistory(scope, options = {}) {
+/** Whole history (default) or an explicit rev list/range for secrets and terms. */
+export async function scanHistory(scope: Scope, options: { revs?: string[] } = {}): Promise<Finding[]> {
   const revs = options.revs?.length ? options.revs : ['--all']
-  const findings = scope.terms ? await scanLogTerms(scope, revs) : []
+  const findings = scope.terms ? await scanLogTerms(scope, scope.terms, revs) : []
   const opts = options.revs?.length ? options.revs.join(' ') : '--all'
   findings.push(...await gitleaks(['git', `--log-opts=${opts}`, scope.cwd], scope, 'history'))
   return findings
 }
 
-/** One-line, location-only rendering. No matched text, ever.
- * @param {Finding} finding */
-export function describeFinding(finding) {
+/** One-line, location-only rendering. No matched text, ever. */
+export function describeFinding(finding: Finding): string {
   const parts = [finding.kind === 'secret' ? `secret (${finding.rule ?? 'unknown'})` : `private term (denylist line ${finding.denylistLine})`,
     `in ${finding.where}`]
   if (finding.file) parts.push(finding.file + (finding.line ? `:${finding.line}` : ''))

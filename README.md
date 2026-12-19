@@ -12,8 +12,9 @@ exit code 2 until S0-T2 replaces it. Do not run placeholder shell/config files.
 `image.lock` intentionally has no digest until S0-T6 builds an image.
 No license is granted by this skeleton.
 
-Runtime target: Node.js 22, plain ESM JavaScript with JSDoc and `// @ts-check`.
-No build step or runtime dependencies. Vitest is the only development dependency.
+Runtime target: Node.js 22 (>=22.18). Source is migrating to strict, erasable-syntax
+TypeScript that Node runs directly: no build step, `pnpm typecheck` runs `tsc --noEmit`.
+`src/lib/*.ts` are converted; the rest follows. No runtime dependencies.
 
 ```sh
   pnpm install --frozen-lockfile --ignore-scripts
@@ -30,9 +31,9 @@ in the pull request rather than implied to match the target runtime.
 
 ## Layout and next owners
 
-- `bin/sdlc`, `src/cli.js`, `src/lib/json.js`, `src/commands/status.js`: T2 CLI core.
+- `bin/sdlc`, `src/cli.js`, `src/lib/json.ts`, `src/commands/status.js`: T2 CLI core.
 - `src/commands/token.js`, `docs/worker-token.md`: T3a worker identity tooling.
-- `src/commands/pr.js`, `src/lib/github.js`: T4 PR tooling.
+- `src/commands/pr.js`, `src/lib/github.ts`: T4 PR tooling.
 - `src/commands/setup-repo.js`, `templates/repo/`, `rules/`: T5 adoption kit.
 - `image/`, `image.lock`, `recipes/mac-docker/entrypoint.sh`: T6 container image.
 - `.github/workflows/`, `src/commands/ci.js`: T7 reusable gate.

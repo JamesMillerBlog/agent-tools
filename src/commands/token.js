@@ -341,7 +341,7 @@ export async function openAppManifest(options = {}) {
  * @param {string[]} args
  * @param {{json?: boolean, cwd?: string, env?: Record<string, string | undefined>, stdout?: (text: string) => void, stderr?: (text: string) => void}} [context]
  * @param {HostOptions} [dependencies] Injectable host services for tests, not CLI flags.
- * @returns {Promise<import('../lib/json.js').CommandResult>}
+ * @returns {Promise<import('../lib/json.ts').CommandResult>}
  */
 export async function run(args, context = {}, dependencies = {}) {
   try {

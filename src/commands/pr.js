@@ -3,16 +3,16 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
-import { createGitHub, GitHubError, readToken } from '../lib/github.js'
-import { failure, success } from '../lib/json.js'
-import { createScope, describeFinding, PrivacyError, scanHistory, scanText } from '../lib/privacy.js'
+import { createGitHub, GitHubError, readToken } from '../lib/github.ts'
+import { failure, success } from '../lib/json.ts'
+import { createScope, describeFinding, PrivacyError, scanHistory, scanText } from '../lib/privacy.ts'
 
 const exec = promisify(execFile)
 const MARKER = '<!-- sdlc:pr v1 -->'
 const END = '<!-- /sdlc:pr -->'
 class UsageError extends Error {}
 class PrivacyRefusal extends Error {
-  /** @param {import('../lib/privacy.js').Finding[]} findings */
+  /** @param {import('../lib/privacy.ts').Finding[]} findings */
   constructor(findings) {
     super(`privacy gate refused: ${findings.slice(0, 20).map(describeFinding).join('; ')}`)
     this.findings = findings
@@ -223,7 +223,7 @@ async function shepherd(api, repo, options, clock) {
  * @param {string[]} args
  * @param {import('../cli.js').CommandContext} ctx
  * @param {{privacy?:typeof privacyScan, fetchImpl?:typeof fetch, readTokenFile?:(path:string,encoding:'utf8')=>Promise<string>, git?:(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>, now?:()=>number, sleep?:(ms:number)=>Promise<void>}} [dependencies]
- * @returns {Promise<import('../lib/json.js').CommandResult>}
+ * @returns {Promise<import('../lib/json.ts').CommandResult>}
  */
 export async function run(args, ctx, dependencies = {}) {
   let opened = null

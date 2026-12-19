@@ -1,5 +1,5 @@
 // @ts-check
-import { envelope, failure, isCommandResult, success } from './lib/json.js'
+import { envelope, failure, isCommandResult, success } from './lib/json.ts'
 
 /**
  * Core consumes --json, --help/-h and --version/-v before dispatch (unless after
@@ -11,7 +11,7 @@ import { envelope, failure, isCommandResult, success } from './lib/json.js'
  * @typedef {{json: boolean, cwd: string, env: NodeJS.ProcessEnv,
  *   stdout: (text: string) => void, stderr: (text: string) => void}} CommandContext
  * @typedef {(args: string[], context: CommandContext) =>
- *   import('./lib/json.js').CommandResult | Promise<import('./lib/json.js').CommandResult>} CommandHandler
+ *   import('./lib/json.ts').CommandResult | Promise<import('./lib/json.ts').CommandResult>} CommandHandler
  */
 
 export const commands = [
@@ -73,7 +73,7 @@ export async function runCli(argv, options = {}) {
   if (separator !== -1) args.push(...argv.slice(separator + 1))
   const command = args[0] && !args[0].startsWith('-') ? args[0] : 'sdlc'
 
-  /** @param {import('./lib/json.js').CommandResult} input @param {string} [text] */
+  /** @param {import('./lib/json.ts').CommandResult} input @param {string} [text] */
   function finish(input, text) {
     let result = input
     // Validate serializability even for human output. Never leak exception text.

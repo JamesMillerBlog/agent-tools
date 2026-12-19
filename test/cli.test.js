@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { commands, help, runCli } from '../src/cli.js'
-import { failure, success } from '../src/lib/json.js'
+import { failure, success } from '../src/lib/json.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 let home

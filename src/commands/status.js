@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { failure, success } from '../lib/json.js'
+import { failure, success } from '../lib/json.ts'
 
 /**
  * Configuration contents are never returned: config may contain credentials.

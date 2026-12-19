@@ -4,7 +4,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline/promises'
-import { success, failure } from '../lib/json.js'
+import { success, failure } from '../lib/json.ts'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 export const paths = ['orca.yaml', '.github/workflows/sdlc.yml', '.github/CODEOWNERS', '.sdlc/protected-paths', '.github/pull_request_template.md', 'scripts/orca/mac-docker-create.sh', 'scripts/orca/mac-docker-destroy.sh']
@@ -65,7 +65,7 @@ export function unifiedDiff(path, before, after) {
  * @param {string[]} args
  * @param {import('../cli.js').CommandContext} ctx
  * @param {{token?: string, fetch?: typeof globalThis.fetch, confirm?: () => Promise<boolean>}} [dependencies]
- * @returns {Promise<import('../lib/json.js').CommandResult>}
+ * @returns {Promise<import('../lib/json.ts').CommandResult>}
  */
 export async function run(args, ctx, dependencies = {}) {
   const flags = new Set(['--dry-run', '--check', '--apply-rules', '--files-pr', '--yes'])

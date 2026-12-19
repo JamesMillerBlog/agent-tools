@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+// The pinned gate image has no jq; the ubuntu `test` job does, so these run there.
+const HAS_JQ = spawnSync('jq', ['--version']).status === 0
 const ROOT = resolve(import.meta.dirname, '..')
 const NOW = Date.parse('2026-12-19T20:00:00Z') / 1000
 const iso = (/** @type {number} */ minutesAgo) => new Date((NOW - minutesAgo * 60) * 1000).toISOString().replace('.000Z', 'Z')
@@ -66,7 +68,7 @@ const list = (/** @type {string} */ repo, /** @type {number[]} */ ns) => writeFi
 const run = (/** @type {string} */ script, /** @type {string[]} */ args) => spawnSync('bash', [join(ROOT, 'bin', script), ...args], { env, encoding: 'utf8' })
 const posted = async () => readFile(join(dir, 'posted.log'), 'utf8').catch(() => '')
 
-describe('pr-ready.sh', () => {
+describe.skipIf(!HAS_JQ)('pr-ready.sh', () => {
   const ready = async (/** @type {any} */ o) => { await fixture('o/r', 1, pr(o)); const r = run('pr-ready.sh', ['o/r', '1']); return { code: r.status, json: JSON.parse(r.stdout) } }
 
   it('ready when green and CodeRabbit reviewed current head', async () => {
@@ -127,7 +129,7 @@ describe('pr-ready.sh', () => {
   })
 })
 
-describe('coderabbit-drip.sh', () => {
+describe.skipIf(!HAS_JQ)('coderabbit-drip.sh', () => {
   const R1 = 'o/one', R2 = 'o/two'
   const drip = (/** @type {string[]} */ extra = []) => run('coderabbit-drip.sh', ['--repo', R1, '--repo', R2, ...extra])
 

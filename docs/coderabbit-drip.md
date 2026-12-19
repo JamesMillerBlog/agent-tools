@@ -40,3 +40,4 @@ comment) is the product. Notes: the precheck has a timeout (the script does abou
 inside it), and **Run now bypasses the precheck**, so Run now starts a real model run. Use the cron schedule only.
 
 Tests: `test/coderabbit.test.js` (fake `gh` on PATH).
+Requires `jq` and `gh` on PATH (host scripts; the pinned worker image has no `jq`, so the tests skip there and run in the `test` workflow).

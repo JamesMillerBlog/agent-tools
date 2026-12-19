@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+# Review every PR, including stacked PRs whose base is not the default branch.
+# Without base_branches CodeRabbit only auto-reviews PRs targeting main.
+reviews:
+  auto_review:
+    enabled: true
+    # '.*' = any base branch (regex)
+    base_branches:
+      - '.*'
+    # PRs here are mostly opened by agents/bots: do not exclude any author.
+    ignore_usernames: []
+    # Draft PRs are not reviewed until marked ready.
+    drafts: false

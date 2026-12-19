@@ -26,7 +26,7 @@ const API = 'https://api.github.com'
  */
 
 class TokenError extends Error {
-  /** @param {string} message @param {number} [exitCode] */
+  /** @param {string} message @param {1 | 2} [exitCode] */
   constructor(message, exitCode = 1) { super(message); this.exitCode = exitCode }
 }
 
@@ -315,12 +315,14 @@ export async function openAppManifest(options = {}) {
  * @param {string[]} args
  * @param {{json?: boolean, cwd?: string, env?: Record<string, string | undefined>, stdout?: (text: string) => void, stderr?: (text: string) => void}} [context]
  * @param {HostOptions} [dependencies] Injectable host services for tests, not CLI flags.
+ * @returns {Promise<import('../lib/json.js').CommandResult>}
  */
 export async function run(args, context = {}, dependencies = {}) {
   try {
     const { command, values } = parseArgs(args)
     const options = { ...dependencies, env: context.env || process.env }
-    let data
+    /** @type {unknown} */
+    let data = null
     if (command === 'app-manifest') data = values['--open'] ? await openAppManifest(options) : { manifest: appManifest() }
     if (command === 'configure') {
       const appId = positiveId(values['--app-id'], '--app-id')

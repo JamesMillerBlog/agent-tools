@@ -91,8 +91,9 @@ and replacing that tmpfs file; do not print the helper's returned object.
 `src/commands/token.js` exports `run(args, {json,cwd,env,stdout,stderr})`, returning
 `{data, errors: string[], exitCode}`. T2's router removes `--json` and owns the
 standard JSON envelope. Exit 0 means success, 1 operational failure, 2 usage error.
-`--raw` writes through `context.stdout`, then returns null data: the router must
-not add human-readable output for that result. No T2-owned files are changed.
+`--raw` writes through the `context.stdout(text)` function, then returns null data.
+The router buffers that output and emits it instead of default human-readable
+rendering. No T2-owned files are changed by the token commit.
 
 Additional exports: `appManifest()`, `PERMISSIONS`, and
 `mintInstallationToken(repo, {env, fetchImpl, now, processRunner, platform})`.
@@ -100,10 +101,12 @@ The latter returns `{token, token_expires_at, repo, permissions}` for **trusted
 host code only**. Injected services are programmatic test seams, not CLI flags;
 the CLI always uses `https://api.github.com` with redirects disabled.
 
-PR targets `s0/skeleton` by coordinator instruction. James retargets it to
-`s0/cli-core` at merge time. This branch's untouched CLI is a stub, so full
-`sdlc token ...` proof requires T2 registration; a direct-handler equivalent
-proves token behavior without claiming router integration.
+Branch created from `s0/skeleton`, then rebased onto `s0/cli-core` after T2
+pushed its router. PR targets `s0/skeleton` by coordinator instruction. James
+retargets it to `s0/cli-core` at merge time; until then the PR includes inherited
+T2 commits. Router tests use real dynamic loading for manifest and invalid mint
+arguments. Mint/raw rendering uses the real router with an injected handler
+wrapping stubbed GitHub and Keychain services; it does not prove live minting.
 
 ## Proofs
 
@@ -112,10 +115,10 @@ npx vitest run test/token.test.js
 sdlc token app-manifest --json | jq '.data.manifest.default_permissions'
 ```
 
-Until stacked CLI registration is present, equivalent module proof:
+Without a global install, put this checkout's executable on PATH:
 
 ```sh
-node --input-type=module -e 'import {run} from "./src/commands/token.js"; const r = await run(["app-manifest"], {json:true}); console.log(JSON.stringify({ok:r.exitCode===0,command:"token",data:r.data,errors:r.errors})); process.exitCode=r.exitCode' | jq '.data.manifest.default_permissions'
+PATH="$PWD/bin:$PATH" sdlc token app-manifest --json | jq '.data.manifest.default_permissions'
 ```
 
 Tests generate an ephemeral RSA test key in memory, use fixture-backed GitHub

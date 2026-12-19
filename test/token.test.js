@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runCli } from '../src/cli.js'
 import { appManifest, createAppJwt, mintInstallationToken, openAppManifest, PERMISSIONS, run, runProcess, storeKey } from '../src/commands/token.js'
 
 // Ephemeral test key only. No private key fixtures or real credentials on disk.
@@ -55,11 +56,43 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     expect(PERMISSIONS).toEqual(expectedPermissions)
     const result = await run(['app-manifest'], context)
     expect(result).toEqual({ data: { manifest: appManifest() }, errors: [], exitCode: 0 })
-    if (!result.data || !('manifest' in result.data) || !result.data.manifest) throw new Error('Expected manifest result')
-    expect(result.data.manifest.default_permissions).toEqual(expectedPermissions)
-    expect(result.data.manifest.public).toBe(false)
-    expect(result.data.manifest.hook_attributes.active).toBe(false)
+    const data = /** @type {{manifest: ReturnType<typeof appManifest>}} */ (result.data)
+    expect(data.manifest.default_permissions).toEqual(expectedPermissions)
+    expect(data.manifest.public).toBe(false)
+    expect(data.manifest.hook_attributes.active).toBe(false)
     expect(stdout.write).not.toHaveBeenCalled()
+  })
+
+  it('REQ-SDLC-07 real router loads token module and owns JSON envelope', async () => {
+    let output = ''
+    const exitCode = await runCli(['token', 'app-manifest', '--json'], { env, stdout: text => { output += text } })
+    expect(exitCode).toBe(0)
+    expect(output.trim().split('\n')).toHaveLength(1)
+    expect(JSON.parse(output)).toEqual({ ok: true, command: 'token', data: { manifest: appManifest() }, errors: [] })
+  })
+
+  it('REQ-SDLC-07 real router dynamically loads mint and returns usage envelope', async () => {
+    let output = ''
+    expect(await runCli(['token', 'mint', '--json'], { env, stdout: text => { output += text } })).toBe(2)
+    expect(JSON.parse(output)).toEqual({ ok: false, command: 'token', data: null, errors: ['mint requires --repo owner/repo (exactly one repository)'] })
+  })
+
+  it('REQ-SDLC-07 real router emits raw token only and rejects raw JSON with stubbed host services', async () => {
+    await configure()
+    const dependencies = await mintDependencies()
+    let output = ''
+    let errorOutput = ''
+    /** @type {Parameters<typeof runCli>[1]} */
+    const options = {
+      env, stdout: text => { output += text }, stderr: text => { errorOutput += text },
+      loadCommand: async () => ({ run: (args, ctx) => run(args, ctx, dependencies) }),
+    }
+    expect(await runCli(['token', 'mint', '--repo', 'JamesMillerBlog/blog', '--raw'], options)).toBe(0)
+    expect(output === `${fakeToken}\n`).toBe(true)
+    output = ''
+    expect(await runCli(['token', 'mint', '--repo', 'JamesMillerBlog/blog', '--raw', '--json'], options)).toBe(2)
+    expect(JSON.parse(output)).toEqual({ ok: false, command: 'token', data: null, errors: ['--raw cannot be combined with --json'] })
+    expect(errorOutput).toBe('')
   })
 
   it('configures atomically, preserves unrelated config and uses restricted mode', async () => {

@@ -44,7 +44,11 @@ function parseOptions(args: string[], valued: string[], flags: string[]) {
 
 function report(findings: Finding[], sources: number) {
   if (!findings.length) return success({ clean: true, findings: [], sources })
-  return failure(`privacy scan refused: ${findings.length} finding(s); ${findings.slice(0, 20).map(describeFinding).join('; ')}`, 1, { clean: false, findings, sources })
+  return failure(
+    `privacy scan refused: ${String(findings.length)} finding(s); ${findings.slice(0, 20).map(describeFinding).join('; ')}`,
+    1,
+    { clean: false, findings, sources },
+  )
 }
 
 async function readAll(stream: NodeJS.ReadableStream): Promise<Buffer> {
@@ -54,8 +58,11 @@ async function readAll(stream: NodeJS.ReadableStream): Promise<Buffer> {
 }
 
 async function gitPath(cwd: string, env: NodeJS.ProcessEnv, path: string): Promise<string> {
-  try { return resolve(cwd, (await exec('git', ['rev-parse', '--git-path', path], { cwd, env })).stdout.trim()) }
-  catch { throw new PrivacyError('not a git repository') }
+  try {
+    return resolve(cwd, (await exec('git', ['rev-parse', '--git-path', path], { cwd, env })).stdout.trim())
+  } catch {
+    throw new PrivacyError('not a git repository')
+  }
 }
 
 async function installHooks(context: CommandContext, force: boolean) {
@@ -66,7 +73,11 @@ async function installHooks(context: CommandContext, force: boolean) {
   for (const name of Object.keys(HOOKS)) {
     const target = resolve(dir, name)
     let existing: Awaited<ReturnType<typeof lstat>> | null = null
-    try { existing = await lstat(target) } catch { /* absent */ }
+    try {
+      existing = await lstat(target)
+    } catch {
+      /* absent */
+    }
     if (existing && !force && !(existing.isFile() && (await readFile(target, 'utf8')).includes(HOOK_MARK))) {
       throw new PrivacyError(`${name} hook exists and is not an sdlc hook; use --force to replace it`)
     }
@@ -82,16 +93,27 @@ async function installHooks(context: CommandContext, force: boolean) {
   return { hooksDir: dir, installed: written }
 }
 
-export async function run(args: string[], context: CommandContext, dependencies: { stdin?: NodeJS.ReadableStream } = {}) {
+export async function run(
+  args: string[],
+  context: CommandContext,
+  dependencies: { stdin?: NodeJS.ReadableStream } = {},
+) {
   try {
     const [sub, ...rest] = args
-    if (sub !== 'scan-staged' && sub !== 'scan-text' && sub !== 'scan-history' && sub !== 'install-hook') throw new UsageError(USAGE)
-    const { options, positional } = parseOptions(rest, ['--message-file', '--file', '--label'], ['--secrets-only', '--force'])
+    if (sub !== 'scan-staged' && sub !== 'scan-text' && sub !== 'scan-history' && sub !== 'install-hook')
+      throw new UsageError(USAGE)
+    const { options, positional } = parseOptions(
+      rest,
+      ['--message-file', '--file', '--label'],
+      ['--secrets-only', '--force'],
+    )
     const allowed = {
-      'scan-staged': ['--message-file', '--secrets-only'], 'scan-text': ['--file', '--label', '--secrets-only'],
-      'scan-history': ['--secrets-only'], 'install-hook': ['--force'],
+      'scan-staged': ['--message-file', '--secrets-only'],
+      'scan-text': ['--file', '--label', '--secrets-only'],
+      'scan-history': ['--secrets-only'],
+      'install-hook': ['--force'],
     }[sub]
-    if (Object.keys(options).some(key => !allowed?.includes(key))) throw new UsageError(`option not valid for ${sub}`)
+    if (Object.keys(options).some(key => !allowed.includes(key))) throw new UsageError(`option not valid for ${sub}`)
     if (sub !== 'scan-history' && positional.length) throw new UsageError(`${sub} takes no positional arguments`)
     if (positional.length > 1) throw new UsageError('scan-history takes at most one PATH')
     if (sub === 'install-hook') {
@@ -105,7 +127,10 @@ export async function run(args: string[], context: CommandContext, dependencies:
     const sources = 1
     if (sub === 'scan-staged') {
       scope.cwd = resolve(context.cwd)
-      findings = await scanStaged(scope, options['--message-file'] ? { messageFile: resolve(context.cwd, String(options['--message-file'])) } : {})
+      findings = await scanStaged(
+        scope,
+        options['--message-file'] ? { messageFile: resolve(context.cwd, String(options['--message-file'])) } : {},
+      )
     } else if (sub === 'scan-history') {
       scope.cwd = resolve(context.cwd, positional[0] ?? '.')
       findings = await scanHistory(scope)
@@ -114,12 +139,17 @@ export async function run(args: string[], context: CommandContext, dependencies:
       if (!/^[\w.-]{1,32}$/.test(label)) throw new UsageError('--label must be 1-32 word characters')
       let text: Buffer
       try {
-        text = options['--file'] ? await readFile(resolve(context.cwd, String(options['--file']))) : await readAll(dependencies.stdin ?? process.stdin)
-      } catch { throw new PrivacyError('cannot read input to scan; refusing') }
+        text = options['--file']
+          ? await readFile(resolve(context.cwd, String(options['--file'])))
+          : await readAll(dependencies.stdin ?? process.stdin)
+      } catch {
+        throw new PrivacyError('cannot read input to scan; refusing')
+      }
       findings = await scanText(text, label, scope)
     }
     const result = report(findings, sources)
-    if (result.exitCode === 0 && !context.json) context.stdout(`privacy: clean${secretsOnly ? ' (secrets only)' : ''}\n`)
+    if (result.exitCode === 0 && !context.json)
+      context.stdout(`privacy: clean${secretsOnly ? ' (secrets only)' : ''}\n`)
     return result
   } catch (error) {
     if (error instanceof UsageError) return failure(error.message, 2)

@@ -1,8 +1,9 @@
-
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { dig } from '../src/lib/json.ts'
 import { filesUnder, root } from './helpers/files.ts'
-const pkg = JSON.parse(readFileSync(`${root}/package.json`, 'utf8'))
+import { readJson } from './helpers/json.ts'
+const pkg = readJson(`${root}/package.json`)
 
 describe('REQ-TOOLS-08 pnpm only', () => {
   it('has a pnpm lockfile and no npm lockfile', () => {
@@ -11,8 +12,8 @@ describe('REQ-TOOLS-08 pnpm only', () => {
   })
 
   it('pins the package manager and Node range', () => {
-    expect(pkg.packageManager).toBe('pnpm@10.33.2')
-    expect(pkg.engines.node).toBe('>=22.18 <23')
+    expect(dig(pkg, 'packageManager')).toBe('pnpm@10.33.2')
+    expect(dig(pkg, 'engines', 'node')).toBe('>=22.18 <23')
   })
 
   it('mentions no npm install commands in workflows, image, templates, recipes or docs', () => {
@@ -26,7 +27,7 @@ describe('REQ-TOOLS-08 pnpm only', () => {
           if (!/\bnpm (ci|install|link|test)\b/.test(line)) return
           // The one allowed use: bootstrapping pnpm itself in the image.
           if (file === 'image/Dockerfile' && /npm install -g .*pnpm@/.test(line)) return
-          offenders.push(`${file}:${index + 1}`)
+          offenders.push(`${file}:${String(index + 1)}`)
         })
     }
     expect(offenders).toEqual([])

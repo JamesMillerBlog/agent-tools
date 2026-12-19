@@ -31,6 +31,10 @@ pnpm is the only package manager: `packageManager` pins `pnpm@10.33.2` and
 in `package.json`. Host validation versions are recorded
 in the pull request rather than implied to match the target runtime.
 
+## Code standards
+
+`sdlc check [--only <name,...>] [--json]` runs strict `tsc`, ESLint (`typescript-eslint` strictTypeChecked), Prettier and a coverage floor with the shared presets in `presets/`. It is opt-in per repository: without `.sdlc/check.json` it reports `not opted in` and exits 0. A repo may only tighten the presets through `.sdlc/check.json`; `sdlc check` rejects any loosening (lower coverage, preset rules changed, a looser tsconfig). `sdlc ci gate` runs the same checks as its `code-standards` row.
+
 ## Layout and next owners
 
 - `bin/sdlc`, `src/cli.ts`, `src/lib/json.ts`, `src/commands/status.ts`: T2 CLI core.

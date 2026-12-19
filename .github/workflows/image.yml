@@ -36,6 +36,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: 'Test registry verification contracts'
+        run: python3 image/test-verification.py
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
@@ -81,19 +83,22 @@ jobs:
           cache-from: |
             type=gha,scope=image-amd64
             type=gha,scope=image-arm64
-      - name: 'Report multi-arch index digest'
+      - name: 'Verify registry tag, index and runnable platforms'
         env:
           IMAGE_DIGEST: '${{ steps.build.outputs.digest }}'
+          IMAGE_TAG: 'ghcr.io/jamesmillerblog/agent-tools/sdlc:sha-${{ github.sha }}'
+          VERIFY_DIR: '${{ runner.temp }}/image-publication'
         run: |
-          printf 'digest: %s\n' "$IMAGE_DIGEST" > image.lock
+          sh image/verify-published.sh "$IMAGE_TAG" "$IMAGE_DIGEST" "$VERIFY_DIR"
           {
             printf '## SDLC multi-arch image\n\n'
             printf '    ghcr.io/jamesmillerblog/agent-tools/sdlc@%s\n\n' "$IMAGE_DIGEST"
             printf 'Index digest (not a per-architecture image ID). Commit this lock in a follow-up:\n\n'
             printf '    digest: %s\n' "$IMAGE_DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
-          docker buildx imagetools inspect "ghcr.io/jamesmillerblog/agent-tools/sdlc@$IMAGE_DIGEST"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
         with:
           name: 'image-lock-${{ github.sha }}'
-          path: 'image.lock'
+          path: '${{ runner.temp }}/image-publication/'
+          if-no-files-found: warn

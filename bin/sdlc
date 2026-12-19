@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+// @ts-check
+
+console.error('sdlc: not implemented (S0 skeleton; CLI core ships in S0-T2)')
+process.exitCode = 2

@@ -1,0 +1,10 @@
+node_modules/
+coverage/
+.vitest/
+out/
+*.pem
+.sdlc-ssh/
+.pi-glla/
+.env
+.env.*
+.DS_Store

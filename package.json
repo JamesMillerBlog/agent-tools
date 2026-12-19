@@ -1,0 +1,19 @@
+{
+  "name": "@jamesmillerblog/agent-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Agentic SDLC shared tools",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12 <23"
+  },
+  "bin": {
+    "sdlc": "bin/sdlc"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}

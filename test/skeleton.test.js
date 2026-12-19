@@ -10,7 +10,7 @@ describe('REQ-TOOLS-01 shared repository layout', () => {
   it('reserves shared tool, workflow and grant-page directories', () => {
     for (const path of [
       'bin', 'src/commands', 'src/lib', 'templates/repo', 'rules',
-      'recipes/mac-docker', 'image', 'skills/sdlc-build', 'grant-page',
+      'recipes/mac-docker', 'image', 'skills/worker/sdlc-build', 'grant-page',
       'docs', 'test/fixtures', 'test/golden', '.github/workflows',
     ]) {
       expect(statSync(`${root}/${path}`).isDirectory(), path).toBe(true)

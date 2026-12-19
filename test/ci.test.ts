@@ -1,10 +1,19 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { runCli } from '../src/cli.ts'
+import { copyFixture } from './helpers/check-repo.ts'
+import { required } from './helpers/required.ts'
 import { parseProtectedPaths, renderSummary } from '../src/commands/ci.ts'
+
+type GateEnvelope = {
+  ok: boolean
+  command: string
+  data: { checks: { name: string; status: string; message: string }[] }
+  errors: string[]
+}
 
 let cwd = ''
 let eventPath = ''
@@ -59,7 +68,11 @@ async function invoke(args = ['ci', 'gate', '--json']) {
       stderr += text
     },
   })
-  return { exitCode, stdout, stderr, json: args.includes('--json') ? JSON.parse(stdout) : null }
+  // reason: the gate envelope shape is asserted by these tests; JSON.parse types it as any.
+  const json: GateEnvelope = args.includes('--json')
+    ? (JSON.parse(stdout) as GateEnvelope)
+    : { ok: false, command: '', data: { checks: [] }, errors: [] }
+  return { exitCode, stdout, stderr, json }
 }
 
 describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
@@ -72,6 +85,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
       'pass',
       'pass',
       'pass',
+      'skip',
       'skip',
     ])
     expect(await readFile(summaryPath, 'utf8')).toContain('| pr-marker | pass |')
@@ -117,7 +131,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.stdout.trim().split('\n')).toHaveLength(1)
     expect(result.stderr).toBe('test output')
     expect(await readFile(join(cwd, 'proof file'), 'utf8')).toBe('quoted value')
-    expect(result.json.data.checks[3].status).toBe('pass')
+    expect(required(result.json.data.checks[3]).status).toBe('pass')
   })
 
   it.each([
@@ -234,14 +248,18 @@ describe('REQ-CI-05 protected-paths portable syntax and summary', () => {
 describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
   /** Fake secret generated at test time; never a literal in the repo. */
   const fakeSecret = () =>
-    `gh${'p'}_${[...Array(36)].map(() => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join('')}`
+    ['gh', 'p', '_'].join('') +
+    Array.from(
+      { length: 36 },
+      () => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)],
+    ).join('')
   const body = '<!-- sdlc:pr v1 -->'
   const set = (patch: Record<string, unknown>) =>
     writeFile(eventPath, JSON.stringify({ pull_request: { ...eventBase, body, ...patch } }))
 
   it('passes a clean PR without any denylist configured', async () => {
     const result = await invoke()
-    expect(result.json.data.checks.find((c: { name: string }) => c.name === 'privacy-secrets').status).toBe('pass')
+    expect(required(result.json.data.checks.find(c => c.name === 'privacy-secrets')).status).toBe('pass')
   })
 
   it.each(['title', 'body'])('fails on a secret in the PR %s without echoing it', async field => {
@@ -289,9 +307,9 @@ describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
       `#!/bin/sh\ncase "$*" in *"safe.directory=${cwd}"*) exec ${real} "$@";; esac\necho "fatal: detected dubious ownership" >&2\nexit 128\n`,
       { mode: 0o755 },
     )
-    env.PATH = `${join(cwd, 'strict-git')}:${env.PATH}`
+    env.PATH = `${join(cwd, 'strict-git')}:${String(env.PATH)}`
     const result = await invoke()
-    expect(result.json.data.checks.find((c: { name: string }) => c.name === 'privacy-secrets').status).toBe('pass')
+    expect(required(result.json.data.checks.find(c => c.name === 'privacy-secrets')).status).toBe('pass')
   })
 
   it('fails closed on unreadable history (bad SHAs)', async () => {
@@ -299,5 +317,39 @@ describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
     const result = await invoke()
     expect(result.exitCode).toBe(1)
     expect(result.json.errors.join()).toContain('cannot read commit messages')
+  })
+})
+
+describe('REQ-TOOLS-09 gate row code-standards', () => {
+  it('skips with "not opted in" when the repo has no .sdlc/check.json, and lists the row in the summary', async () => {
+    const result = await invoke()
+    expect(result.exitCode).toBe(0)
+    expect(result.json.data.checks[4]).toEqual({ name: 'code-standards', status: 'skip', message: 'not opted in' })
+    expect(await readFile(summaryPath, 'utf8')).toContain('| code-standards | skip | not opted in |')
+  })
+
+  it('fails the gate when an opted-in repo has a lint error', { timeout: 120_000 }, async () => {
+    const fixture = await copyFixture('lint-any')
+    try {
+      await cp(fixture, cwd, { recursive: true, force: true })
+    } finally {
+      await rm(fixture, { recursive: true, force: true })
+    }
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    const row = required(result.json.data.checks.find(c => c.name === 'code-standards'))
+    expect(row.status).toBe('fail')
+    expect(row.message).toContain('eslint')
+    expect(result.json.errors.join()).toContain('code-standards:')
+  })
+
+  it('does not run when an earlier row failed', async () => {
+    await writeFile(eventPath, '{}')
+    const result = await invoke()
+    expect(result.json.data.checks[4]).toMatchObject({
+      name: 'code-standards',
+      status: 'skip',
+      message: 'prerequisite checks failed',
+    })
   })
 })

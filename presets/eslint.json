@@ -1,0 +1,6 @@
+{
+  "rules": {
+    "@eslint-community/eslint-comments/require-description": "error",
+    "no-console": "off"
+  }
+}

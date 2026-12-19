@@ -64,10 +64,10 @@ export async function runProcess(
     const child = spawnImpl(command, args, { stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
-    child.stdout.setEncoding('utf8').on('data', chunk => {
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       stdout += chunk
     })
-    child.stderr.setEncoding('utf8').on('data', chunk => {
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
       stderr += chunk
     })
     const timeout = setTimeout(() => {
@@ -117,7 +117,7 @@ async function loadConfig(path: string): Promise<Record<string, unknown>> {
 }
 
 function positiveId(value: unknown, name: string): string {
-  if (!/^[1-9][0-9]*$/.test(String(value ?? ''))) {
+  if (!/^[1-9][0-9]*$/.test(typeof value === 'string' || typeof value === 'number' ? String(value) : '')) {
     throw new TokenError(`${name} must be a positive integer`, 2)
   }
   return String(value)
@@ -202,7 +202,7 @@ async function apiRequest(
   } catch {
     throw new TokenError('GitHub request failed (network, redirect, or timeout)')
   }
-  if (!response.ok) throw new TokenError(`GitHub request failed (HTTP ${response.status})`)
+  if (!response.ok) throw new TokenError(`GitHub request failed (HTTP ${String(response.status)})`)
   try {
     return await response.json()
   } catch {
@@ -397,24 +397,29 @@ export async function openAppManifest(options: HostOptions = {}): Promise<AppRes
   try {
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => resolve())
+      server.listen(0, '127.0.0.1', () => {
+        resolve()
+      })
     })
     const address = server.address()
     if (!address || typeof address === 'string') throw new TokenError('Cannot start localhost callback')
-    const manifest = appManifest(`http://127.0.0.1:${address.port}/callback`)
+    const manifest = appManifest(`http://127.0.0.1:${String(address.port)}/callback`)
     const html = `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Register SDLC worker App</title><form method="post" action="https://github.com/settings/apps/new?state=${state}"><input type="hidden" name="manifest" value="${escapeHtml(JSON.stringify(manifest))}"><button>Register GitHub App</button></form><script>document.forms[0].submit()</script>`
     const file = join(directory, 'register.html')
     await writeFile(file, html, { mode: 0o600, flag: 'wx' })
-    timer = setTimeout(
-      () => fail(new TokenError('App registration timed out; rerun when ready')),
-      options.timeoutMs ?? 600_000,
-    )
+    timer = setTimeout(() => {
+      fail(new TokenError('App registration timed out; rerun when ready'))
+    }, options.timeoutMs ?? 600_000)
     await processRunner('/usr/bin/open', [file])
     return await outcome
   } finally {
     clearTimeout(timer)
     server.closeAllConnections()
-    await new Promise<void>(resolve => server.close(() => resolve()))
+    await new Promise<void>(resolve => {
+      server.close(() => {
+        resolve()
+      })
+    })
     await rm(directory, { recursive: true, force: true })
   }
 }

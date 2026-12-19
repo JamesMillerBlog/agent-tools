@@ -196,21 +196,23 @@ async function uploadProofs(
       content: proof.content.toString('base64'),
       encoding: 'base64',
     })
-    entries.push({ path: `${number}/${proof.name}`, mode: '100644', type: 'blob', sha: sha(dig(blob, 'sha')) })
+    entries.push({ path: `${String(number)}/${proof.name}`, mode: '100644', type: 'blob', sha: sha(dig(blob, 'sha')) })
   }
   const createdTree = await api.request('POST', `${root}/trees`, {
     ...(tree ? { base_tree: tree } : {}),
     tree: entries,
   })
   const commit = await api.request('POST', `${root}/commits`, {
-    message: `Proofs for PR #${number}`,
+    message: `Proofs for PR #${String(number)}`,
     tree: sha(dig(createdTree, 'sha')),
     parents: parent ? [parent] : [],
   })
   const commitSha = sha(dig(commit, 'sha'))
   if (parent) await api.request('PATCH', `${root}/refs/heads/sdlc-proofs`, { sha: commitSha, force: false })
   else await api.request('POST', `${root}/refs`, { ref: 'refs/heads/sdlc-proofs', sha: commitSha })
-  return proofs.map(proof => `https://github.com/${repo}/blob/${commitSha}/${number}/${encodeURIComponent(proof.name)}`)
+  return proofs.map(
+    proof => `https://github.com/${repo}/blob/${commitSha}/${String(number)}/${encodeURIComponent(proof.name)}`,
+  )
 }
 
 /**
@@ -256,8 +258,8 @@ async function shepherd(
   clock: { now: () => number; sleep: (ms: number) => Promise<void> },
 ): Promise<CommandResult> {
   const deadline = clock.now() + options.timeout * 1000
-  while (true) {
-    const pr = await api.request('GET', `/repos/${repo.repo}/pulls/${options.number}`)
+  for (;;) {
+    const pr = await api.request('GET', `/repos/${repo.repo}/pulls/${String(options.number)}`)
     const head = sha(dig(pr, 'head', 'sha'))
     if (dig(pr, 'state') !== 'open') return failure('PR is not open', 1, { number: options.number })
     const runs = await api.pages(`/repos/${repo.repo}/commits/${head}/check-runs?filter=latest`, 'check_runs')
@@ -327,7 +329,7 @@ async function shepherd(
       },
     }
     // Recheck head after collecting all APIs; never certify a previous commit.
-    const current = await api.request('GET', `/repos/${repo.repo}/pulls/${options.number}`)
+    const current = await api.request('GET', `/repos/${repo.repo}/pulls/${String(options.number)}`)
     if (dig(current, 'state') !== 'open') return failure('PR is not open', 1, data)
     const changed = sha(dig(current, 'head', 'sha')) !== head
     data.headChanged = changed
@@ -442,7 +444,7 @@ export async function run(
       const number = dig(pr, 'number')
       if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0)
         throw new GitHubError('Incomplete GitHub pull request response')
-      opened = { number, url: `https://github.com/${repo.repo}/pull/${number}` }
+      opened = { number, url: `https://github.com/${repo.repo}/pull/${String(number)}` }
       // Existing PR prose is authoritative; replace only its managed section.
       const prBody = dig(pr, 'body')
       const source = existing.length ? prBody : template
@@ -450,7 +452,7 @@ export async function run(
       const links = await uploadProofs(api, repo.repo, number, proofs)
       const filled = renderBody(source, options.ticket, options.reqs, links)
       if (filled !== prBody) await gate(ctx, { body: filled })
-      if (filled !== prBody) await api.request('PATCH', `/repos/${repo.repo}/pulls/${number}`, { body: filled })
+      if (filled !== prBody) await api.request('PATCH', `/repos/${repo.repo}/pulls/${String(number)}`, { body: filled })
       if (!options.wait) return success({ ...opened, proofs: links })
       options.number = number
     }

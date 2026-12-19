@@ -115,11 +115,15 @@ function spawnCollect(
   return new Promise(resolve => {
     const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'ignore'] })
     let stdout = ''
-    child.stdout.on('data', chunk => {
-      stdout += chunk
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString()
     })
-    child.on('error', (error: NodeJS.ErrnoException) => resolve({ code: null, stdout, error }))
-    child.on('close', code => resolve({ code, stdout }))
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      resolve({ code: null, stdout, error })
+    })
+    child.on('close', code => {
+      resolve({ code, stdout })
+    })
     child.stdin.on('error', () => {})
     child.stdin.end(options.input)
   })
@@ -294,7 +298,9 @@ async function scanLogTerms(scope: Scope, terms: Term[], revs: string[]): Promis
   )
   const exited = new Promise(resolve => {
     child.on('close', resolve)
-    child.on('error', () => resolve(-1))
+    child.on('error', () => {
+      resolve(-1)
+    })
   })
   let commit = ''
   let state = 'idle'
@@ -376,11 +382,11 @@ export function describeFinding(finding: Finding): string {
   const parts = [
     finding.kind === 'secret'
       ? `secret (${finding.rule ?? 'unknown'})`
-      : `private term (denylist line ${finding.denylistLine})`,
+      : `private term (denylist line ${String(finding.denylistLine)})`,
     `in ${finding.where}`,
   ]
-  if (finding.file) parts.push(finding.file + (finding.line ? `:${finding.line}` : ''))
-  else if (finding.line) parts.push(`line ${finding.line}`)
+  if (finding.file) parts.push(finding.file + (finding.line ? `:${String(finding.line)}` : ''))
+  else if (finding.line) parts.push(`line ${String(finding.line)}`)
   if (finding.commit) parts.push(`commit ${finding.commit.slice(0, 12)}`)
   return parts.join(' ')
 }

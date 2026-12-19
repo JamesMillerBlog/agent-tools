@@ -8,6 +8,8 @@ import type { spawn } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli.ts'
 import type { CommandContext } from '../src/cli.ts'
+import { dig, entriesOf } from '../src/lib/json.ts'
+import { parseJson } from './helpers/json.ts'
 import { required } from './helpers/required.ts'
 import {
   appManifest,
@@ -35,8 +37,16 @@ const expectedPermissions = {
   statuses: 'read',
   actions: 'read',
 }
-const fixture = async (name: string) =>
-  JSON.parse(await readFile(new URL(`./fixtures/github/app-${name}.json`, import.meta.url), 'utf8'))
+const fixture = async (name: string): Promise<Record<string, unknown>> =>
+  Object.fromEntries(
+    entriesOf(parseJson(await readFile(new URL(`./fixtures/github/app-${name}.json`, import.meta.url), 'utf8'))),
+  )
+
+function bodyText(init?: RequestInit): string {
+  const body = init?.body
+  if (typeof body !== 'string') throw new Error('Expected a string request body')
+  return body
+}
 let directory = ''
 let env = { HOME: '', XDG_CONFIG_HOME: '' }
 let stdout = { write: vi.fn() }
@@ -56,7 +66,7 @@ async function configure() {
   return run(['configure', '--app-id', '123', '--installation-id', '456'], context)
 }
 async function allowRepos(repos: unknown) {
-  const current = JSON.parse(await readFile(configFile(), 'utf8').catch(() => '{}'))
+  const current = Object.fromEntries(entriesOf(parseJson(await readFile(configFile(), 'utf8').catch(() => '{}'))))
   await mkdir(join(env.XDG_CONFIG_HOME, 'sdlc'), { recursive: true })
   await writeFile(configFile(), JSON.stringify(repos === undefined ? current : { ...current, allowed_repos: repos }))
 }
@@ -67,20 +77,19 @@ async function mintReady() {
 async function mintDependencies(change = {}) {
   const installation = await fixture('installation')
   const response = { ...(await fixture('token')), token: fakeToken, ...change }
-  const fetchImpl = vi.fn(
-    async (_url: string | URL | Request, options?: RequestInit) =>
-      new Response(JSON.stringify(options?.method === 'GET' ? installation : response), { status: 201 }),
+  const fetchImpl = vi.fn((_url: string | URL | Request, options?: RequestInit) =>
+    Promise.resolve(new Response(JSON.stringify(options?.method === 'GET' ? installation : response), { status: 201 })),
   )
-  return { fetchImpl, now: () => now, processRunner: vi.fn(async () => pem), platform: 'darwin' }
+  return { fetchImpl, now: () => now, processRunner: vi.fn(() => Promise.resolve(pem)), platform: 'darwin' }
 }
 
 function browserContext(html: string) {
   const action = /action="([^"]+)"/.exec(html)?.[1] || ''
   const serialized = /name="manifest" value="([^"]+)"/.exec(html)?.[1] || ''
-  const manifest = JSON.parse(
+  const manifest = parseJson(
     serialized.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&'),
   )
-  const callback = new URL(manifest.redirect_url)
+  const callback = new URL(String(dig(manifest, 'redirect_url')))
   callback.searchParams.set('state', new URL(action).searchParams.get('state') || '')
   callback.searchParams.set('code', 'test-code')
   return { callback, manifest, action }
@@ -144,7 +153,8 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
       stderr: text => {
         errorOutput += text
       },
-      loadCommand: async () => ({ run: (args: string[], ctx: CommandContext) => run(args, ctx, dependencies) }),
+      loadCommand: () =>
+        Promise.resolve({ run: (args: string[], ctx: CommandContext) => run(args, ctx, dependencies) }),
     }
     expect(await runCli(['token', 'mint', '--repo', 'JamesMillerBlog/blog', '--raw'], options)).toBe(0)
     expect(output === `${fakeToken}\n`).toBe(true)
@@ -236,7 +246,9 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   )
 
   it('matches allowed_repos case-insensitively and allows agent-tools', async () => {
-    expect(() => assertAllowedRepo('jamesmillerblog/BLOG', ['JamesMillerBlog/blog'])).not.toThrow()
+    expect(() => {
+      assertAllowedRepo('jamesmillerblog/BLOG', ['JamesMillerBlog/blog'])
+    }).not.toThrow()
     await mintReady()
     const dependencies = await mintDependencies({ repositories: [{ full_name: 'JamesMillerBlog/agent-tools' }] })
     const result = await run(['mint', '--repo', 'JamesMillerBlog/agent-tools'], context, dependencies)
@@ -286,7 +298,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     const secondHeaders = new Headers(second[1]?.headers)
     expect(first[0]).toBe('https://api.github.com/app/installations/456')
     expect(second[0]).toBe('https://api.github.com/app/installations/456/access_tokens')
-    expect(JSON.parse(String(second[1]?.body))).toEqual({ repositories: ['blog'], permissions: expectedPermissions })
+    expect(parseJson(bodyText(second[1]))).toEqual({ repositories: ['blog'], permissions: expectedPermissions })
     expect(secondHeaders.get('Authorization')).toMatch(/^Bearer /)
     expect(secondHeaders.get('X-GitHub-Api-Version')).toBe('2022-11-28')
     expect(second[1]?.redirect).toBe('error')
@@ -324,8 +336,8 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   it('rejects wrong installation owner before minting', async () => {
     await mintReady()
     const dependencies = await mintDependencies()
-    dependencies.fetchImpl.mockImplementationOnce(async () =>
-      Response.json({ app_id: 123, account: { login: 'other' } }),
+    dependencies.fetchImpl.mockImplementationOnce(() =>
+      Promise.resolve(Response.json({ app_id: 123, account: { login: 'other' } })),
     )
     const result = await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)
     expect(result.exitCode).toBe(1)
@@ -351,9 +363,9 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   it.each([403, 404, 422, 500])('never echoes GitHub error bodies (HTTP %i)', async status => {
     await mintReady()
     const dependencies = await mintDependencies()
-    dependencies.fetchImpl.mockImplementation(async () => new Response(`${pem} ${fakeToken}`, { status }))
+    dependencies.fetchImpl.mockImplementation(() => Promise.resolve(new Response(`${pem} ${fakeToken}`, { status })))
     const result = await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)
-    expect(result.errors).toEqual([`GitHub request failed (HTTP ${status})`])
+    expect(result.errors).toEqual([`GitHub request failed (HTTP ${String(status)})`])
   })
 
   it('redacts malformed key, JSON, network and Keychain failures', async () => {
@@ -364,7 +376,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
       'Worker App private key must be a valid RSA PEM',
     ])
     dependencies = await mintDependencies()
-    dependencies.fetchImpl.mockImplementation(async () => new Response('{'))
+    dependencies.fetchImpl.mockImplementation(() => Promise.resolve(new Response('{')))
     expect((await run(['mint', '--repo', 'JamesMillerBlog/blog'], context, dependencies)).errors).toEqual([
       'GitHub returned invalid JSON',
     ])
@@ -388,7 +400,9 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   })
 
   it('keeps PEM and hex off process argv and passes Keychain command through stdin', async () => {
-    const processRunner = vi.fn(async (_command: string, _args: string[], _input?: string) => '')
+    const processRunner = vi.fn<(command: string, args: string[], input?: string) => Promise<string>>(() =>
+      Promise.resolve(''),
+    )
     await storeKey(pem, processRunner)
     const [command, args, input] = required(processRunner.mock.calls[0])
     expect(command).toBe('/usr/bin/security')
@@ -417,7 +431,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   it('opens auto-post form, rejects wrong state/path/method, exchanges once and stores key only in Keychain', async () => {
     await configure()
     let htmlPath = ''
-    const fetched = vi.fn(async (_url: string | URL | Request, _options?: RequestInit) =>
+    const fetched = vi.fn<(url: string | URL | Request, options?: RequestInit) => Promise<Response>>(async () =>
       Response.json({ ...(await fixture('manifest')), pem, client_secret: 'unused-sensitive-data' }),
     )
     const processRunner = vi.fn(async (command: string, args: string[]) => {
@@ -429,7 +443,7 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
         const { callback, manifest, action } = browserContext(html)
         expect(action).toMatch(/^https:\/\/github.com\/settings\/apps\/new\?state=/)
         expect(callback.hostname).toBe('127.0.0.1')
-        expect(manifest.default_permissions).toEqual(expectedPermissions)
+        expect(dig(manifest, 'default_permissions')).toEqual(expectedPermissions)
         expect((await fetch(new URL('/wrong', callback))).status).toBe(404)
         expect((await fetch(callback, { method: 'POST' })).status).toBe(404)
         const wrong = new URL(callback)
@@ -456,8 +470,8 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   it('times out and removes form; callback listener no longer accepts connections', async () => {
     let htmlPath = ''
     let callback = new URL('http://127.0.0.1')
-    const processRunner = vi.fn(async (_command, args) => {
-      htmlPath = args[0]
+    const processRunner = vi.fn(async (_command: string, args: string[]) => {
+      htmlPath = required(args[0])
       callback = browserContext(await readFile(htmlPath, 'utf8')).callback
       return ''
     })
@@ -472,19 +486,23 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     let release = () => {}
     let markStarted = () => {}
     const started = new Promise(resolve => {
-      markStarted = () => resolve(undefined)
+      markStarted = () => {
+        resolve(undefined)
+      }
     })
     const held = new Promise(resolve => {
-      release = () => resolve(undefined)
+      release = () => {
+        resolve(undefined)
+      }
     })
     const fetchImpl = vi.fn(async () => {
       markStarted()
       await held
       return Response.json({ ...(await fixture('manifest')), pem })
     })
-    const processRunner = vi.fn(async (command, args) => {
+    const processRunner = vi.fn(async (command: string, args: string[]) => {
       if (command === '/usr/bin/open') {
-        const { callback } = browserContext(await readFile(args[0], 'utf8'))
+        const { callback } = browserContext(await readFile(required(args[0]), 'utf8'))
         const first = fetch(callback)
         await started
         expect((await fetch(callback)).status).toBe(409)
@@ -500,8 +518,8 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
   it('cleans form and listener if browser launch fails', async () => {
     let htmlPath = ''
     let callback = new URL('http://127.0.0.1')
-    const processRunner = vi.fn(async (_command, args) => {
-      htmlPath = args[0]
+    const processRunner = vi.fn(async (_command: string, args: string[]) => {
+      htmlPath = required(args[0])
       callback = browserContext(await readFile(htmlPath, 'utf8')).callback
       throw new Error('sensitive launch failure')
     })
@@ -524,9 +542,9 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
 
   it('Keychain failure keeps old config and does not disclose conversion secrets', async () => {
     await configure()
-    const processRunner = vi.fn(async (command, args) => {
+    const processRunner = vi.fn(async (command: string, args: string[]) => {
       if (command === '/usr/bin/open') {
-        const { callback } = browserContext(await readFile(args[0], 'utf8'))
+        const { callback } = browserContext(await readFile(required(args[0]), 'utf8'))
         expect((await fetch(callback)).status).toBe(500)
         return ''
       }
@@ -539,6 +557,6 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     })
     expect(result.exitCode).toBe(1)
     expect(JSON.stringify(result)).not.toContain('PRIVATE KEY')
-    expect(JSON.parse(await readFile(configFile(), 'utf8')).installation_id).toBe('456')
+    expect(dig(parseJson(await readFile(configFile(), 'utf8')), 'installation_id')).toBe('456')
   })
 })

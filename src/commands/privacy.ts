@@ -45,7 +45,7 @@ function parseOptions(args: string[], valued: string[], flags: string[]) {
 function report(findings: Finding[], sources: number) {
   if (!findings.length) return success({ clean: true, findings: [], sources })
   return failure(
-    `privacy scan refused: ${findings.length} finding(s); ${findings.slice(0, 20).map(describeFinding).join('; ')}`,
+    `privacy scan refused: ${String(findings.length)} finding(s); ${findings.slice(0, 20).map(describeFinding).join('; ')}`,
     1,
     { clean: false, findings, sources },
   )
@@ -113,7 +113,7 @@ export async function run(
       'scan-history': ['--secrets-only'],
       'install-hook': ['--force'],
     }[sub]
-    if (Object.keys(options).some(key => !allowed?.includes(key))) throw new UsageError(`option not valid for ${sub}`)
+    if (Object.keys(options).some(key => !allowed.includes(key))) throw new UsageError(`option not valid for ${sub}`)
     if (sub !== 'scan-history' && positional.length) throw new UsageError(`${sub} takes no positional arguments`)
     if (positional.length > 1) throw new UsageError('scan-history takes at most one PATH')
     if (sub === 'install-hook') {

@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
+import { dig, entriesOf } from '../src/lib/json.ts'
 import { filesUnder, root } from './helpers/files.ts'
+import { parseEnvelope, parseJson, readJson } from './helpers/json.ts'
 
 const tsc = `${root}/node_modules/typescript/bin/tsc`
 
@@ -14,17 +16,18 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
   it('resolves strict, erasable-only, no-emit config', () => {
     const result = runTsc(['--showConfig', '-p', 'tsconfig.json'])
     expect(result.status, result.stderr || result.stdout).toBe(0)
-    const options = JSON.parse(result.stdout).compilerOptions
-    expect(options.strict).toBe(true)
-    expect(options.erasableSyntaxOnly).toBe(true)
-    expect(options.noEmit).toBe(true)
-    expect(options.allowJs).toBeUndefined()
+    const options = dig(parseJson(result.stdout), 'compilerOptions')
+    expect(dig(options, 'strict')).toBe(true)
+    expect(dig(options, 'erasableSyntaxOnly')).toBe(true)
+    expect(dig(options, 'noEmit')).toBe(true)
+    expect(dig(options, 'allowJs')).toBeUndefined()
   })
 
   it('keeps the preset to the ten strictness flags only', () => {
-    const preset = JSON.parse(readFileSync(`${root}/presets/tsconfig.json`, 'utf8'))
-    expect(Object.keys(preset)).toEqual(['compilerOptions'])
-    expect(Object.keys(preset.compilerOptions).sort()).toEqual(
+    const preset = readJson(`${root}/presets/tsconfig.json`)
+    expect(entriesOf(preset).map(([key]) => key)).toEqual(['compilerOptions'])
+    const flags = entriesOf(dig(preset, 'compilerOptions'))
+    expect(flags.map(([key]) => key).sort()).toEqual(
       [
         'erasableSyntaxOnly',
         'exactOptionalPropertyTypes',
@@ -38,7 +41,7 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
         'verbatimModuleSyntax',
       ].sort(),
     )
-    for (const value of Object.values(preset.compilerOptions)) expect(value).toBe(true)
+    for (const [, value] of flags) expect(value).toBe(true)
   })
 
   it('rejects non-erasable syntax with TS1294', () => {
@@ -64,11 +67,11 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
   })
 
   it('has no build step and no dist entry points', () => {
-    const pkg = JSON.parse(readFileSync(`${root}/package.json`, 'utf8'))
-    expect(pkg.scripts.build).toBeUndefined()
-    expect(pkg.main).toBeUndefined()
-    expect(JSON.stringify(pkg.exports ?? null)).not.toContain('dist')
-    expect(pkg.scripts.typecheck).toBe('tsc --noEmit')
+    const pkg = readJson(`${root}/package.json`)
+    expect(dig(pkg, 'scripts', 'build')).toBeUndefined()
+    expect(dig(pkg, 'main')).toBeUndefined()
+    expect(JSON.stringify(dig(pkg, 'exports') ?? null)).not.toContain('dist')
+    expect(dig(pkg, 'scripts', 'typecheck')).toBe('tsc --noEmit')
   })
 
   // pnpm installs the package under node_modules, where Node refuses native .ts.
@@ -96,7 +99,7 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
         env: { ...process.env, HOME: app },
       })
       expect(json.stderr).toBe('')
-      expect(JSON.parse(json.stdout).command).toBe('status')
+      expect(dig(parseJson(json.stdout), 'command')).toBe('status')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -138,7 +141,7 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
       })
       expect(result.status).toBe(0)
       expect(result.stderr).toBe('')
-      const envelope = JSON.parse(result.stdout)
+      const envelope = parseEnvelope(result.stdout)
       expect(envelope.ok).toBe(true)
       expect(envelope.command).toBe(command)
     },
@@ -152,17 +155,17 @@ describe('REQ-TOOLS-07 strict TypeScript, no build', () => {
   it('type-checks every test file and never allows JS', () => {
     const result = runTsc(['--showConfig', '-p', 'tsconfig.json'])
     expect(result.status, result.stderr || result.stdout).toBe(0)
-    const config = JSON.parse(result.stdout)
-    expect(config.compilerOptions.allowJs).toBeUndefined()
+    const config = parseJson(result.stdout)
+    expect(dig(config, 'compilerOptions', 'allowJs')).toBeUndefined()
     const tests = filesUnder('test').filter(file => /^test\/[^/]+\.test\.ts$/.test(file))
     expect(tests.length).toBeGreaterThan(0)
-    for (const file of tests) expect(config.files, file).toContain(`./${file}`)
+    for (const file of tests) expect(dig(config, 'files'), file).toContain(`./${file}`)
   })
 
   it('configures v8 coverage for src with a json-summary and a test:coverage script', () => {
-    const pkg = JSON.parse(readFileSync(`${root}/package.json`, 'utf8'))
-    expect(pkg.scripts['test:coverage']).toBe('vitest run --coverage')
-    expect(pkg.devDependencies['@vitest/coverage-v8']).toBe('5.1.2')
+    const pkg = readJson(`${root}/package.json`)
+    expect(dig(pkg, 'scripts', 'test:coverage')).toBe('vitest run --coverage')
+    expect(dig(pkg, 'devDependencies', '@vitest/coverage-v8')).toBe('5.1.2')
     const config = readFileSync(`${root}/vitest.config.ts`, 'utf8')
     expect(config).toContain("include: ['test/**/*.test.ts']")
     expect(config).toContain("provider: 'v8'")

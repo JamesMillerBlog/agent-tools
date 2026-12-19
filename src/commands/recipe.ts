@@ -43,7 +43,7 @@ export function runProcess(command: string, args: string[], input = ''): Promise
   return new Promise<string>((resolve, reject) => {
     const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] })
     let output = ''
-    child.stdout.setEncoding('utf8').on('data', chunk => {
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       output += chunk
     })
     child.stderr.resume()
@@ -177,7 +177,7 @@ async function rewriteKnownHosts(path: string, endpoint: string, key: string, re
   for (const line of lines) {
     const fields = line.split(/\s+/)
     const hosts = (fields[0] ?? '').split(',')
-    if (!hosts.includes(endpoint) || (remove && `${fields[1]} ${fields[2]}` !== key)) result.push(line)
+    if (!hosts.includes(endpoint) || (remove && `${String(fields[1])} ${String(fields[2])}` !== key)) result.push(line)
     else {
       const remaining = hosts.filter(host => host !== endpoint)
       if (remaining.length) result.push([remaining.join(','), ...fields.slice(1)].join(' '))
@@ -326,7 +326,7 @@ async function create(env: Env, dependencies: Dependencies, stderr: (text: strin
     }
     if (!hostKey || !/^ssh-ed25519 [A-Za-z0-9+/=]+$/.test(hostKey))
       throw new RecipeError('Container SSH host key unavailable')
-    state = { id, repo, port, hostKey, endpoint: `[127.0.0.1]:${port}` }
+    state = { id, repo, port, hostKey, endpoint: `[127.0.0.1]:${String(port)}` }
     await atomicJson(config.statePath, state)
     await updateKnownHosts(config.knownHosts, state.endpoint, hostKey)
     await execute('docker', [

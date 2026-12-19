@@ -1,8 +1,8 @@
 environmentRecipes:
   - id: mac-docker
     name: Mac Docker
-    create: sdlc recipe create mac-docker
-    destroy: sdlc recipe destroy mac-docker
+    create: ./scripts/orca/mac-docker-create.sh
+    destroy: ./scripts/orca/mac-docker-destroy.sh
     timeoutSeconds:
       create: 900
       destroy: 120

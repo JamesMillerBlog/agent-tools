@@ -48,7 +48,7 @@ A public repository such as `blog` cannot call reusable workflows in this privat
 repository. Visibility and private Actions/package sharing require later human
 decisions; this skeleton does not configure consumer access or claim integration.
 REQ-TOOLS-01 receives layout groundwork; REQ-REPO-02 receives the shared home only,
-not proof of the later five-file blog adoption or reusable workflow implementation.
+not proof of the later seven-path blog adoption or reusable workflow implementation.
 
 Workflow files go in the final commit. If GitHub refuses that push because James's
 credential lacks workflow scope, the PR documents pending workflow text and CI is

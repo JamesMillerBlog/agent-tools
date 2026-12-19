@@ -6,7 +6,7 @@ LABEL org.opencontainers.image.source="https://github.com/JamesMillerBlog/agent-
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    ca-certificates git openssh-server gh=2.23.0+dfsg1-1 \
+    ca-certificates git openssh-server iptables gh=2.23.0+dfsg1-1 \
   && mkdir -p /usr/local/lib/gh \
   && mv /usr/bin/gh /usr/local/lib/gh/gh \
   && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
@@ -28,6 +28,7 @@ COPY rules/ ./rules/
 RUN npm link --ignore-scripts --omit=dev && npm cache clean --force
 
 COPY --chmod=755 image/gh-shim /usr/local/bin/gh
+COPY image/egress-allow /etc/sdlc/egress-allow
 COPY --chmod=755 recipes/mac-docker/entrypoint.sh /usr/local/bin/sdlc-entrypoint
 RUN useradd --create-home --shell /bin/bash agent \
   && passwd -d agent \

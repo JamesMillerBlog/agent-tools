@@ -12,7 +12,7 @@ on:
       - 'bin/**'
       - 'src/**'
       - 'package.json'
-      - 'recipes/mac-docker/entrypoint.sh'
+      - 'recipes/mac-docker/**'
       - '.github/workflows/image.yml'
   workflow_dispatch:
 
@@ -53,6 +53,8 @@ jobs:
         env:
           EXPECTED_ARCH: '${{ matrix.arch }}'
         run: sh image/test-image.sh sdlc-smoke:local
+      - name: 'Containment: least privilege and egress limits'
+        run: sh recipes/mac-docker/containment-test.sh sdlc-smoke:local
 
   publish:
     if: github.event_name != 'pull_request'

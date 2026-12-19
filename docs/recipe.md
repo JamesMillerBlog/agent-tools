@@ -64,6 +64,39 @@ imports this primary clone and creates its own linked worktree there.
   Docker subprocess errors are deliberately sanitized because they may contain
   secrets. Inspect container state separately when investigating failures.
 
+## Least privilege and egress (item 18, JAM-335)
+
+`dockerRunArgs` (`src/commands/recipe.js`) starts the container with:
+`--cap-drop ALL` plus only CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID,
+SYS_CHROOT (root entrypoint/sshd), SETPCAP and NET_ADMIN (startup firewall);
+`no-new-privileges`; Docker's default seccomp profile vendored as
+`recipes/mac-docker/seccomp-default.json` and passed explicitly (Docker Desktop
+reports `seccomp=unconfined` otherwise); `--pids-limit 1024`; `--memory 4g`
+with equal swap. `create` fails closed if inspect shows any of these missing.
+
+Egress is deny-by-default. The entrypoint (`SDLC_EGRESS=enforce`) resolves the
+hosts in `image/egress-allow` (GitHub, npm registry, opencode.ai; add more via
+`SDLC_EGRESS_ALLOW_HOSTS`), allows TCP 443 to those addresses, DNS to the
+container's resolvers, loopback and established replies, and drops the rest,
+including the Docker host (`host.docker.internal` TCP 22/2375), RFC1918 and
+arbitrary public addresses such as `1.1.1.1:443`. IPv6 is dropped. A root
+refresher re-resolves every 10s and only adds addresses (CDN IPs rotate), so a
+fresh address can fail for up to 10s. NET_ADMIN and SETPCAP are removed from
+the bounding set before sshd starts, so the agent path (SSH as `agent`) has
+CapEff=0, no new privileges, and cannot change the firewall. `create` fails if
+`/run/sdlc-egress-enforced` is absent, so `image.lock` must point at an image
+built with this entrypoint.
+
+Known limits: `docker exec` as root (recipe provisioning only) keeps the
+container's capability set including NET_ADMIN; DNS to the resolver is an open
+covert channel; the allowlist is address-based, not an SNI proxy.
+
+Executed proof, fails if any item regresses (needs Docker, node, ssh):
+
+```sh
+sh recipes/mac-docker/containment-test.sh <image>   # SDLC_TEST_OFFLINE=1 skips github positive control
+```
+
 ## Orca open questions
 
 Tested installed Orca **1.4.313**, using its bundled `orca-per-workspace-env`

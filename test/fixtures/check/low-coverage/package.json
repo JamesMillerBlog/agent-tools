@@ -1,0 +1,5 @@
+{
+  "name": "fixture-low-coverage",
+  "private": true,
+  "type": "module"
+}

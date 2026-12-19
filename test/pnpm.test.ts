@@ -1,20 +1,9 @@
-// @ts-check
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-
-const root = fileURLToPath(new URL('../', import.meta.url))
-const pkg = JSON.parse(readFileSync(`${root}/package.json`, 'utf8'))
-
-/** @param {string} path @returns {string[]} */
-function filesUnder(path) {
-  const full = `${root}/${path}`
-  if (!existsSync(full)) return []
-  if (statSync(full).isFile()) return [path]
-  return readdirSync(full, { withFileTypes: true }).flatMap(entry =>
-    entry.isDirectory() ? filesUnder(`${path}/${entry.name}`) : [`${path}/${entry.name}`],
-  )
-}
+import { dig } from '../src/lib/json.ts'
+import { filesUnder, root } from './helpers/files.ts'
+import { readJson } from './helpers/json.ts'
+const pkg = readJson(`${root}/package.json`)
 
 describe('REQ-TOOLS-08 pnpm only', () => {
   it('has a pnpm lockfile and no npm lockfile', () => {
@@ -23,14 +12,14 @@ describe('REQ-TOOLS-08 pnpm only', () => {
   })
 
   it('pins the package manager and Node range', () => {
-    expect(pkg.packageManager).toBe('pnpm@10.33.2')
-    expect(pkg.engines.node).toBe('>=22.18 <23')
+    expect(dig(pkg, 'packageManager')).toBe('pnpm@10.33.2')
+    expect(dig(pkg, 'engines', 'node')).toBe('>=22.18 <23')
   })
 
   it('mentions no npm install commands in workflows, image, templates, recipes or docs', () => {
     const files = ['.github/workflows', 'image', 'templates', 'recipes', 'docs', 'README.md'].flatMap(filesUnder)
     expect(files.length).toBeGreaterThan(0)
-    const offenders = []
+    const offenders: string[] = []
     for (const file of files) {
       readFileSync(`${root}/${file}`, 'utf8')
         .split('\n')
@@ -38,7 +27,7 @@ describe('REQ-TOOLS-08 pnpm only', () => {
           if (!/\bnpm (ci|install|link|test)\b/.test(line)) return
           // The one allowed use: bootstrapping pnpm itself in the image.
           if (file === 'image/Dockerfile' && /npm install -g .*pnpm@/.test(line)) return
-          offenders.push(`${file}:${index + 1}`)
+          offenders.push(`${file}:${String(index + 1)}`)
         })
     }
     expect(offenders).toEqual([])

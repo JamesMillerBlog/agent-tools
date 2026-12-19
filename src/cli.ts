@@ -1,4 +1,4 @@
-import { envelope, failure, isCommandResult, success } from './lib/json.ts'
+import { dig, envelope, failure, isCommandResult, success } from './lib/json.ts'
 import type { CommandResult } from './lib/json.ts'
 
 /**
@@ -27,7 +27,7 @@ export const commands = [
   { name: 'privacy', slice: 'S0', description: 'Scan for secrets and private terms' },
   { name: 'status', slice: 'S0', description: 'Show version, config and image digest' },
   { name: 'new', slice: 'S2', description: 'Start an SDLC project' },
-  { name: 'check', slice: 'S2', description: 'Check stages and requirements' },
+  { name: 'check', slice: 'TS', description: 'Run code standards checks' },
   { name: 'approve', slice: 'S3', description: 'Approve a plan' },
   { name: 'tickets', slice: 'S2', description: 'Write ticket SDLC blocks' },
   { name: 'lock', slice: 'S2', description: 'Lock protected paths' },
@@ -38,10 +38,22 @@ export const commands = [
 export const help = `Usage: sdlc <command> [options]
 
 Shipped in S0:
-${commands.filter(command => command.slice === 'S0').map(command => `  ${command.name.padEnd(12)} ${command.description}`).join('\n')}
+${commands
+  .filter(command => command.slice === 'S0')
+  .map(command => `  ${command.name.padEnd(12)} ${command.description}`)
+  .join('\n')}
+
+Shipped in TS:
+${commands
+  .filter(command => command.slice === 'TS')
+  .map(command => `  ${command.name.padEnd(12)} ${command.description}`)
+  .join('\n')}
 
 Later slices:
-${commands.filter(command => command.slice !== 'S0').map(command => `  ${command.name.padEnd(12)} not yet (${command.slice})`).join('\n')}
+${commands
+  .filter(command => command.slice !== 'S0' && command.slice !== 'TS')
+  .map(command => `  ${command.name.padEnd(12)} not yet (${command.slice})`)
+  .join('\n')}
 
 Options:
   --help, -h   Show help without loading command modules
@@ -62,15 +74,26 @@ async function loadCommand(name: string): Promise<{ run?: CommandHandler }> {
  * Main entry, also the contract-test seam for future command implementations.
  * Inject loadCommand to exercise handler outcomes without network or secrets.
  */
-export async function runCli(argv: string[], options: {
-  cwd?: string
-  env?: NodeJS.ProcessEnv
-  stdout?: (text: string) => void
-  stderr?: (text: string) => void
-  loadCommand?: (name: string) => Promise<{ run?: CommandHandler }>
-} = {}): Promise<number> {
-  const stdout = options.stdout ?? (text => { process.stdout.write(text) })
-  const stderr = options.stderr ?? (text => { process.stderr.write(text) })
+export async function runCli(
+  argv: string[],
+  options: {
+    cwd?: string
+    env?: NodeJS.ProcessEnv
+    stdout?: (text: string) => void
+    stderr?: (text: string) => void
+    loadCommand?: (name: string) => Promise<{ run?: CommandHandler }>
+  } = {},
+): Promise<number> {
+  const stdout =
+    options.stdout ??
+    (text => {
+      process.stdout.write(text)
+    })
+  const stderr =
+    options.stderr ??
+    (text => {
+      process.stderr.write(text)
+    })
   const separator = argv.indexOf('--')
   const globalArgs = separator === -1 ? argv : argv.slice(0, separator)
   const json = globalArgs.includes('--json')
@@ -114,8 +137,9 @@ export async function runCli(argv: string[], options: {
     if (args.length !== 1) return finish(failure('invalid version arguments', 2))
     try {
       const { readFile } = await import('node:fs/promises')
-      const pkg: { version?: string } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-      return finish(success({ version: pkg.version }), `${pkg.version}\n`)
+      const pkg: unknown = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+      const version = dig(pkg, 'version')
+      return finish(success({ version }), `${String(version)}\n`)
     } catch {
       return finish(failure('cannot read installed version'))
     }
@@ -123,7 +147,7 @@ export async function runCli(argv: string[], options: {
   if (args.length === 0) return finish(failure('command required; use --help', 2))
   const definition = commands.find(entry => entry.name === command)
   if (!definition) return finish(failure('unknown command; use --help', 2))
-  if (definition.slice !== 'S0') return finish(failure(`not yet (${definition.slice})`, 2))
+  if (definition.slice !== 'S0' && definition.slice !== 'TS') return finish(failure(`not yet (${definition.slice})`, 2))
 
   try {
     const module = await (options.loadCommand ?? loadCommand)(command)
@@ -132,7 +156,9 @@ export async function runCli(argv: string[], options: {
     }
     let handlerOutput = ''
     const result = await module.run(args.slice(1), {
-      json, cwd: options.cwd ?? process.cwd(), env: options.env ?? process.env,
+      json,
+      cwd: options.cwd ?? process.cwd(),
+      env: options.env ?? process.env,
       stdout: (text: string) => {
         if (json) throw new Error('JSON stdout belongs to router')
         handlerOutput += text

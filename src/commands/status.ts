@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { CommandContext } from '../cli.ts'
-import { failure, success } from '../lib/json.ts'
+import { dig, failure, success } from '../lib/json.ts'
 
 /**
  * Configuration contents are never returned: config may contain credentials.
@@ -10,7 +10,11 @@ import { failure, success } from '../lib/json.ts'
  */
 export async function run(args: string[], context: CommandContext) {
   if (args.length !== 0) return failure('status takes no arguments', 2)
-  const configPath = join(context.env.XDG_CONFIG_HOME || join(context.env.HOME || homedir(), '.config'), 'sdlc', 'config.json')
+  const configPath = join(
+    context.env.XDG_CONFIG_HOME || join(context.env.HOME || homedir(), '.config'),
+    'sdlc',
+    'config.json',
+  )
   const errors: string[] = []
   let configState = 'missing'
   try {
@@ -31,8 +35,8 @@ export async function run(args: string[], context: CommandContext) {
 
   let version: unknown = null
   try {
-    const pkg: { version?: unknown } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'))
-    version = pkg.version
+    const pkg: unknown = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'))
+    version = dig(pkg, 'version')
   } catch {
     errors.push('cannot read installed version')
   }

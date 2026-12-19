@@ -1,6 +1,10 @@
 name: 'sdlc'
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+  packages: read
 jobs:
   sdlc:
     uses: JamesMillerBlog/agent-tools/.github/workflows/gate.yml@{{WORKFLOW_REF}}

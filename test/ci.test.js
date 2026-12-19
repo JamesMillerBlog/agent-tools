@@ -1,0 +1,168 @@
+// @ts-check
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { runCli } from '../src/cli.js'
+import { parseProtectedPaths, renderSummary } from '../src/commands/ci.js'
+
+/** @type {string} */
+let cwd
+/** @type {NodeJS.ProcessEnv} */
+let env
+beforeEach(async () => {
+  cwd = await mkdtemp(join(tmpdir(), 'sdlc-ci-'))
+  await mkdir(join(cwd, '.sdlc'))
+  await writeFile(join(cwd, '.sdlc/protected-paths'), '# locked later in S2\nweb/e2e/**\n.github/workflows/**\n.sdlc/**\n')
+  env = { PATH: process.env.PATH, GITHUB_EVENT_PATH: join(cwd, 'event.json'), GITHUB_STEP_SUMMARY: join(cwd, 'summary.md') }
+  await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { body: 'Summary\n<!-- sdlc:pr v1 -->' } }))
+})
+afterEach(async () => { await rm(cwd, { recursive: true, force: true }) })
+
+async function invoke(args = ['ci', 'gate', '--json']) {
+  let stdout = ''
+  let stderr = ''
+  const exitCode = await runCli(args, { cwd, env, stdout: text => { stdout += text }, stderr: text => { stderr += text } })
+  return { exitCode, stdout, stderr, json: args.includes('--json') ? JSON.parse(stdout) : null }
+}
+
+describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
+  it('registers real ci run(args, ctx), accepts marker, parses paths, writes summary', async () => {
+    const result = await invoke()
+    expect(result.exitCode).toBe(0)
+    expect(Object.keys(result.json)).toEqual(['ok', 'command', 'data', 'errors'])
+    expect(result.json).toMatchObject({ ok: true, command: 'ci', errors: [] })
+    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'skip'])
+    expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('| pr-marker | pass |')
+  })
+
+  it.each(['', null, '<!-- sdlc:pr v2 -->', '<!--sdlc:pr v1-->'])('fails missing/malformed marker %j', async body => {
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { body } }))
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors).toEqual(['pr-marker: PR body must contain <!-- sdlc:pr v1 -->; use sdlc pr'])
+    expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('&lt;!-- sdlc:pr v1 --&gt;')
+  })
+
+  it('accepts duplicate exact markers without interpreting shell data in body', async () => {
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { body: '<!-- sdlc:pr v1 --> $(exit 7) <!-- sdlc:pr v1 -->' } }))
+    expect((await invoke()).exitCode).toBe(0)
+  })
+
+  it.each(['missing', 'invalid-json', 'no-pr'])('fails closed on %s PR event', async state => {
+    if (state === 'missing') delete env.GITHUB_EVENT_PATH
+    if (state === 'invalid-json') await writeFile(env.GITHUB_EVENT_PATH, '{')
+    if (state === 'no-pr') await writeFile(env.GITHUB_EVENT_PATH, '{}')
+    expect((await invoke()).exitCode).toBe(1)
+  })
+
+  it.each(['missing', 'empty', 'invalid'])('fails %s protected paths', async state => {
+    const path = join(cwd, '.sdlc/protected-paths')
+    if (state === 'missing') await rm(path)
+    if (state === 'empty') await writeFile(path, '# only comments\n')
+    if (state === 'invalid') await writeFile(path, '../outside/**\n')
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors[0]).toMatch(/^protected-paths:/)
+  })
+
+  it('runs trusted shell syntax/quoting with caller cwd and keeps stdout JSON-only', async () => {
+    env.SDLC_TEST_COMMAND = 'printf "%s" "quoted value" > "proof file" && printf "test output"'
+    const result = await invoke()
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout.trim().split('\n')).toHaveLength(1)
+    expect(result.stderr).toBe('test output')
+    expect(await readFile(join(cwd, 'proof file'), 'utf8')).toBe('quoted value')
+    expect(result.json.data.checks[2].status).toBe('pass')
+  })
+
+  it.each([['exit 7', 'exited 7'], ['kill -TERM $$', 'terminated by SIGTERM']])('fails test command %s', async (command, message) => {
+    env.SDLC_TEST_COMMAND = command
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors).toEqual([`tests: test command ${message}`])
+  })
+
+  it('does not execute tests after structural failure', async () => {
+    await writeFile(env.GITHUB_EVENT_PATH, '{}')
+    env.SDLC_TEST_COMMAND = 'touch must-not-exist'
+    const result = await invoke()
+    expect(result.json.data.checks[2]).toMatchObject({ status: 'skip', message: 'prerequisite checks failed' })
+    await expect(readFile(join(cwd, 'must-not-exist'))).rejects.toThrow()
+  })
+
+  it('fails closed on summary write error', async () => {
+    env.GITHUB_STEP_SUMMARY = cwd
+    expect((await invoke()).json.errors).toEqual(['summary: cannot write GITHUB_STEP_SUMMARY'])
+  })
+
+  it('works outside Actions when summary path is absent', async () => {
+    delete env.GITHUB_STEP_SUMMARY
+    expect((await invoke()).exitCode).toBe(0)
+  })
+
+  it('renders human diagnostics and usage exit 2', async () => {
+    expect((await invoke(['ci', 'gate'])).stdout).toContain('pr-marker')
+    for (const args of [[], ['wrong'], ['gate', '--unknown'], ['gate', 'extra']]) {
+      const result = await invoke(['ci', ...args, '--json'])
+      expect(result.exitCode).toBe(2)
+      expect(result.json.errors).toEqual(['usage: sdlc ci gate [--json]'])
+    }
+  })
+})
+
+describe('REQ-CI-05, REQ-CONT-03 workflow contract', () => {
+  const root = new URL('../', import.meta.url)
+  const read = (/** @type {string} */ path) => readFile(new URL(path, root), 'utf8')
+
+  it('keeps one container gate with explicit pending digest and read-only credentials', async () => {
+    const workflow = await read('.github/workflows/gate.yml')
+    expect(workflow).toContain('workflow_call:')
+    expect(workflow.match(/^  [\w-]+:\n    runs-on:/gm)).toHaveLength(1)
+    expect(workflow).toContain('  gate:\n')
+    const lock = (await read('image.lock')).trim()
+    const digest = lock.match(/^digest:\s*(sha256:[a-f0-9]{64})$/m)?.[1]
+    if (lock) expect(digest).toMatch(/^sha256:[a-f0-9]{64}$/)
+    else expect(workflow).toContain('PLACEHOLDER: image.lock on s0/image is empty')
+    expect(workflow).toContain(`ghcr.io/jamesmillerblog/agent-tools/sdlc@${digest || 'sha256:IMAGE_LOCK_PENDING_T12'}`)
+    expect(workflow).toContain('packages: read')
+    expect(workflow).toContain('username: ${{ github.actor }}')
+    expect(workflow).toContain('password: ${{ secrets.GITHUB_TOKEN }}')
+    expect(workflow).toContain('persist-credentials: false')
+    expect(workflow).toContain('SDLC_TEST_COMMAND: ${{ inputs.test-command }}')
+    expect(workflow).toContain('run: sdlc ci gate')
+    expect(workflow).not.toContain('pull_request_target')
+    for (const line of workflow.matchAll(/uses: actions\/[^@]+@([^\s]+)/g)) {
+      expect(line[1]).toMatch(/^[a-f0-9]{40}$/)
+    }
+  })
+
+  it('renders setup-compatible SHA-pinned caller without copied run logic', async () => {
+    const sha = 'a'.repeat(40)
+    const template = await read('templates/repo/sdlc.yml.tmpl')
+    const rendered = template.replaceAll('{{WORKFLOW_REF}}', sha)
+    expect(rendered).toContain(`uses: JamesMillerBlog/agent-tools/.github/workflows/gate.yml@${sha}`)
+    expect(rendered).toContain('packages: read')
+    expect(rendered).toContain('types: [opened, synchronize, reopened, edited]')
+    expect(rendered).toContain("test-command: 'pnpm install --frozen-lockfile && pnpm test'")
+    expect(rendered).not.toMatch(/^\s+(run|paths):/m)
+    expect(rendered).not.toContain('{{')
+    const self = await read('.github/workflows/self-gate.yml')
+    expect(self).toContain('  sdlc:\n    uses: ./.github/workflows/gate.yml')
+    expect(self).not.toMatch(/^\s+paths:/m)
+  })
+})
+
+describe('REQ-CI-05 protected-paths portable syntax and summary', () => {
+  it('parses whitespace, CRLF, comments, filenames and portable globs', () => {
+    expect(parseProtectedPaths(' # header\r\n\r\n .github/CODEOWNERS \r\nweb/e2e/**\r\nsrc/test?.js\n')).toEqual([
+      '.github/CODEOWNERS', 'web/e2e/**', 'src/test?.js',
+    ])
+  })
+  it.each(['', '# comment', '/absolute', '../up', 'web/../up', './relative', 'two words', '!negate', 'a\\b', 'a\u0000b', 'a//b', '[invalid'])('rejects invalid entry %j', value => {
+    expect(() => parseProtectedPaths(value)).toThrow()
+  })
+  it('escapes summary cells against HTML, pipe and newline injection', () => {
+    expect(renderSummary([{ name: '<script>', status: 'fail', message: 'a|b\nc&d' }])).toContain('| &lt;script&gt; | fail | a&#124;b c&amp;d |')
+  })
+})

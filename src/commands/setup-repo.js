@@ -149,7 +149,7 @@ export async function run(args, ctx, dependencies = {}) {
       const items = paths.map(path => ({ item: path, status: existingFiles[path] === null ? 'fail' : 'pass' }))
       const workflow = existingFiles[paths[1]]
       // Deliberately accept only the tiny caller shape emitted by this command.
-      const caller = /^name: 'sdlc'\non:\n {2}pull_request:\njobs:\n {2}sdlc:\n {4}uses: JamesMillerBlog\/agent-tools\/\.github\/workflows\/gate\.yml@[a-f0-9]{40}\n {4}with:\n {6}test-command: '[^'\n]*'\n$/
+      const caller = /^name: 'sdlc'\non:\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, edited\]\npermissions:\n {2}contents: read\n {2}packages: read\njobs:\n {2}sdlc:\n {4}uses: JamesMillerBlog\/agent-tools\/\.github\/workflows\/gate\.yml@[a-f0-9]{40}\n {4}with:\n {6}test-command: '[^'\n]*'\n$/
       items.push({ item: 'workflow only uses agent-tools', status: workflow === null ? 'not applicable (missing workflow)' : caller.test(workflow) ? 'pass' : 'fail' })
       let rules
       let unavailable = false

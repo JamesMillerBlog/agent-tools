@@ -2,13 +2,23 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import * as childProcess from 'node:child_process'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { run, paths, unifiedDiff } from '../src/commands/setup-repo.js'
 import { runCli } from '../src/cli.js'
 
+vi.mock('node:child_process', async importOriginal => {
+  const actual = /** @type {typeof import('node:child_process')} */ (await importOriginal())
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) }
+})
+
 const sha = 'a'.repeat(40)
 const directories = []
-afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
+afterEach(async () => {
+  const actual = /** @type {typeof import('node:child_process')} */ (await vi.importActual('node:child_process'))
+  vi.mocked(childProcess.execFileSync).mockReset().mockImplementation(actual.execFileSync)
+  await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })))
+})
 async function harness(options = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'setup-repo-'))
   directories.push(cwd)
@@ -110,7 +120,14 @@ describe('REQ-SETUP-01 / REQ-REPO-02 deterministic adoption kit', () => {
   it('refuses publishing from a checkout without the reusable gate unless pin is explicit', async () => {
     const h = await harness()
     delete h.ctx.env.SDLC_WORKFLOW_REF
+    const { execFileSync: exec } = /** @type {typeof import('node:child_process')} */ (await vi.importActual('node:child_process'))
+    const git = vi.mocked(childProcess.execFileSync).mockImplementation((command, args, options) => {
+      if (command === 'git' && args?.length === 4 && args[0] === '-C' && args[2] === 'rev-parse' && args[3] === 'HEAD') return `${sha}\n`
+      if (command === 'git' && args?.length === 4 && args[0] === '-C' && args[2] === 'show' && args[3] === `${sha}:.github/workflows/gate.yml`) throw new Error('fixture: gate missing')
+      return exec(command, args, options)
+    })
     const result = await h.invoke(['--files-pr'])
+    expect(git.mock.calls.some(([command, args]) => command === 'git' && args?.includes(`${sha}:.github/workflows/gate.yml`))).toBe(true)
     expect(result.exitCode).toBe(2)
     expect(result.errors[0]).toContain('checkout does not ship gate.yml')
     expect(h.calls.every(call => call.method === 'GET')).toBe(true)
@@ -164,6 +181,22 @@ describe('REQ-SETUP-02 item-by-item checks', () => {
     expect((await h.invoke(['--check'])).exitCode).toBe(0)
     expect(await readdir(h.cwd)).toEqual([])
     expect(h.calls.every(call => call.method === 'GET')).toBe(true)
+  })
+  it('accepts the rendered caller and keeps the good fixture in sync', async () => {
+    const h = await harness()
+    const rendered = await h.invoke(['--dry-run'])
+    expect(rendered.data.files.find(file => file.path === paths[1]).content).toBe(h.goodFiles[paths[1]])
+    h.state.files = Object.fromEntries(rendered.data.files.map(file => [file.path, file.content]))
+    expect((await h.invoke(['--check'])).exitCode).toBe(0)
+  })
+  it.each(['unpinned ref', 'extra permission', 'extra event'])('rejects caller with %s', async variant => {
+    const h = await harness()
+    const caller = h.goodFiles[paths[1]]
+    const invalid = variant === 'unpinned ref' ? caller.replace(`@${sha}`, '@main')
+      : variant === 'extra permission' ? caller.replace('  packages: read', '  packages: read\n  actions: write')
+        : caller.replace('reopened, edited]', 'reopened, edited, closed]')
+    h.state.files = { ...h.goodFiles, [paths[1]]: invalid }
+    expect((await h.invoke(['--check'])).errors).toEqual(['missing: workflow only uses agent-tools'])
   })
   it.each(paths)('missing file %s has exactly one named failure', async path => {
     const fixture = JSON.parse(await readFile(new URL(`./fixtures/setup/missing-${paths.indexOf(path)}/item.json`, import.meta.url), 'utf8'))

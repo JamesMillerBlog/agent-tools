@@ -5,7 +5,7 @@ name: 'SDLC image'
 # prettier-ignore
 on:
   push:
-    branches: ['main', 's0/image', 's0/image-final']
+    branches: ['main', 's0/image', 's0/image-final', 's0/image-rebuild']
   pull_request:
     paths:
       - 'image/**'

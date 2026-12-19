@@ -1,12 +1,14 @@
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import * as childProcess from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { run, paths, unifiedDiff } from '../src/commands/setup-repo.ts'
 import { runCli } from '../src/cli.ts'
 import type { CommandContext } from '../src/cli.ts'
-import { asArray, dig } from '../src/lib/json.ts'
+import { asArray, dig, entriesOf } from '../src/lib/json.ts'
+import { parseJson, readJson } from './helpers/json.ts'
 import { required } from './helpers/required.ts'
 
 type Call = { path: string; method: string; body: unknown; query: string }
@@ -66,22 +68,22 @@ async function harness(options: Options = {}) {
     ...options,
   }
   const calls: Call[] = []
-  const rules = JSON.parse(await readFile(new URL('./fixtures/github/rules-good.json', import.meta.url), 'utf8'))
+  const rules = parseJson(await readFile(new URL('./fixtures/github/rules-good.json', import.meta.url), 'utf8'))
   const goodFiles = Object.fromEntries(
     await Promise.all(
-      paths.map(async path => [
+      paths.map(async (path): Promise<[string, string]> => [
         path,
         await readFile(new URL(`./fixtures/setup/good/${path}`, import.meta.url), 'utf8'),
       ]),
     ),
   )
-  const fetch = async (url: string, init: { method: string; body?: string }) => {
+  const handle = (url: string, init: { method: string; body?: string }): ReturnType<Reply> => {
     const u = new URL(url)
     const path = u.pathname.replace('/repos/owner/repo', '')
     const method = init.method
-    const body = init.body ? JSON.parse(init.body) : undefined
+    const body: unknown = init.body ? parseJson(init.body) : undefined
     calls.push({ path, method, body, query: u.search })
-    const reply: Reply = (value, status = 200) => ({ ok: status < 400, status, json: async () => value })
+    const reply: Reply = (value, status = 200) => ({ ok: status < 400, status, json: () => Promise.resolve(value) })
     if (options.override) {
       const result = options.override({ path, method, body, query: u.search }, reply)
       if (result) return result
@@ -95,16 +97,16 @@ async function harness(options: Options = {}) {
         ? reply({ message: 'Not Found' }, 404)
         : reply({ type: 'file', encoding: 'base64', content: Buffer.from(content).toString('base64') })
     }
-    if (path === '/rules/branches/main') return reply(options.rules ?? rules.rules)
+    if (path === '/rules/branches/main') return reply(options.rules ?? dig(rules, 'rules'))
     if (path === '/rulesets' && method === 'GET')
       return reply([
         { id: 99, name: 'standard', enforcement: 'active' },
         ...(state.own ? [{ id: 42, name: 'agentic-sdlc', enforcement: 'active' }] : []),
       ])
-    if (path === '/rulesets/99') return reply({ ...rules, id: 99, name: 'standard' })
+    if (path === '/rulesets/99') return reply({ ...Object.fromEntries(entriesOf(rules)), id: 99, name: 'standard' })
     if (path === '/rulesets/42' && method === 'GET') return reply(state.own)
     if (path.startsWith('/rulesets') && method !== 'GET') {
-      state.own = { ...body, id: 42 }
+      state.own = { ...Object.fromEntries(entriesOf(body)), id: 42 }
       return reply(state.own)
     }
     if (path.startsWith('/git/ref/heads/'))
@@ -132,6 +134,10 @@ async function harness(options: Options = {}) {
     }
     throw new Error(`unhandled stub ${method} ${path}`)
   }
+  const fetch = (url: string, init: { method: string; body?: string }) =>
+    new Promise<ReturnType<Reply>>(resolve => {
+      resolve(handle(url, init))
+    })
   // reason: the double returns only the ok/status/json fields the command reads, not a full Response.
   let stdout = ''
   const ctx: CommandContext = {
@@ -154,7 +160,7 @@ async function harness(options: Options = {}) {
       run(['owner/repo', ...args], ctx, {
         fetch: fetch as unknown as typeof globalThis.fetch,
         token: 'fixture-only',
-        confirm: async () => false,
+        confirm: () => Promise.resolve(false),
       }),
     output: () => stdout,
   }
@@ -371,7 +377,7 @@ describe('REQ-SETUP-02 item-by-item checks', () => {
   })
   it.each(['unpinned ref', 'extra permission', 'extra event'])('rejects caller with %s', async variant => {
     const h = await harness()
-    const caller = h.goodFiles[workflowPath]
+    const caller = required(h.goodFiles[workflowPath])
     const invalid =
       variant === 'unpinned ref'
         ? caller.replace(`@${sha}`, '@main')
@@ -382,29 +388,26 @@ describe('REQ-SETUP-02 item-by-item checks', () => {
     expect((await h.invoke(['--check'])).errors).toEqual(['missing: workflow only uses agent-tools'])
   })
   it.each(paths)('missing file %s has exactly one named failure', async path => {
-    const fixture = JSON.parse(
-      await readFile(new URL(`./fixtures/setup/missing-${paths.indexOf(path)}/item.json`, import.meta.url), 'utf8'),
+    const fixture = readJson(
+      fileURLToPath(new URL(`./fixtures/setup/missing-${String(paths.indexOf(path))}/item.json`, import.meta.url)),
     )
-    expect(fixture.item).toBe(path)
+    expect(dig(fixture, 'item')).toBe(path)
     const h = await harness()
-    h.state.files = { ...h.goodFiles }
-    delete h.state.files[path]
+    h.state.files = Object.fromEntries(Object.entries(h.goodFiles).filter(([name]) => name !== path))
     expect((await h.invoke(['--check'])).errors).toEqual([`missing: ${path}`])
   })
   it.each(['required-check', 'approval', 'code-owner', 'thread-resolution'])(
     'missing rule %s has exactly one named failure',
     async name => {
-      const fixture = JSON.parse(
-        await readFile(new URL(`./fixtures/setup/missing-${name}/item.json`, import.meta.url), 'utf8'),
-      )
+      const fixture = readJson(fileURLToPath(new URL(`./fixtures/setup/missing-${name}/item.json`, import.meta.url)))
       const h = await harness()
       h.state.files = h.goodFiles
       Reflect.set(
-        objectOf(dig(ruleOfType(asArray(h.rules.rules), fixture.type), 'parameters')),
-        fixture.parameter,
-        fixture.value,
+        objectOf(dig(ruleOfType(asArray(dig(h.rules, 'rules')), String(dig(fixture, 'type'))), 'parameters')),
+        String(dig(fixture, 'parameter')),
+        dig(fixture, 'value'),
       )
-      expect((await h.invoke(['--check'])).errors).toEqual([`missing: ${fixture.item}`])
+      expect((await h.invoke(['--check'])).errors).toEqual([`missing: ${String(dig(fixture, 'item'))}`])
     },
   )
   it('detects app bypass in active rulesets', async () => {
@@ -417,7 +420,10 @@ describe('REQ-SETUP-02 item-by-item checks', () => {
   })
   it('rejects caller workflow with inline logic', async () => {
     const h = await harness()
-    h.state.files = { ...h.goodFiles, [workflowPath]: `${h.goodFiles[workflowPath]}    steps:\n      - run: echo no\n` }
+    h.state.files = {
+      ...h.goodFiles,
+      [workflowPath]: `${String(h.goodFiles[workflowPath])}    steps:\n      - run: echo no\n`,
+    }
     expect((await h.invoke(['--check'])).errors).toEqual(['missing: workflow only uses agent-tools'])
   })
   it('private-plan rules unavailability is a warning, not a failed rule', async () => {
@@ -453,7 +459,7 @@ describe('REQ-SETUP-02 item-by-item checks', () => {
       override: ({ path }, reply) =>
         path === '/rules/branches/main' ? reply({ message: 'Access denied' }, status) : null,
     })
-    expect((await h.invoke(['--check'])).errors).toEqual([`GitHub API request failed (${status})`])
+    expect((await h.invoke(['--check'])).errors).toEqual([`GitHub API request failed (${String(status)})`])
   })
   it('does not confuse malformed or failed content API responses with missing files', async () => {
     for (const status of [200, 403, 500]) {
@@ -488,7 +494,7 @@ describe('REQ-SDLC-07 setup-repo JSON contract and usage', () => {
       stdout: text => {
         output += text
       },
-      loadCommand: async () => ({ run: async () => h.invoke([]) }),
+      loadCommand: () => Promise.resolve({ run: async () => h.invoke([]) }),
     })
     expect(exitCode).toBe(0)
     expect(output.trim().split('\n')).toHaveLength(1)

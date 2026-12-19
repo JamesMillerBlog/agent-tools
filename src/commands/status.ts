@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { CommandContext } from '../cli.ts'
-import { failure, success } from '../lib/json.ts'
+import { dig, failure, success } from '../lib/json.ts'
 
 /**
  * Configuration contents are never returned: config may contain credentials.
@@ -35,10 +35,8 @@ export async function run(args: string[], context: CommandContext) {
 
   let version: unknown = null
   try {
-    const pkg: { version?: unknown } = JSON.parse(
-      await readFile(new URL('../../package.json', import.meta.url), 'utf8'),
-    )
-    version = pkg.version
+    const pkg: unknown = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'))
+    version = dig(pkg, 'version')
   } catch {
     errors.push('cannot read installed version')
   }

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { dig } from './json.ts'
+import { asArray, dig } from './json.ts'
 
 export class GitHubError extends Error {
   readonly status: number
@@ -16,7 +16,7 @@ export async function readToken(
 ): Promise<string> {
   let token: string | undefined
   try {
-    token = String(await read('/run/sdlc/token', 'utf8')).trim()
+    token = (await read('/run/sdlc/token', 'utf8')).trim()
   } catch (error) {
     if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') {
       throw new GitHubError('Cannot read worker token file')
@@ -60,7 +60,7 @@ export function createGitHub({ token, fetchImpl = fetch }: { token: string; fetc
     } catch {
       throw new GitHubError('GitHub request failed')
     }
-    if (!response.ok) throw new GitHubError(`GitHub request failed (HTTP ${response.status})`, response.status)
+    if (!response.ok) throw new GitHubError(`GitHub request failed (HTTP ${String(response.status)})`, response.status)
     try {
       return await response.json()
     } catch {
@@ -70,10 +70,10 @@ export function createGitHub({ token, fetchImpl = fetch }: { token: string; fetc
   async function pages(path: string, key: string | null = null): Promise<unknown[]> {
     const result: unknown[] = []
     for (let page = 1; page <= 1000; page++) {
-      const data = await request('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`)
+      const data = await request('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${String(page)}`)
       const items = key ? dig(data, key) : data
       if (!Array.isArray(items)) throw new GitHubError('Incomplete GitHub list response')
-      result.push(...items)
+      result.push(...asArray(items))
       if (items.length < 100) return result
     }
     throw new GitHubError('GitHub pagination limit exceeded')
@@ -112,6 +112,6 @@ export function createGitHub({ token, fetchImpl = fetch }: { token: string; fetc
     }
     throw new GitHubError('GitHub pagination limit exceeded')
   }
-  const reviews = (repo: string, number: number) => pages(`/repos/${repo}/pulls/${number}/reviews`)
+  const reviews = (repo: string, number: number) => pages(`/repos/${repo}/pulls/${String(number)}/reviews`)
   return { request, pages, reviewThreads, reviews }
 }

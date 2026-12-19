@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { commands, help, runCli } from '../src/cli.ts'
 import type { CommandContext, CommandHandler } from '../src/cli.ts'
-import { failure, success } from '../src/lib/json.ts'
+import { dig, failure, success } from '../src/lib/json.ts'
+import { parseEnvelope, parseJson } from './helpers/json.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 let home = ''
@@ -40,24 +41,24 @@ async function invoke(args: string[], options: Parameters<typeof runCli>[1] = {}
 
 function assertContract(result: Awaited<ReturnType<typeof invoke>>, command: string) {
   expect(result.stdout.trim().split('\n')).toHaveLength(1)
-  const json = JSON.parse(result.stdout)
+  const json = parseEnvelope(result.stdout)
   expect(Object.keys(json)).toEqual(['ok', 'command', 'data', 'errors'])
   expect(json.command).toBe(command)
   expect(json.ok).toBe(result.exitCode === 0)
   expect(Array.isArray(json.errors)).toBe(true)
-  expect(json.errors.every((error: unknown) => typeof error === 'string')).toBe(true)
+  expect(json.errors.every(error => typeof error === 'string')).toBe(true)
   expect(json.errors.length === 0).toBe(json.ok)
   expect(result.stderr).toBe('')
   return json
 }
 
 describe('REQ-SDLC-07 AC-1 help and routing', () => {
-  it('matches the S0 help golden file through executable entrypoint', async () => {
+  it('matches the TS help golden file through executable entrypoint', async () => {
     const result = spawnSync(join(root, 'bin/sdlc'), ['--help'], { encoding: 'utf8' })
     expect(result.error).toBeUndefined()
     expect(result.status).toBe(0)
     expect(result.stderr).toBe('')
-    expect(result.stdout).toBe(await readFile(join(root, 'test/golden/help-s0.txt'), 'utf8'))
+    expect(result.stdout).toBe(await readFile(join(root, 'test/golden/help-ts.txt'), 'utf8'))
     expect(result.stdout).toBe(help)
   })
 
@@ -78,8 +79,8 @@ describe('REQ-SDLC-07 AC-1 help and routing', () => {
     ]) {
       const result = await invoke(args)
       expect(result.exitCode).toBe(0)
-      expect(assertContract(result, 'sdlc').data.version).toBe(
-        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version,
+      expect(dig(assertContract(result, 'sdlc').data, 'version')).toBe(
+        dig(parseJson(await readFile(join(root, 'package.json'), 'utf8')), 'version'),
       )
     }
   })
@@ -113,9 +114,10 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
   // Every CLI command is registered, including unshipped commands. New commands
   // belong in src/cli.ts commands and get this contract check automatically.
   it.each(commands)('$name always returns a JSON envelope', async ({ name, slice }) => {
-    const result = await invoke([name, '--json'])
+    // check runs the real handler; give it an empty directory so it reports 'not opted in'.
+    const result = await invoke([name, '--json'], { cwd: name === 'check' ? home : root })
     const json = assertContract(result, name)
-    if (slice !== 'S0') {
+    if (slice !== 'S0' && slice !== 'TS') {
       expect(result.exitCode).toBe(2)
       expect(json.errors).toEqual([`not yet (${slice})`])
     }
@@ -125,9 +127,10 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
   for (const definition of commands.filter(command => command.slice === 'S0')) {
     it.each([0, 1, 2, 3] as const)(`${definition.name} preserves handler exit %i`, async exitCode => {
       const result = await invoke([definition.name, '--json'], {
-        loadCommand: async () => ({
-          run: () => (exitCode === 0 ? success({ checked: true }) : failure('safe failure', exitCode)),
-        }),
+        loadCommand: () =>
+          Promise.resolve({
+            run: () => (exitCode === 0 ? success({ checked: true }) : failure('safe failure', exitCode)),
+          }),
       })
       expect(result.exitCode).toBe(exitCode)
       assertContract(result, definition.name)
@@ -137,7 +140,7 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
   it('removes global --json and passes explicit handler context', async () => {
     const run = vi.fn(() => success(null))
     const result = await invoke(['--json', 'pr', 'open', '--ticket', 'JAM-335'], {
-      loadCommand: async () => ({ run }),
+      loadCommand: () => Promise.resolve({ run }),
     })
     assertContract(result, 'pr')
     expect(run).toHaveBeenCalledWith(
@@ -147,14 +150,14 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
   })
 
   it('honors -- as the end of global options', async () => {
-    const run = vi.fn((_args: string[]) => success(null))
-    await invoke(['pr', '--json', '--', '--help', '--json'], { loadCommand: async () => ({ run }) })
+    const run = vi.fn((...[args]: Parameters<CommandHandler>) => success(args))
+    await invoke(['pr', '--json', '--', '--help', '--json'], { loadCommand: () => Promise.resolve({ run }) })
     expect(run.mock.calls[0]?.[0]).toEqual(['--help', '--json'])
   })
 
   it('retains safe partial data for failed human-mode checks', async () => {
     const result = await invoke(['status'], {
-      loadCommand: async () => ({ run: () => failure('config unreadable', 1, { version: '0.0.0' }) }),
+      loadCommand: () => Promise.resolve({ run: () => failure('config unreadable', 1, { version: '0.0.0' }) }),
     })
     expect(result.exitCode).toBe(1)
     expect(JSON.parse(result.stdout)).toEqual({ version: '0.0.0' })
@@ -163,24 +166,26 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
 
   it('buffers human output for raw-token style handlers without extra JSON', async () => {
     const result = await invoke(['token', '--raw'], {
-      loadCommand: async () => ({
-        run: (_args: string[], context: CommandContext) => {
-          context.stdout('RAW_SENTINEL\n')
-          return success(null)
-        },
-      }),
+      loadCommand: () =>
+        Promise.resolve({
+          run: (_args: string[], context: CommandContext) => {
+            context.stdout('RAW_SENTINEL\n')
+            return success(null)
+          },
+        }),
     })
     expect(result).toEqual({ exitCode: 0, stdout: 'RAW_SENTINEL\n', stderr: '' })
   })
 
   it('blocks handler stdout in JSON mode before output can leak', async () => {
     const result = await invoke(['token', '--json'], {
-      loadCommand: async () => ({
-        run: (_args: string[], context: CommandContext) => {
-          context.stdout('SECRET_SENTINEL')
-          return success(null)
-        },
-      }),
+      loadCommand: () =>
+        Promise.resolve({
+          run: (_args: string[], context: CommandContext) => {
+            context.stdout('SECRET_SENTINEL')
+            return success(null)
+          },
+        }),
     })
     expect(result.exitCode).toBe(1)
     assertContract(result, 'token')
@@ -189,31 +194,32 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
 
   it('discards buffered output when handlers fail', async () => {
     const result = await invoke(['token'], {
-      loadCommand: async () => ({
-        run: (_args: string[], context: CommandContext) => {
-          context.stdout('SECRET_SENTINEL')
-          return failure('refused')
-        },
-      }),
+      loadCommand: () =>
+        Promise.resolve({
+          run: (_args: string[], context: CommandContext) => {
+            context.stdout('SECRET_SENTINEL')
+            return failure('refused')
+          },
+        }),
     })
     expect(result.stdout).toBe('')
     expect(result.exitCode).toBe(1)
   })
 
   it('detects an unimplemented sibling handler without editing it', async () => {
-    const result = await invoke(['token', '--json'], { loadCommand: async () => ({}) })
+    const result = await invoke(['token', '--json'], { loadCommand: () => Promise.resolve({}) })
     expect(result.exitCode).toBe(2)
     expect(assertContract(result, 'token').errors[0]).toContain('pending S0 handler')
   })
 
   it.each(['import', 'handler'])('sanitizes unexpected %s exceptions', async origin => {
-    const loadCommand = async () => {
-      if (origin === 'import') throw new Error('SECRET_SENTINEL')
-      return {
+    const loadCommand = () => {
+      if (origin === 'import') return Promise.reject(new Error('SECRET_SENTINEL'))
+      return Promise.resolve({
         run: () => {
           throw new Error('SECRET_SENTINEL')
         },
-      }
+      })
     }
     const result = await invoke(['token', '--json'], { loadCommand })
     expect(result.exitCode).toBe(1)
@@ -233,7 +239,7 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
     { data: () => {}, errors: [], exitCode: 0 },
   ])('fails closed on malformed handler result %#', async value => {
     const result = await invoke(['ci', '--json'], {
-      loadCommand: async () => ({ run: (() => value) as CommandHandler }),
+      loadCommand: () => Promise.resolve({ run: (() => value) as CommandHandler }),
     })
     expect(result.exitCode).toBe(1)
     expect(assertContract(result, 'ci').errors).toEqual(['invalid command result'])
@@ -245,10 +251,10 @@ describe('REQ-TOOLS-05 Mac CLI status', () => {
     const result = await invoke(['status', '--json'])
     expect(result.exitCode).toBe(0)
     const data = assertContract(result, 'status').data
-    expect(data.version).toBe(JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version)
-    expect(data.config).toEqual({ path: join(home, '.config/sdlc/config.json'), state: 'missing' })
+    expect(dig(data, 'version')).toBe(dig(parseJson(await readFile(join(root, 'package.json'), 'utf8')), 'version'))
+    expect(dig(data, 'config')).toEqual({ path: join(home, '.config/sdlc/config.json'), state: 'missing' })
     const lock = await readFile(join(root, 'image.lock'), 'utf8')
-    expect(data.image_digest).toBe(lock.match(/^digest:\s*(sha256:[a-f0-9]{64})\s*$/m)?.[1] ?? null)
+    expect(dig(data, 'image_digest')).toBe(lock.match(/^digest:\s*(sha256:[a-f0-9]{64})\s*$/m)?.[1] ?? null)
   })
 
   it('rejects unknown status options', async () => {
@@ -265,14 +271,14 @@ describe('REQ-TOOLS-05 Mac CLI status', () => {
       await writeFile(path, contents)
       const result = await invoke(['status', '--json'], { env: { XDG_CONFIG_HOME: configHome } })
       expect(result.exitCode).toBe(1)
-      expect(assertContract(result, 'status').data.config.state).toBe('malformed')
+      expect(dig(assertContract(result, 'status').data, 'config', 'state')).toBe('malformed')
       expect(result.stdout).not.toContain('SECRET_SENTINEL')
     }
     await rm(path)
     await mkdir(path)
     const result = await invoke(['status', '--json'], { env: { XDG_CONFIG_HOME: configHome } })
     expect(result.exitCode).toBe(1)
-    expect(assertContract(result, 'status').data.config.state).toBe('unreadable')
+    expect(dig(assertContract(result, 'status').data, 'config', 'state')).toBe('unreadable')
   })
 
   it('honors XDG_CONFIG_HOME and never returns config values', async () => {
@@ -281,7 +287,7 @@ describe('REQ-TOOLS-05 Mac CLI status', () => {
     await writeFile(join(configHome, 'sdlc/config.json'), JSON.stringify({ appId: 123, token: 'SECRET_SENTINEL' }))
     const result = await invoke(['status', '--json'], { env: { XDG_CONFIG_HOME: configHome } })
     expect(result.exitCode).toBe(0)
-    expect(assertContract(result, 'status').data.config.state).toBe('configured')
+    expect(dig(assertContract(result, 'status').data, 'config', 'state')).toBe('configured')
     expect(result.stdout).not.toContain('SECRET_SENTINEL')
   })
 })

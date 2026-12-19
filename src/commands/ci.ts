@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { CommandContext } from '../cli.ts'
+import { runChecks } from '../lib/check/index.ts'
 import { dig, failure, success } from '../lib/json.ts'
 import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.ts'
 
@@ -27,7 +28,7 @@ export function parseProtectedPaths(text: string): string[] {
       line.startsWith('/') ||
       line.split('/').some(part => part === '..' || part === '.' || part === '')
     ) {
-      throw new Error(`invalid protected-paths entry at line ${index + 1}`)
+      throw new Error(`invalid protected-paths entry at line ${String(index + 1)}`)
     }
     paths.push(line)
   }
@@ -62,15 +63,21 @@ function runTests(command: string, context: CommandContext): Promise<{ ok: boole
       env: context.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    child.stdout.on('data', chunk => context.stderr(chunk.toString()))
-    child.stderr.on('data', chunk => context.stderr(chunk.toString()))
-    child.on('error', () => resolve({ ok: false, message: 'test command could not start' }))
-    child.on('close', (code, signal) =>
+    child.stdout.on('data', (chunk: Buffer) => {
+      context.stderr(chunk.toString())
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      context.stderr(chunk.toString())
+    })
+    child.on('error', () => {
+      resolve({ ok: false, message: 'test command could not start' })
+    })
+    child.on('close', (code, signal) => {
       resolve({
         ok: code === 0 && signal === null,
-        message: signal ? `test command terminated by ${signal}` : `test command exited ${code}`,
-      }),
-    )
+        message: signal ? `test command terminated by ${signal}` : `test command exited ${String(code)}`,
+      })
+    })
   })
 }
 
@@ -122,7 +129,7 @@ async function secretsCheck(context: CommandContext): Promise<Check> {
       return {
         name,
         status: 'fail',
-        message: `${findings.length} secret finding(s): ${findings.slice(0, 10).map(describeFinding).join('; ')}`,
+        message: `${String(findings.length)} secret finding(s): ${findings.slice(0, 10).map(describeFinding).join('; ')}`,
       }
     return { name, status: 'pass', message: 'no secrets in PR title, body or commit messages' }
   } catch (error) {
@@ -132,6 +139,23 @@ async function secretsCheck(context: CommandContext): Promise<Check> {
       message: error instanceof PrivacyError ? error.message : 'secret scan could not run; failing closed',
     }
   }
+}
+
+/**
+ * The code-standards row runs the same checks as `sdlc check`. Repos without .sdlc/check.json have not
+ * opted in, so the row skips and the gate keeps passing for them.
+ */
+async function codeStandardsCheck(context: CommandContext, earlierFailed: boolean): Promise<Check> {
+  const name = 'code-standards'
+  if (earlierFailed) return { name, status: 'skip', message: 'prerequisite checks failed' }
+  const result = await runChecks(context.cwd, [], { stderr: context.stderr })
+  if (!result.optedIn) return { name, status: 'skip', message: 'not opted in' }
+  const failed = result.checks.filter(check => check.status === 'fail')
+  if (failed.length > 0) {
+    return { name, status: 'fail', message: failed.map(check => `${check.name}: ${check.message}`).join('; ') }
+  }
+  const ran = result.checks.filter(check => check.status === 'pass').length
+  return { name, status: 'pass', message: `${String(ran)} code standards checks passed` }
 }
 
 /**
@@ -156,7 +180,11 @@ export async function run(args: string[], context: CommandContext) {
 
   try {
     const paths = parseProtectedPaths(await readFile(join(context.cwd, '.sdlc/protected-paths'), 'utf8'))
-    checks.push({ name: 'protected-paths', status: 'pass', message: `${paths.length} valid paths (S0 syntax only)` })
+    checks.push({
+      name: 'protected-paths',
+      status: 'pass',
+      message: `${String(paths.length)} valid paths (S0 syntax only)`,
+    })
   } catch (error) {
     const message =
       error instanceof Error && error.message.startsWith('invalid protected-paths entry')
@@ -178,6 +206,13 @@ export async function run(args: string[], context: CommandContext) {
     const result = await runTests(command, context)
     checks.push({ name: 'tests', status: result.ok ? 'pass' : 'fail', message: result.message })
   }
+
+  checks.push(
+    await codeStandardsCheck(
+      context,
+      checks.some(check => check.status === 'fail'),
+    ),
+  )
 
   if (context.env.GITHUB_STEP_SUMMARY) {
     try {

@@ -36,7 +36,7 @@ class ApiError extends Error {
   readonly status: number
   readonly plan: boolean
   constructor(status: number, message: string) {
-    super(`GitHub API request failed (${status})`)
+    super(`GitHub API request failed (${String(status)})`)
     this.status = status
     this.plan = /Upgrade to GitHub Pro|upgrade.*plan|make this repository public/i.test(message)
   }
@@ -96,7 +96,7 @@ export function unifiedDiff(path: string, before: string | null, after: string):
           `${prefix}${line}\n${index === items.length - 1 && !text.endsWith('\n') ? '\\ No newline at end of file\n' : ''}`,
       )
       .join('')
-  return `--- ${before === null ? '/dev/null' : `a/${path}`}\n+++ b/${path}\n@@ -${old.length ? 1 : 0},${old.length} +${next.length ? 1 : 0},${next.length} @@\n${block(old, '-', before ?? '')}${block(next, '+', after)}`
+  return `--- ${before === null ? '/dev/null' : `a/${path}`}\n+++ b/${path}\n@@ -${String(old.length ? 1 : 0)},${String(old.length)} +${String(next.length ? 1 : 0)},${String(next.length)} @@\n${block(old, '-', before ?? '')}${block(next, '+', after)}`
 }
 
 /**
@@ -185,9 +185,9 @@ export async function run(
     async function list(path: string): Promise<unknown[]> {
       const values: unknown[] = []
       for (let page = 1; ; page++) {
-        const batch = await api(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`)
+        const batch = await api(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${String(page)}`)
         if (!Array.isArray(batch)) throw new Error('invalid API list')
-        values.push(...batch)
+        values.push(...asArray(batch))
         if (batch.length < 100) return values
       }
     }
@@ -195,10 +195,10 @@ export async function run(
     const branch = dig(metadata, 'default_branch')
     if (typeof branch !== 'string' || !branch) throw new Error('invalid default branch')
     const isPrivate = dig(metadata, 'private') === true
-    const desired: { conditions: { ref_name: { include: string[] } } } = JSON.parse(
-      await readFile(join(root, 'rules/agentic-sdlc.ruleset.json'), 'utf8'),
-    )
-    desired.conditions.ref_name.include = [`refs/heads/${branch}`]
+    const desired: unknown = JSON.parse(await readFile(join(root, 'rules/agentic-sdlc.ruleset.json'), 'utf8'))
+    const refName = dig(desired, 'conditions', 'ref_name')
+    if (!refName || typeof refName !== 'object') throw new Error('invalid ruleset template')
+    Reflect.set(refName, 'include', [`refs/heads/${branch}`])
 
     if (mode === '--apply-rules') {
       const existing = (await list(`${prefix}/rulesets`)).filter(item => dig(item, 'name') === 'agentic-sdlc')

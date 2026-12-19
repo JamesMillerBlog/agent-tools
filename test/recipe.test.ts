@@ -12,6 +12,7 @@ import {
 } from '../src/commands/recipe.ts'
 import { runCli } from '../src/cli.ts'
 import { dig } from '../src/lib/json.ts'
+import { parseEnvelope, parseJson } from './helpers/json.ts'
 
 function implementation<A extends unknown[], R>(mock: {
   getMockImplementation(): ((...args: A) => R) | undefined
@@ -60,7 +61,7 @@ async function fixture(publicClone = true) {
       Ports: { '22/tcp': [{ HostIp: '127.0.0.1', HostPort: '49152' }] },
     },
   })
-  const processRunner = vi.fn(async (command: string, args: string[], _input?: string) => {
+  const respond = (command: string, args: string[]): string => {
     if (command === 'ssh-keygen') return `${KEY} machine-comment`
     if (command === '/usr/bin/security') return 'OPENCODE_SENTINEL'
     if (args[0] === 'image') return '["/usr/local/bin/sdlc-entrypoint"]'
@@ -76,12 +77,16 @@ async function fixture(publicClone = true) {
     }
     if (args.includes('/etc/ssh/ssh_host_ed25519_key.pub')) return `${KEY} container-comment`
     return ''
-  })
-  const mint = vi.fn(async (_repo: string, _options: { env: Record<string, string | undefined> }) => ({
-    token: 'TOKEN_SENTINEL',
-    token_expires_at: '2099-01-01T00:00:00Z',
-    repo: env.SDLC_REPO,
-  }))
+  }
+  const processRunner = vi.fn<(command: string, args: string[], input?: string) => Promise<string>>((command, args) =>
+    Promise.resolve(respond(command, args)),
+  )
+  const mint = vi.fn<
+    (
+      repo: string,
+      options: { env: Record<string, string | undefined> },
+    ) => Promise<{ token: string; token_expires_at: string; repo: string }>
+  >(() => Promise.resolve({ token: 'TOKEN_SENTINEL', token_expires_at: '2099-01-01T00:00:00Z', repo: env.SDLC_REPO }))
   return {
     home,
     env,
@@ -91,13 +96,17 @@ async function fixture(publicClone = true) {
       processRunner,
       mint,
       platform: 'darwin',
-      delay: async () => {},
+      delay: () => Promise.resolve().then(() => {}),
     },
     mint,
   }
 }
 
-const context = (f: Awaited<ReturnType<typeof fixture>>) => ({ env: f.env, stdout: vi.fn(), stderr: vi.fn() })
+const context = (f: Awaited<ReturnType<typeof fixture>>) => ({
+  env: f.env,
+  stdout: vi.fn<(text: string) => void>(),
+  stderr: vi.fn<(text: string) => void>(),
+})
 
 describe('REQ-CONT-02 / REQ-CONT-04 no host mounts', () => {
   it('builds exact isolated docker argv, no volume flags or secrets', () => {
@@ -144,7 +153,7 @@ describe('REQ-CONT-02 / REQ-CONT-04 no host mounts', () => {
     expect(result.data).not.toHaveProperty('pairingCode')
     expect(result.data).not.toHaveProperty('checkoutMode')
     expect(dig(result.data, 'connection', 'target')).not.toHaveProperty('relayGracePeriodSeconds')
-    expect(JSON.parse(c.stdout.mock.calls[0]?.[0] ?? '')).toEqual(result.data)
+    expect(parseJson(c.stdout.mock.calls[0]?.[0] ?? '')).toEqual(result.data)
   })
 
   it('rejects private repo in public proof mode before invoking host services', async () => {
@@ -167,19 +176,26 @@ describe('REQ-CONT-01 SSH lifecycle and credentials', () => {
   it('serializes concurrent host-key additions/removals without losing unrelated entries', async () => {
     const f = await fixture()
     const path = join(f.home, '.ssh/known_hosts')
-    await Promise.all(Array.from({ length: 12 }, (_, n) => updateKnownHosts(path, `[127.0.0.1]:${50000 + n}`, KEY)))
+    await Promise.all(
+      Array.from({ length: 12 }, (_, n) => updateKnownHosts(path, `[127.0.0.1]:${String(50000 + n)}`, KEY)),
+    )
     let text = await readFile(path, 'utf8')
-    for (let n = 0; n < 12; n++) expect(text).toContain(`[127.0.0.1]:${50000 + n} ${KEY}`)
+    for (let n = 0; n < 12; n++) expect(text).toContain(`[127.0.0.1]:${String(50000 + n)} ${KEY}`)
     await Promise.all(
       Array.from({ length: 12 }, (_, n) =>
-        updateKnownHosts(path, `[127.0.0.1]:${50000 + n}`, n % 2 ? 'ssh-ed25519 REPLACEMENT' : KEY, n % 2 === 0),
+        updateKnownHosts(
+          path,
+          `[127.0.0.1]:${String(50000 + n)}`,
+          n % 2 ? 'ssh-ed25519 REPLACEMENT' : KEY,
+          n % 2 === 0,
+        ),
       ),
     )
     text = await readFile(path, 'utf8')
     expect(text).toContain('unrelated.example ssh-ed25519 UNRELATED')
     for (let n = 0; n < 12; n++) {
-      if (n % 2) expect(text).toContain(`[127.0.0.1]:${50000 + n} ssh-ed25519 REPLACEMENT`)
-      else expect(text).not.toContain(`[127.0.0.1]:${50000 + n}`)
+      if (n % 2) expect(text).toContain(`[127.0.0.1]:${String(50000 + n)} ssh-ed25519 REPLACEMENT`)
+      else expect(text).not.toContain(`[127.0.0.1]:${String(50000 + n)}`)
     }
     expect(text.trim().split('\n')).toHaveLength(7)
     await expect(readFile(`${path}.sdlc-lock`)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -352,7 +368,7 @@ describe('REQ-CONT-01 SSH lifecycle and credentials', () => {
     })
     expect(code).toBe(2)
     expect(JSON.parse(output)).toMatchObject({ ok: false, command: 'recipe', data: null })
-    expect(JSON.parse(output).errors[0]).toContain('Usage: sdlc recipe')
+    expect(parseEnvelope(output).errors[0]).toContain('Usage: sdlc recipe')
     expect(output.trim().split('\n')).toHaveLength(1)
   })
 
@@ -365,12 +381,13 @@ describe('REQ-CONT-01 SSH lifecycle and credentials', () => {
         stdout += text
       },
       stderr: () => {},
-      loadCommand: async () => ({
-        run: (args, c) => run(args, c, f.dependencies),
-      }),
+      loadCommand: () =>
+        Promise.resolve({
+          run: (args, c) => run(args, c, f.dependencies),
+        }),
     })
     expect(code).toBe(0)
-    const result = JSON.parse(stdout)
+    const result = parseEnvelope(stdout)
     expect(result).toMatchObject({
       ok: true,
       command: 'recipe',

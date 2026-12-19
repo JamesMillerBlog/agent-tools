@@ -1,0 +1,41 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "sdlc check configuration, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": { "const": 1 },
+    "include": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "statements": { "type": "number", "minimum": 0, "maximum": 100 },
+        "branches": { "type": "number", "minimum": 0, "maximum": 100 },
+        "functions": { "type": "number", "minimum": 0, "maximum": 100 },
+        "lines": { "type": "number", "minimum": 0, "maximum": 100 },
+        "summary": { "type": "string", "minLength": 1 }
+      }
+    },
+    "eslint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "rules": { "type": "object" } }
+    },
+    "dependencyCruiser": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "forbidden": { "type": "array", "items": { "type": "object" } } }
+    },
+    "lsLint": { "type": "object" },
+    "knip": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entry": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "project": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    }
+  }
+}

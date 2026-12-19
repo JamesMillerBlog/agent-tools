@@ -44,6 +44,11 @@ export function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : []
 }
 
+/** Own enumerable entries of an object value; anything else has none. */
+export function entriesOf(value: unknown): [string, unknown][] {
+  return value && typeof value === 'object' ? Object.entries(value) : []
+}
+
 export function envelope(command: string, result: CommandResult) {
   return { ok: result.exitCode === 0, command, data: result.data, errors: result.errors }
 }

@@ -5,6 +5,7 @@ import {
   readFile,
   rename,
   rm,
+  rmdir,
   writeFile,
   chmod,
 } from "node:fs/promises";
@@ -124,9 +125,31 @@ async function atomicJson(path, value) {
   }
 }
 
-/** Preserve all unrelated host entries. Only trust keys obtained through Docker. */
-async function updateKnownHosts(path, endpoint, key, remove = false) {
+/** Serialize recipe writers across processes; never steal a potentially live lock. */
+export async function updateKnownHosts(path, endpoint, key, remove = false) {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const lock = `${path}.sdlc-lock`;
+  let acquired = false;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    try {
+      await mkdir(lock, { mode: 0o700 });
+      acquired = true;
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  if (!acquired) throw new RecipeError("known_hosts recipe lock busy; verify no recipe runs before removing stale lock");
+  try {
+    await rewriteKnownHosts(path, endpoint, key, remove);
+  } finally {
+    await rmdir(lock);
+  }
+}
+
+/** Preserve all unrelated host entries. Only trust keys obtained through Docker. */
+async function rewriteKnownHosts(path, endpoint, key, remove) {
   let text = "";
   try {
     text = await readFile(path, "utf8");
@@ -150,8 +173,14 @@ async function updateKnownHosts(path, endpoint, key, remove = false) {
     }
   }
   if (!remove) result.push(`${endpoint} ${key}`);
-  // Keep ordinary known_hosts format: Orca's SSH consumer uses this path.
-  await writeFile(path, `${result.join("\n")}\n`, { mode: 0o600 });
+  // Atomic replacement prevents partial trust files if a writer is interrupted.
+  const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporary, `${result.join("\n")}\n`, { mode: 0o600, flag: "wx" });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 async function imageReference(env) {

@@ -45,6 +45,10 @@ imports this primary clone and creates its own linked worktree there.
 - Read each container's fresh SSH host public key through trusted `docker exec`,
   then record its endpoint in `~/.ssh/known_hosts`. Preserve unrelated entries.
   SSH uses batch mode, explicit identity and strict host-key checking.
+  Recipe writers serialize known-hosts read/modify/write with an exclusive
+  directory lock and atomic replacement. The lock times out after five seconds;
+  after a killed process, verify no recipe writer remains before manually
+  removing a stale `known_hosts.sdlc-lock` directory. No live lock is stolen.
 - Token and OpenCode key travel only through `docker exec -i` stdin, never
   Docker argv, Docker environment, inspection output or host files. Atomic
   mode-0600 writes land in `/run/sdlc` tmpfs, owned by `agent` (directory 0700).
@@ -123,13 +127,22 @@ ORCA_VM_INSTANCE_ID=t8-proof node bin/sdlc recipe destroy mac-docker --json
 
 ## Recorded validation
 
-- Focused tests: 24 passed. Full suite before final router test: 147 passed.
+- Focused tests: 25 passed, including concurrent known-hosts preservation/removal.
+  Full suite before final router/concurrency tests: 147 passed.
 - Static doctor: `true` for `.ok and ([.checks[]|select(.status!="pass")]|length==0)`.
+- Provisioning doctor: `ok: true`, all seven checks pass, including
+  `recipe.provision`, `recipe.result.project_root` (`/work/blog`) and
+  `recipe.destroy.run`. Provision and destroy both exit 0; removed one container.
 - Public create returned schema 1, `/work/blog`, localhost SSH target. Create's
   strict SSH check verified `.git` and Pi availability before emitting success.
 - Docker inspection: `.Mounts=[]`, `HostConfig.Tmpfs={"/run/sdlc":"rw,noexec,nosuid,size=1m,mode=0700"}`;
   runtime `stat` returned `tmpfs`, `/.dockerenv` existed, no credential files.
-- Destroy returned `removed: 1`; container and instance-state file were gone.
+- In-container git as `agent`: origin fetch/push URLs both
+  `https://github.com/JamesMillerBlog/blog.git`; common dir `.git`, absolute
+  git dir `/work/blog/.git`. No push was performed.
+- Destroy returned `removed: 1`, then `removed: 0` on repeat; final
+  `docker ps -aq --filter name=orca-mac-docker-t8-proof` was empty.
+  Container and instance-state file were gone.
 - First doctor attempt used a stale global `sdlc`; fixed checkout-local wrappers.
   Next attempt exposed Docker's tmpfs representation; fixed and fixture updated.
 - Plan's bare `docker exec ... git` runs as root and hits Git's dubious-ownership

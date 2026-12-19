@@ -8,6 +8,7 @@ import {
   repository,
   run,
   SECRET_WRITE,
+  updateKnownHosts,
 } from "../src/commands/recipe.js";
 import { runCli } from "../src/cli.js";
 
@@ -185,6 +186,24 @@ describe("REQ-CONT-02 / REQ-CONT-04 no host mounts", () => {
 });
 
 describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
+  it("serializes concurrent host-key additions/removals without losing unrelated entries", async () => {
+    const f = await fixture();
+    const path = join(f.home, ".ssh/known_hosts");
+    await Promise.all(Array.from({ length: 12 }, (_, n) =>
+      updateKnownHosts(path, `[127.0.0.1]:${50000 + n}`, KEY)));
+    let text = await readFile(path, "utf8");
+    for (let n = 0; n < 12; n++) expect(text).toContain(`[127.0.0.1]:${50000 + n} ${KEY}`);
+    await Promise.all(Array.from({ length: 12 }, (_, n) =>
+      updateKnownHosts(path, `[127.0.0.1]:${50000 + n}`, n % 2 ? "ssh-ed25519 REPLACEMENT" : KEY, n % 2 === 0)));
+    text = await readFile(path, "utf8");
+    expect(text).toContain("unrelated.example ssh-ed25519 UNRELATED");
+    for (let n = 0; n < 12; n++) {
+      if (n % 2) expect(text).toContain(`[127.0.0.1]:${50000 + n} ssh-ed25519 REPLACEMENT`);
+      else expect(text).not.toContain(`[127.0.0.1]:${50000 + n}`);
+    }
+    expect(text.trim().split("\n")).toHaveLength(7);
+    await expect(readFile(`${path}.sdlc-lock`)).rejects.toMatchObject({ code: "ENOENT" });
+  });
   it("delivers secrets only over exec stdin with atomic tmpfs writes", async () => {
     const f = await fixture(false);
     const c = context(f);

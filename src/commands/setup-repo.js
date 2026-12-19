@@ -1,14 +1,16 @@
 // @ts-check
 import { execFileSync } from 'node:child_process'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline/promises'
 import { success, failure } from '../lib/json.js'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
-export const paths = ['orca.yaml', '.github/workflows/sdlc.yml', '.github/CODEOWNERS', '.sdlc/protected-paths', '.github/pull_request_template.md']
-const templates = ['orca.yaml.tmpl', 'sdlc.yml.tmpl', 'CODEOWNERS.tmpl', 'protected-paths.tmpl', 'pr-template-section.md']
+export const paths = ['orca.yaml', '.github/workflows/sdlc.yml', '.github/CODEOWNERS', '.sdlc/protected-paths', '.github/pull_request_template.md', 'scripts/orca/mac-docker-create.sh', 'scripts/orca/mac-docker-destroy.sh']
+const templates = ['orca.yaml.tmpl', 'sdlc.yml.tmpl', 'CODEOWNERS.tmpl', 'protected-paths.tmpl', 'pr-template-section.md', 'mac-docker-create.sh.tmpl', 'mac-docker-destroy.sh.tmpl']
+// Orca's recipe doctor requires repo-relative executable hooks, so the wrappers need git mode 100755.
+const executable = new Set(paths.slice(5))
 const marker = '<!-- sdlc:pr v1 -->'
 
 class ApiError extends Error {
@@ -207,7 +209,8 @@ export async function run(args, ctx, dependencies = {}) {
     for (const file of files) {
       const destination = join(output, 'files', file.path)
       await mkdir(dirname(destination), { recursive: true })
-      await writeFile(destination, file.content)
+      await writeFile(destination, file.content, { mode: executable.has(file.path) ? 0o755 : 0o644 })
+      if (executable.has(file.path)) await chmod(destination, 0o755)
     }
     await writeFile(join(output, 'ruleset.json'), `${JSON.stringify(desired, null, 2)}\n`)
     let ownRuleset = null
@@ -240,7 +243,7 @@ export async function run(args, ctx, dependencies = {}) {
         for (const group of [files.filter(file => file.changed && file.path !== paths[1]), files.filter(file => file.changed && file.path === paths[1])]) {
           if (!group.length) continue
           const commit = await api(`${prefix}/git/commits/${parent}`)
-          const tree = await api(`${prefix}/git/trees`, 'POST', { base_tree: commit.tree.sha, tree: group.map(file => ({ path: file.path, mode: '100644', type: 'blob', content: file.content })) })
+          const tree = await api(`${prefix}/git/trees`, 'POST', { base_tree: commit.tree.sha, tree: group.map(file => ({ path: file.path, mode: executable.has(file.path) ? '100755' : '100644', type: 'blob', content: file.content })) })
           parent = (await api(`${prefix}/git/commits`, 'POST', { message: group[0].path === paths[1] ? 'feat: add SDLC caller workflow' : 'feat: add SDLC repository setup', tree: tree.sha, parents: [parent] })).sha
         }
         await api(`${prefix}/git/refs`, 'POST', { ref: `refs/heads/${branchName}`, sha: parent })

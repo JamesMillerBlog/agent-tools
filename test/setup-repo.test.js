@@ -1,5 +1,5 @@
 // @ts-check
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as childProcess from 'node:child_process'
@@ -64,11 +64,18 @@ async function harness(options = {}) {
 }
 
 describe('REQ-SETUP-01 / REQ-REPO-02 deterministic adoption kit', () => {
-  it('defaults to GET-only dry-run, creates five local files and preserves PR template', async () => {
+  it('defaults to GET-only dry-run, creates exactly seven local files and preserves PR template', async () => {
     const h = await harness({ files: { [paths[4]]: '# Existing\n\n## Summary\n' } })
     const result = await h.invoke([])
     expect(result.exitCode).toBe(0)
-    expect(result.data.files).toHaveLength(5)
+    expect(result.data.files).toHaveLength(7)
+    expect(result.data.files.map(file => file.path)).toEqual(['orca.yaml', '.github/workflows/sdlc.yml', '.github/CODEOWNERS', '.sdlc/protected-paths', '.github/pull_request_template.md', 'scripts/orca/mac-docker-create.sh', 'scripts/orca/mac-docker-destroy.sh'])
+    for (const file of result.data.files.slice(5)) expect((await stat(join(h.cwd, 'out/repo/files', file.path))).mode & 0o111).toBe(0o111)
+    const orca = result.data.files[0].content
+    expect(orca).toContain('create: ./scripts/orca/mac-docker-create.sh')
+    expect(orca).toContain('destroy: ./scripts/orca/mac-docker-destroy.sh')
+    expect(result.data.files[5].content).toBe('#!/usr/bin/env bash\nset -euo pipefail\nexec sdlc recipe create mac-docker\n')
+    expect(result.data.files[6].content).toBe('#!/usr/bin/env bash\nset -euo pipefail\nexec sdlc recipe destroy mac-docker\n')
     expect(h.calls.every(call => call.method === 'GET')).toBe(true)
     expect(h.output()).toBe('')
     for (const file of result.data.files) expect(await readFile(join(h.cwd, 'out/repo/files', file.path), 'utf8')).toBe(file.content)
@@ -88,6 +95,8 @@ describe('REQ-SETUP-01 / REQ-REPO-02 deterministic adoption kit', () => {
     expect(Object.keys(h.state.setupFiles).sort()).toEqual([...paths].sort())
     const trees = h.calls.filter(call => call.path === '/git/trees')
     expect(trees.map(call => call.body.tree.map(file => file.path))).toEqual([paths.filter(path => path !== paths[1]), [paths[1]]])
+    expect(trees[0].body.tree.map(file => [file.path, file.mode]).filter(([, mode]) => mode === '100755').map(([path]) => path)).toEqual(paths.slice(5))
+    expect(trees[1].body.tree[0].mode).toBe('100644')
     expect(h.calls.find(call => call.path === '/git/refs').body).toEqual({ ref: 'refs/heads/sdlc/setup', sha: 'commit-next' })
     expect(h.calls.find(call => call.path === '/pulls' && call.method === 'POST').body.base).toBe('main')
     expect(h.calls.some(call => call.path.startsWith('/rulesets') && call.method !== 'GET')).toBe(false)
@@ -153,7 +162,7 @@ describe('REQ-SETUP-01 / REQ-REPO-02 deterministic adoption kit', () => {
     const h = await harness({ branch: true, override: ({ path }, reply) => path.startsWith('/compare/') ? reply({ status: 'identical' }) : null })
     h.state.setupFiles = h.goodFiles
     expect((await h.invoke(['--files-pr'])).exitCode).toBe(0)
-    expect(h.calls.filter(call => call.path.startsWith('/contents/') && call.query === '?ref=setup')).toHaveLength(5)
+    expect(h.calls.filter(call => call.path.startsWith('/contents/') && call.query === '?ref=setup')).toHaveLength(paths.length)
   })
   it('refuses an existing setup branch containing unrelated changes', async () => {
     const h = await harness({ branch: true, override: ({ path }, reply) => path.startsWith('/compare/') ? reply({ status: 'ahead', files: [{ filename: 'unrelated.txt' }] }) : null })

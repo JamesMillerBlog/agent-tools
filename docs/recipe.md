@@ -128,7 +128,13 @@ ORCA_VM_INSTANCE_ID=t8-proof node bin/sdlc recipe destroy mac-docker --json
 ## Recorded validation
 
 - Focused tests: 25 passed, including concurrent known-hosts preservation/removal.
-  Full suite before final router/concurrency tests: 147 passed.
+  Final committed-archive suite in the local image: Node v22.19.0, four test
+  files, 149 tests passed; `npm ci --ignore-scripts` reported zero vulnerabilities.
+  No host mounts or host credentials were used. Earlier host suite passed 147
+  before the final router/concurrency cases were added.
+- `bash -n` on both wrappers and `git diff --check` passed. ShellCheck was not
+  installed, so no ShellCheck result is claimed. Primary LSP checks of all six
+  T8 files found zero errors; session diagnostics reported no blocking issues.
 - Static doctor: `true` for `.ok and ([.checks[]|select(.status!="pass")]|length==0)`.
 - Provisioning doctor: `ok: true`, all seven checks pass, including
   `recipe.provision`, `recipe.result.project_root` (`/work/blog`) and

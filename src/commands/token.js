@@ -33,7 +33,7 @@ class TokenError extends Error {
 /** @param {string} [redirectUrl] */
 export function appManifest(redirectUrl) {
   return {
-    name: 'jmb-sdlc-worker', url: 'https://github.com/JamesMillerBlog/agent-tools',
+    name: 'agent-sdlc-tools', url: 'https://github.com/JamesMillerBlog/agent-tools',
     public: false, description: 'Single-repository SDLC worker',
     hook_attributes: { url: 'https://example.invalid/unused', active: false },
     default_permissions: { ...PERMISSIONS }, default_events: [],

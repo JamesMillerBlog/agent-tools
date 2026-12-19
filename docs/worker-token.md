@@ -1,6 +1,6 @@
 # Worker GitHub token (S0-T3a / JAM-335)
 
-Host-side tooling for the `jmb-sdlc-worker` GitHub App. James creates and installs
+Host-side tooling for the `agent-sdlc-tools` GitHub App. James creates and installs
 this App (J1); workers must not create it on his behalf.
 
 ## Permission and identity contract

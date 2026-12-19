@@ -20,6 +20,7 @@ export const commands = [
   { name: 'recipe', slice: 'S0', description: 'Manage Mac Docker environments' },
   { name: 'token', slice: 'S0', description: 'Configure and mint worker tokens' },
   { name: 'ci', slice: 'S0', description: 'Run the CI gate' },
+  { name: 'privacy', slice: 'S0', description: 'Scan for secrets and private terms' },
   { name: 'status', slice: 'S0', description: 'Show version, config and image digest' },
   { name: 'new', slice: 'S2', description: 'Start an SDLC project' },
   { name: 'check', slice: 'S2', description: 'Check stages and requirements' },

@@ -2,10 +2,13 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { run, renderBody } from '../src/commands/pr.js'
+import { run as runPr, renderBody } from '../src/commands/pr.js'
 import { createGitHub, readToken } from '../src/lib/github.js'
 import { runCli } from '../src/cli.js'
 
+// Existing suites exercise PR flow only; privacy has its own suite (privacy.test.js)
+// plus the pr integration cases at the end of this file.
+const run = (/** @type {any} */ args, /** @type {any} */ context, /** @type {any} */ deps = {}) => runPr(args, context, { privacy: async () => {}, ...deps })
 const cwd = fileURLToPath(new URL('./fixtures/repo', import.meta.url))
 const head = 'a'.repeat(40)
 const other = 'b'.repeat(40)

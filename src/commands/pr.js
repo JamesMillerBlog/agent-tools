@@ -5,11 +5,36 @@ import { readFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { createGitHub, GitHubError, readToken } from '../lib/github.js'
 import { failure, success } from '../lib/json.js'
+import { createScope, describeFinding, PrivacyError, scanHistory, scanText } from '../lib/privacy.js'
 
 const exec = promisify(execFile)
 const MARKER = '<!-- sdlc:pr v1 -->'
 const END = '<!-- /sdlc:pr -->'
 class UsageError extends Error {}
+class PrivacyRefusal extends Error {
+  /** @param {import('../lib/privacy.js').Finding[]} findings */
+  constructor(findings) {
+    super(`privacy gate refused: ${findings.slice(0, 20).map(describeFinding).join('; ')}`)
+    this.findings = findings
+  }
+}
+
+/**
+ * Privacy gate: secrets (gitleaks) and private terms over everything this command
+ * would publish: title, body, proof files, and the commits it pushes. Fails closed.
+ * Findings carry locations only, never matched text.
+ * @param {import('../cli.js').CommandContext} ctx
+ * @param {{title?: string, body?: string, proofs?: {name: string, content: Buffer}[], revs?: string[]}} input
+ */
+export async function privacyScan(ctx, input) {
+  const scope = await createScope(ctx, false)
+  const findings = []
+  if (input.title !== undefined) findings.push(...await scanText(input.title, 'title', scope))
+  if (input.body !== undefined) findings.push(...await scanText(input.body, 'body', scope))
+  for (const proof of input.proofs ?? []) findings.push(...(await scanText(proof.content, 'proof', scope)).map(finding => ({ ...finding, file: finding.file ?? 'proof' })))
+  if (input.revs) findings.push(...await scanHistory(scope, { revs: input.revs }))
+  if (findings.length) throw new PrivacyRefusal(findings)
+}
 
 /** @param {string[]} args @param {import('../cli.js').CommandContext} ctx */
 async function git(args, ctx) {
@@ -147,7 +172,7 @@ async function waitForGreen(api, repo, options, clock) {
  * Test seams keep GitHub fully stubbed and clocks deterministic.
  * @param {string[]} args
  * @param {import('../cli.js').CommandContext} ctx
- * @param {{fetchImpl?:typeof fetch, readTokenFile?:(path:string,encoding:'utf8')=>Promise<string>, git?:(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>, now?:()=>number, sleep?:(ms:number)=>Promise<void>}} [dependencies]
+ * @param {{privacy?:typeof privacyScan, fetchImpl?:typeof fetch, readTokenFile?:(path:string,encoding:'utf8')=>Promise<string>, git?:(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>, now?:()=>number, sleep?:(ms:number)=>Promise<void>}} [dependencies]
  * @returns {Promise<import('../lib/json.js').CommandResult>}
  */
 export async function run(args, ctx, dependencies = {}) {
@@ -179,6 +204,11 @@ export async function run(args, ctx, dependencies = {}) {
         if (!content.length || content.length > 20 * 1024 * 1024) throw new UsageError('Proof files must contain 1 byte to 20 MiB')
         proofs.push({ name, content })
       }
+      // Refuse before anything leaves this machine: push, title, body, proofs.
+      const gate = dependencies.privacy ?? privacyScan
+      let revs = ['HEAD']
+      try { await runGit(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], ctx); revs = [`origin/${base}..HEAD`] } catch { /* unknown base: scan all of HEAD */ }
+      await gate(ctx, { title, body, proofs, revs })
       const existing = await api.pages(`/repos/${repo.repo}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${branch}`)}&base=${encodeURIComponent(base)}`)
       if (existing.length > 1) throw new GitHubError('Multiple matching pull requests')
       await runGit(['push', '--', 'origin', `HEAD:refs/heads/${branch}`], ctx)
@@ -200,12 +230,15 @@ export async function run(args, ctx, dependencies = {}) {
       if (typeof source !== 'string') throw new GitHubError('Incomplete GitHub pull request body')
       const links = await uploadProofs(api, repo.repo, pr.number, proofs)
       const filled = renderBody(source, options.ticket, options.reqs, links)
+      if (filled !== pr.body) await gate(ctx, { body: filled })
       if (filled !== pr.body) await api.request('PATCH', `/repos/${repo.repo}/pulls/${pr.number}`, { body: filled })
       if (!options.wait) return success({ ...opened, proofs: links })
       options.number = pr.number
     }
     return await waitForGreen(api, repo, options, { now: dependencies.now ?? Date.now, sleep: dependencies.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))) })
   } catch (error) {
+    if (error instanceof PrivacyRefusal) return failure(error.message, 1, { ...(opened ?? {}), findings: error.findings })
+    if (error instanceof PrivacyError) return failure(error.message, 1, opened)
     return failure(error instanceof UsageError || error instanceof GitHubError ? error.message : 'PR command failed', error instanceof UsageError ? 2 : 1, opened)
   }
 }

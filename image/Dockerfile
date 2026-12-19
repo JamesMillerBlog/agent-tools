@@ -12,6 +12,10 @@ RUN apt-get update \
 RUN npm install -g --ignore-scripts pnpm@10.33.2 @earendil-works/pi-coding-agent@0.78.0 \
   && npm cache clean --force
 
+# Pinned, checksum-verified gitleaks for `sdlc privacy` (fail closed if absent).
+COPY image/install-gitleaks.mjs /tmp/install-gitleaks.mjs
+RUN node /tmp/install-gitleaks.mjs /usr/local/bin && rm /tmp/install-gitleaks.mjs
+
 # Copy only runtime sources. Never copy host config, credentials or working tree.
 WORKDIR /opt/agent-tools
 COPY package.json image.lock ./

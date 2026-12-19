@@ -1,7 +1,8 @@
 // @ts-check
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { runCli } from '../src/cli.js'
 import { parseProtectedPaths, renderSummary } from '../src/commands/ci.js'
@@ -10,12 +11,23 @@ import { parseProtectedPaths, renderSummary } from '../src/commands/ci.js'
 let cwd
 /** @type {NodeJS.ProcessEnv} */
 let env
+/** @type {any} */
+let eventBase
 beforeEach(async () => {
   cwd = await mkdtemp(join(tmpdir(), 'sdlc-ci-'))
   await mkdir(join(cwd, '.sdlc'))
   await writeFile(join(cwd, '.sdlc/protected-paths'), '# locked later in S2\nweb/e2e/**\n.github/workflows/**\n.sdlc/**\n')
   env = { PATH: process.env.PATH, GITHUB_EVENT_PATH: join(cwd, 'event.json'), GITHUB_STEP_SUMMARY: join(cwd, 'summary.md') }
-  await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { body: 'Summary\n<!-- sdlc:pr v1 -->' } }))
+  // Real git history so the secrets check reads base..head commit messages.
+  const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  await writeFile(join(cwd, 'a.txt'), 'a\n')
+  git('add', 'a.txt'); git('commit', '-qm', 'base')
+  const base = git('rev-parse', 'HEAD')
+  await writeFile(join(cwd, 'b.txt'), 'b\n')
+  git('add', 'b.txt'); git('commit', '-qm', 'feat: change')
+  eventBase = { title: 'feat: change', base: { sha: base }, head: { sha: git('rev-parse', 'HEAD') } }
+  await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body: 'Summary\n<!-- sdlc:pr v1 -->' } }))
 })
 afterEach(async () => { await rm(cwd, { recursive: true, force: true }) })
 
@@ -32,20 +44,20 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.exitCode).toBe(0)
     expect(Object.keys(result.json)).toEqual(['ok', 'command', 'data', 'errors'])
     expect(result.json).toMatchObject({ ok: true, command: 'ci', errors: [] })
-    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'skip'])
+    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'skip'])
     expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('| pr-marker | pass |')
   })
 
   it.each(['', null, '<!-- sdlc:pr v2 -->', '<!--sdlc:pr v1-->'])('fails missing/malformed marker %j', async body => {
-    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { body } }))
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body } }))
     const result = await invoke()
     expect(result.exitCode).toBe(1)
-    expect(result.json.errors).toEqual(['pr-marker: PR body must contain <!-- sdlc:pr v1 -->; use sdlc pr'])
+    expect(result.json.errors[0]).toBe('pr-marker: PR body must contain <!-- sdlc:pr v1 -->; use sdlc pr')
     expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('&lt;!-- sdlc:pr v1 --&gt;')
   })
 
   it('accepts duplicate exact markers without interpreting shell data in body', async () => {
-    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { body: '<!-- sdlc:pr v1 --> $(exit 7) <!-- sdlc:pr v1 -->' } }))
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body: '<!-- sdlc:pr v1 --> $(exit 7) <!-- sdlc:pr v1 -->' } }))
     expect((await invoke()).exitCode).toBe(0)
   })
 
@@ -73,7 +85,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.stdout.trim().split('\n')).toHaveLength(1)
     expect(result.stderr).toBe('test output')
     expect(await readFile(join(cwd, 'proof file'), 'utf8')).toBe('quoted value')
-    expect(result.json.data.checks[2].status).toBe('pass')
+    expect(result.json.data.checks[3].status).toBe('pass')
   })
 
   it.each([['exit 7', 'exited 7'], ['kill -TERM $$', 'terminated by SIGTERM']])('fails test command %s', async (command, message) => {
@@ -87,7 +99,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     await writeFile(env.GITHUB_EVENT_PATH, '{}')
     env.SDLC_TEST_COMMAND = 'touch must-not-exist'
     const result = await invoke()
-    expect(result.json.data.checks[2]).toMatchObject({ status: 'skip', message: 'prerequisite checks failed' })
+    expect(result.json.data.checks[3]).toMatchObject({ status: 'skip', message: 'prerequisite checks failed' })
     await expect(readFile(join(cwd, 'must-not-exist'))).rejects.toThrow()
   })
 
@@ -164,5 +176,55 @@ describe('REQ-CI-05 protected-paths portable syntax and summary', () => {
   })
   it('escapes summary cells against HTML, pipe and newline injection', () => {
     expect(renderSummary([{ name: '<script>', status: 'fail', message: 'a|b\nc&d' }])).toContain('| &lt;script&gt; | fail | a&#124;b c&amp;d |')
+  })
+})
+
+describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
+  /** Fake secret generated at test time; never a literal in the repo. */
+  const fakeSecret = () => `gh${'p'}_${[...Array(36)].map(() => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join('')}`
+  const body = '<!-- sdlc:pr v1 -->'
+  const set = (/** @type {any} */ patch) => writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body, ...patch } }))
+
+  it('passes a clean PR without any denylist configured', async () => {
+    const result = await invoke()
+    expect(result.json.data.checks.find((/** @type {any} */ c) => c.name === 'privacy-secrets').status).toBe('pass')
+  })
+
+  it.each(['title', 'body'])('fails on a secret in the PR %s without echoing it', async field => {
+    const secret = fakeSecret()
+    await set({ [field]: field === 'body' ? `${body}\n${secret}` : `fix ${secret}` })
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors.join()).toMatch(/privacy-secrets: .*secret \(/)
+    expect(result.stdout + result.stderr + await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).not.toContain(secret)
+  })
+
+  it('fails on a secret in a commit message', async () => {
+    const secret = fakeSecret()
+    const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' }).trim()
+    await writeFile(join(cwd, 'c.txt'), 'c\n')
+    git('add', 'c.txt'); git('commit', '-qm', `oops ${secret}`)
+    await set({ head: { sha: git('rev-parse', 'HEAD') } })
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors.join()).toContain('commit-messages')
+    expect(JSON.stringify(result.json)).not.toContain(secret)
+  })
+
+  it('fails closed when gitleaks is missing', async () => {
+    // PATH with git only, so the failure is gitleaks and not git.
+    await mkdir(join(cwd, 'only-git'))
+    await symlink(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), join(cwd, 'only-git/git'))
+    env.PATH = join(cwd, 'only-git')
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors.join()).toContain('gitleaks not found')
+  })
+
+  it('fails closed on unreadable history (bad SHAs)', async () => {
+    await set({ base: { sha: 'f'.repeat(40) } })
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors.join()).toContain('cannot read commit messages')
   })
 })

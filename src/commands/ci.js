@@ -1,8 +1,12 @@
 // @ts-check
 import { appendFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import { failure, success } from '../lib/json.js'
+import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
+
+const exec = promisify(execFile)
 
 const marker = '<!-- sdlc:pr v1 -->'
 
@@ -64,6 +68,37 @@ function runTests(command, context) {
 }
 
 /**
+ * Secrets-only privacy scan (gitleaks, no denylist) of PR title, body and commit
+ * messages. Fails closed: missing gitleaks, unreadable event or git failure fail.
+ * Needs a checkout with the base..head history (fetch-depth: 0).
+ * @param {import('../cli.js').CommandContext} context
+ * @returns {Promise<{name: string, status: string, message: string}>}
+ */
+async function secretsCheck(context) {
+  const name = 'privacy-secrets'
+  try {
+    const pr = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request
+    const hex = /^[0-9a-f]{40,64}$/
+    if (typeof pr?.title !== 'string' || typeof pr?.body !== 'string' || !hex.test(pr?.base?.sha ?? '') || !hex.test(pr?.head?.sha ?? '')) {
+      return { name, status: 'fail', message: 'PR event lacks title, body or base/head SHAs; cannot scan' }
+    }
+    let messages
+    try {
+      messages = (await exec('git', ['log', '--format=%B%n', `${pr.base.sha}..${pr.head.sha}`, '--'], { cwd: context.cwd, env: context.env, maxBuffer: 64 * 1024 * 1024 })).stdout
+    } catch { return { name, status: 'fail', message: 'cannot read commit messages; checkout needs fetch-depth: 0' } }
+    const scope = await createScope(context, true)
+    const findings = [
+      ...await scanText(pr.title, 'title', scope), ...await scanText(pr.body, 'body', scope),
+      ...await scanText(messages, 'commit-messages', scope),
+    ]
+    if (findings.length) return { name, status: 'fail', message: `${findings.length} secret finding(s): ${findings.slice(0, 10).map(describeFinding).join('; ')}` }
+    return { name, status: 'pass', message: 'no secrets in PR title, body or commit messages' }
+  } catch (error) {
+    return { name, status: 'fail', message: error instanceof PrivacyError ? error.message : 'secret scan could not run; failing closed' }
+  }
+}
+
+/**
  * Automatically registered by src/cli.js's ci -> commands/ci.js loader.
  * PR body comes only from the Actions event file, never shell interpolation.
  * S0 marker semantics: exact v1 literal anywhere in body; duplicates harmless.
@@ -94,6 +129,8 @@ export async function run(args, context) {
         ? error.message : 'cannot read .sdlc/protected-paths'
     checks.push({ name: 'protected-paths', status: 'fail', message })
   }
+
+  checks.push(await secretsCheck(context))
 
   const command = context.env.SDLC_TEST_COMMAND || ''
   if (!command.trim()) {

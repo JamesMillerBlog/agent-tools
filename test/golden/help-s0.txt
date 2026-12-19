@@ -6,6 +6,7 @@ Shipped in S0:
   recipe       Manage Mac Docker environments
   token        Configure and mint worker tokens
   ci           Run the CI gate
+  privacy      Scan for secrets and private terms
   status       Show version, config and image digest
 
 Later slices:

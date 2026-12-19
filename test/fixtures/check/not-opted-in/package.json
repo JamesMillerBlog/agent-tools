@@ -1,0 +1,5 @@
+{
+  "name": "fixture-not-opted-in",
+  "private": true,
+  "type": "module"
+}

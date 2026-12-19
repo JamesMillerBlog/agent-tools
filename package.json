@@ -12,22 +12,29 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:coverage": "vitest run --coverage"
   },
   "devDependencies": {
     "@types/node": "22.20.8",
-    "typescript": "6.0.3",
+    "@vitest/coverage-v8": "5.1.2",
     "vitest": "5.1.2"
   },
   "packageManager": "pnpm@10.33.2",
   "dependencies": {
-    "tsx": "4.23.16"
+    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
+    "eslint": "10.17.0",
+    "prettier": "3.10.3",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0"
   },
   "files": [
     "bin",
     "src",
     "templates",
     "rules",
-    "image.lock"
+    "image.lock",
+    "presets"
   ]
 }

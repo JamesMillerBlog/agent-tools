@@ -31,15 +31,19 @@ pnpm is the only package manager: `packageManager` pins `pnpm@10.33.2` and
 in `package.json`. Host validation versions are recorded
 in the pull request rather than implied to match the target runtime.
 
+## Code standards
+
+`sdlc check [--only <name,...>] [--json]` runs strict `tsc`, ESLint (`typescript-eslint` strictTypeChecked), Prettier and a coverage floor with the shared presets in `presets/`. It is opt-in per repository: without `.sdlc/check.json` it reports `not opted in` and exits 0. A repo may only tighten the presets through `.sdlc/check.json`; `sdlc check` rejects any loosening (lower coverage, preset rules changed, a looser tsconfig). `sdlc ci gate` runs the same checks as its `code-standards` row.
+
 ## Layout and next owners
 
-- `bin/sdlc`, `src/cli.js`, `src/lib/json.ts`, `src/commands/status.js`: T2 CLI core.
-- `src/commands/token.js`, `docs/worker-token.md`: T3a worker identity tooling.
-- `src/commands/pr.js`, `src/lib/github.ts`: T4 PR tooling.
-- `src/commands/setup-repo.js`, `templates/repo/`, `rules/`: T5 adoption kit.
+- `bin/sdlc`, `src/cli.ts`, `src/lib/json.ts`, `src/commands/status.ts`: T2 CLI core.
+- `src/commands/token.ts`, `docs/worker-token.md`: T3a worker identity tooling.
+- `src/commands/pr.ts`, `src/lib/github.ts`: T4 PR tooling.
+- `src/commands/setup-repo.ts`, `templates/repo/`, `rules/`: T5 adoption kit.
 - `image/`, `image.lock`, `recipes/mac-docker/entrypoint.sh`: T6 container image.
-- `.github/workflows/`, `src/commands/ci.js`: T7 reusable gate.
-- `recipes/mac-docker/`, `src/commands/recipe.js`, `orca.yaml`: T8 recipe.
+- `.github/workflows/`, `src/commands/ci.ts`: T7 reusable gate.
+- `recipes/mac-docker/`, `src/commands/recipe.ts`, `orca.yaml`: T8 recipe.
 - `skills/sdlc-build/SKILL.md`: T9 worker skill.
 - `grant-page/`: S3 placeholder, no server or signing implementation.
 - `test/fixtures/`, `test/golden/`: later test fixtures and golden outputs.

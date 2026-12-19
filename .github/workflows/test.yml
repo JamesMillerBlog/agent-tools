@@ -10,12 +10,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # No version input: pnpm/action-setup reads packageManager from package.json.
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      # setup-node needs pnpm on PATH to compute the cache, so pnpm is set up first.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22.24.0'
-          cache: 'npm'
-      - run: npm ci --ignore-scripts
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       # Pinned, checksum-verified gitleaks for the privacy tests (no secrets involved).
       - run: mkdir -p "$RUNNER_TEMP/bin" && node image/install-gitleaks.mjs "$RUNNER_TEMP/bin" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: npm test
+      - run: pnpm test

@@ -12,6 +12,7 @@ on:
       - 'bin/**'
       - 'src/**'
       - 'package.json'
+      - 'pnpm-lock.yaml'
       - 'recipes/mac-docker/entrypoint.sh'
       - '.github/workflows/image.yml'
   workflow_dispatch:

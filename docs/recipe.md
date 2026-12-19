@@ -129,7 +129,7 @@ ORCA_VM_INSTANCE_ID=t8-proof node bin/sdlc recipe destroy mac-docker --json
 
 - Focused tests: 25 passed, including concurrent known-hosts preservation/removal.
   Final committed-archive suite in the local image: Node v22.19.0, four test
-  files, 149 tests passed; `npm ci --ignore-scripts` reported zero vulnerabilities.
+  files, 149 tests passed; a frozen-lockfile install with `--ignore-scripts` reported zero vulnerabilities.
   No host mounts or host credentials were used. Earlier host suite passed 147
   before the final router/concurrency cases were added.
 - `bash -n` on both wrappers and `git diff --check` passed. ShellCheck was not

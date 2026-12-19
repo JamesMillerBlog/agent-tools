@@ -16,12 +16,16 @@ Runtime target: Node.js 22, plain ESM JavaScript with JSDoc and `// @ts-check`.
 No build step or runtime dependencies. Vitest is the only development dependency.
 
 ```sh
-  npm ci
-  npm test
+  pnpm install --frozen-lockfile --ignore-scripts
+  pnpm test
 ```
 
-CI uses Node.js 22 and npm bundled with that Node release; `package-lock.json`
-pins test dependencies. No pnpm requirement. Host validation versions are recorded
+pnpm is the only package manager: `packageManager` pins `pnpm@10.33.2` and
+`pnpm-lock.yaml` pins dependencies. CI and the image use Node.js 22 (`engines`
+is `>=22.18 <23`). Install `sdlc` by cloning this repository and symlinking
+`bin/sdlc` into a directory on `PATH` (`ln -s "$PWD/bin/sdlc" <dir>/sdlc`).
+Do not install it as a package dependency (never from inside `node_modules`):
+the later TypeScript sources cannot load from there. Host validation versions are recorded
 in the pull request rather than implied to match the target runtime.
 
 ## Layout and next owners

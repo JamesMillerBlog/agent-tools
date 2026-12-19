@@ -20,12 +20,14 @@ RUN node /tmp/install-gitleaks.mjs /usr/local/bin && rm /tmp/install-gitleaks.mj
 
 # Copy only runtime sources. Never copy host config, credentials or working tree.
 WORKDIR /opt/agent-tools
-COPY package.json image.lock ./
+COPY package.json pnpm-lock.yaml image.lock ./
 COPY bin/ ./bin/
 COPY src/ ./src/
 COPY templates/ ./templates/
 COPY rules/ ./rules/
-RUN npm link --ignore-scripts --omit=dev && npm cache clean --force
+RUN pnpm install --prod --frozen-lockfile --ignore-scripts \
+  && ln -s /opt/agent-tools/bin/sdlc /usr/local/bin/sdlc \
+  && pnpm store prune
 
 COPY --chmod=755 image/gh-shim /usr/local/bin/gh
 COPY --chmod=755 recipes/mac-docker/entrypoint.sh /usr/local/bin/sdlc-entrypoint

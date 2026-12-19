@@ -12,5 +12,5 @@ jobs:
   sdlc:
     uses: ./.github/workflows/gate.yml
     with:
-      test-command: 'npm ci && npm test'
+      test-command: 'pnpm install --frozen-lockfile && pnpm test'
       node-version: '22'

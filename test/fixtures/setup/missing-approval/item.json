@@ -1,0 +1,6 @@
+{
+  "item": "approval >=1",
+  "type": "pull_request",
+  "parameter": "required_approving_review_count",
+  "value": 0
+}

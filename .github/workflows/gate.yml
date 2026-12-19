@@ -1,0 +1,46 @@
+name: 'SDLC gate'
+
+on:
+  workflow_call:
+    inputs:
+      test-command:
+        description: 'Trusted shell command from reviewed caller workflow; never PR text'
+        type: string
+        default: ''
+      node-version:
+        description: 'Node.js version for caller tests'
+        type: string
+        default: '22'
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      # Pinned to image.lock on s0/image. T6 image lacks sdlc ci: T12 must
+      # rebuild with the gate implementation and bump both pins before use.
+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:73d4275a31dc62fbf239aa2f79d7b8a7b2fc25004accfe5d3229dcfb3102af58'
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: 'Check out caller repository'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # Full history so the secrets-only privacy scan can read base..head commit messages.
+          fetch-depth: 0
+      - name: 'Select Node.js version'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: 'Trust the checkout for git (container user differs from checkout owner)'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: 'Run S0 gate'
+        env:
+          SDLC_TEST_COMMAND: ${{ inputs.test-command }}
+        run: sdlc ci gate

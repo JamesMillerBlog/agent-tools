@@ -1,0 +1,12 @@
+{
+  "expires_at": "2030-01-01T01:00:00Z",
+  "permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "metadata": "read",
+    "checks": "read",
+    "statuses": "read",
+    "actions": "read"
+  },
+  "repositories": [{ "id": 789, "name": "blog", "full_name": "JamesMillerBlog/blog" }]
+}

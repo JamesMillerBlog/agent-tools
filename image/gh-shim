@@ -1,0 +1,43 @@
+#!/bin/sh
+# Client-side guard, not a security boundary. The real binary is intentionally
+# available at /usr/local/lib/gh/gh; GitHub rules and the CI marker are backstops.
+set -eu
+
+refuse() {
+  printf '%s\n' 'gh: write commands disabled; use sdlc pr (never merge)' >&2
+  exit 2
+}
+
+case "${1-} ${2-}" in
+  'pr create'|'pr merge') refuse ;;
+  'pr list'|'pr view'|'pr checks'|'pr diff'|'pr status'|\
+  'issue list'|'issue view'|'issue status'|\
+  'repo list'|'repo view'|\
+  'run list'|'run view'|'run watch'|'run download'|\
+  'release list'|'release view'|'release download'|\
+  'auth status'|'search repos'|'search issues'|'search prs'|'search code'|'search commits') ;;
+  'api '*)
+    # gh api defaults to POST when fields are present; disallow fields/input
+    # and accept only an explicit GET method. Do not accept GraphQL mutations.
+    shift
+    for arg do
+      case "$arg" in
+        -X|--method) ;;
+        GET|--method=GET|-XGET) ;;
+        -*field*|-f*|-F*|--input*|--method=*|-X*|POST|PUT|PATCH|DELETE|graphql|/graphql) refuse ;;
+      esac
+    done
+    # Validate paired method arguments separately.
+    previous=''
+    for arg do
+      if [ "$previous" = '-X' ] || [ "$previous" = '--method' ]; then
+        [ "$arg" = 'GET' ] || refuse
+      fi
+      previous="$arg"
+    done
+    exec /usr/local/lib/gh/gh api "$@"
+    ;;
+  '--version '|'version '|'--help '|'help '|'help pr'|'help api') ;;
+  *) refuse ;;
+esac
+exec /usr/local/lib/gh/gh "$@"

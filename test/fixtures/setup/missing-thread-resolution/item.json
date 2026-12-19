@@ -1,0 +1,6 @@
+{
+  "item": "thread resolution",
+  "type": "pull_request",
+  "parameter": "required_review_thread_resolution",
+  "value": false
+}

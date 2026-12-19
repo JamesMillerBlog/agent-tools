@@ -1,0 +1,6 @@
+{
+  "item": "code-owner review",
+  "type": "pull_request",
+  "parameter": "require_code_owner_review",
+  "value": false
+}

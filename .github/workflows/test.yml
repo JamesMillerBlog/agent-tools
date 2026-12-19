@@ -16,4 +16,6 @@ jobs:
           node-version: '22.24.0'
           cache: 'npm'
       - run: npm ci --ignore-scripts
+      # Pinned, checksum-verified gitleaks for the privacy tests (no secrets involved).
+      - run: mkdir -p "$RUNNER_TEMP/bin" && node image/install-gitleaks.mjs "$RUNNER_TEMP/bin" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: npm test

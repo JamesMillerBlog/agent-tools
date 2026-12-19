@@ -1,0 +1,16 @@
+name: 'sdlc'
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  sdlc:
+    uses: ./.github/workflows/gate.yml
+    with:
+      test-command: 'npm ci && npm test'
+      node-version: '22'

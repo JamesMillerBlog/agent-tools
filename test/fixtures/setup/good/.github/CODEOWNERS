@@ -1,0 +1,7 @@
+* @owner
+/web/e2e/ @owner
+/.github/workflows/ @owner
+/.github/CODEOWNERS @owner
+/.sdlc/ @owner
+/orca.yaml @owner
+/scripts/orca/ @owner

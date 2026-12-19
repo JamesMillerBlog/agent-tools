@@ -18,15 +18,15 @@ describe('REQ-TOOLS-01 shared repository layout', () => {
     expect(existsSync(`${root}/LICENSE`)).toBe(false)
   })
 
-  it('ships an executable CLI stub that fails closed without output data', () => {
+  it('ships an executable CLI with help available', () => {
     expect(statSync(`${root}/bin/sdlc`).mode & 0o111).not.toBe(0)
     const result = spawnSync(`${root}/bin/sdlc`, ['--help'], {
       cwd: root,
       encoding: 'utf8',
     })
     expect(result.error).toBeUndefined()
-    expect(result.status).toBe(2)
-    expect(result.stdout).toBe('')
-    expect(result.stderr).toContain('not implemented')
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('Usage: sdlc <command> [options]')
+    expect(result.stderr).toBe('')
   })
 })

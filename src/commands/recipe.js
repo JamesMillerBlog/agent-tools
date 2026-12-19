@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { mintInstallationToken } from "./token.js";
 
@@ -78,6 +79,26 @@ export function repository(value) {
   return `${match[1]}/${match[2]}`;
 }
 
+/** Docker's default seccomp profile, vendored: some daemons (Docker Desktop
+ * here) report seccomp=unconfined, so the default is applied explicitly. */
+export const SECCOMP_PROFILE = fileURLToPath(
+  new URL("recipes/mac-docker/seccomp-default.json", ROOT),
+);
+/** Only what the root entrypoint/sshd need. Agent sessions end with CapEff=0. */
+export const CAP_ADD = [
+  "CHOWN",
+  "DAC_OVERRIDE",
+  "FOWNER",
+  "KILL",
+  "NET_ADMIN",
+  "SETGID",
+  "SETPCAP",
+  "SETUID",
+  "SYS_CHROOT",
+];
+export const PIDS_LIMIT = "1024";
+export const MEMORY_LIMIT = "4g";
+
 /** Only public SSH key is in container env; credentials never enter docker argv. */
 export function dockerRunArgs({ name, instance, repo, image, publicKey }) {
   return [
@@ -85,6 +106,19 @@ export function dockerRunArgs({ name, instance, repo, image, publicKey }) {
     "-d",
     "--name",
     name,
+    "--cap-drop",
+    "ALL",
+    ...CAP_ADD.flatMap((cap) => ["--cap-add", cap]),
+    "--security-opt",
+    "no-new-privileges",
+    "--security-opt",
+    `seccomp=${SECCOMP_PROFILE}`,
+    "--pids-limit",
+    PIDS_LIMIT,
+    "--memory",
+    MEMORY_LIMIT,
+    "--memory-swap",
+    MEMORY_LIMIT,
     "--label",
     `${LABEL}=mac-docker`,
     "--label",
@@ -97,6 +131,8 @@ export function dockerRunArgs({ name, instance, repo, image, publicKey }) {
     "/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700",
     "-e",
     `ORCA_SSH_PUBLIC_KEY=${publicKey}`,
+    "-e",
+    "SDLC_EGRESS=enforce",
     image,
   ];
 }
@@ -332,6 +368,16 @@ async function create(env, dependencies, stderr) {
       ))
     )
       throw new RecipeError("Expected tmpfs and zero host bind mounts");
+    const host = info.HostConfig || {};
+    if (
+      host.Privileged ||
+      !host.CapDrop?.includes("ALL") ||
+      !host.SecurityOpt?.includes("no-new-privileges") ||
+      host.SecurityOpt.some((opt) => /^seccomp[=:]unconfined$/.test(opt)) ||
+      !host.PidsLimit ||
+      !host.Memory
+    )
+      throw new RecipeError("Container is not least-privilege hardened");
     const ports = info.NetworkSettings.Ports["22/tcp"];
     if (ports?.length !== 1 || ports[0].HostIp !== "127.0.0.1")
       throw new RecipeError("SSH must be published on IPv4 localhost only");
@@ -361,6 +407,11 @@ async function create(env, dependencies, stderr) {
     if (!hostKey || !/^ssh-ed25519 [A-Za-z0-9+/=]+$/.test(hostKey))
       throw new RecipeError("Container SSH host key unavailable");
     state = { id, repo, port, hostKey, endpoint: `[127.0.0.1]:${port}` };
+    // Fail closed: image must have applied the egress policy (needs image
+    // built from this repo; an older image.lock digest lacks it).
+    await execute("docker", ["exec", id, "test", "-f", "/run/sdlc-egress-enforced"]).catch(() => {
+      throw new RecipeError("Egress policy not enforced; image too old");
+    });
     await atomicJson(config.statePath, state);
     await updateKnownHosts(config.knownHosts, state.endpoint, hostKey);
     await execute("docker", [

@@ -52,7 +52,13 @@ async function fixture(publicClone = true) {
       },
     },
     Mounts: [],
-    HostConfig: { Tmpfs: { "/run/sdlc": "rw,noexec,nosuid,size=1m,mode=0700" } },
+    HostConfig: {
+      Tmpfs: { "/run/sdlc": "rw,noexec,nosuid,size=1m,mode=0700" },
+      CapDrop: ["ALL"],
+      SecurityOpt: ["no-new-privileges", "seccomp=profile"],
+      PidsLimit: 1024,
+      Memory: 4294967296,
+    },
     NetworkSettings: {
       Ports: { "22/tcp": [{ HostIp: "127.0.0.1", HostPort: "49152" }] },
     },
@@ -114,8 +120,15 @@ describe("REQ-CONT-02 / REQ-CONT-04 no host mounts", () => {
     );
     expect(args).toContain("127.0.0.1::22");
     expect(args).toContain("/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700");
-    expect(args.filter((arg) => arg === "-e")).toHaveLength(1);
+    expect(args.filter((arg) => arg === "-e")).toHaveLength(2);
     expect(args).toContain(`ORCA_SSH_PUBLIC_KEY=${KEY}`);
+    expect(args).toContain("SDLC_EGRESS=enforce");
+    expect(args.join(" ")).toMatch(/--cap-drop ALL --cap-add CHOWN/);
+    expect(args).toContain("no-new-privileges");
+    expect(args.some((arg) => /^seccomp=.*seccomp-default\.json$/.test(arg))).toBe(true);
+    expect(args).not.toContain("--privileged");
+    expect(args).toEqual(expect.arrayContaining(["--pids-limit", "--memory"]));
+    expect(args.join(" ")).not.toMatch(/cap-add (ALL|SYS_ADMIN|NET_RAW|SYS_PTRACE)/);
   });
 
   it("clones inside container as agent and never mints or reads credentials in public proof", async () => {

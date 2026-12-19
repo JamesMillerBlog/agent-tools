@@ -12,7 +12,7 @@ on:
       - 'bin/**'
       - 'src/**'
       - 'package.json'
-      - 'recipes/mac-docker/entrypoint.sh'
+      - 'recipes/mac-docker/**'
       - '.github/workflows/image.yml'
   workflow_dispatch:
 
@@ -53,6 +53,11 @@ jobs:
         env:
           EXPECTED_ARCH: '${{ matrix.arch }}'
         run: sh image/test-image.sh sdlc-smoke:local
+      # arm64 runs under QEMU user emulation, which cannot do nft netlink
+      # (iptables fails); arm64 is proven natively on Apple silicon instead.
+      - name: 'Containment: least privilege and egress limits'
+        if: matrix.arch == 'amd64'
+        run: sh recipes/mac-docker/containment-test.sh sdlc-smoke:local
 
   publish:
     if: github.event_name != 'pull_request'

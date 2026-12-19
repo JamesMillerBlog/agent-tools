@@ -17,13 +17,15 @@ WORKDIR /opt/agent-tools
 COPY package.json image.lock ./
 COPY bin/ ./bin/
 COPY src/ ./src/
+COPY templates/ ./templates/
+COPY rules/ ./rules/
 RUN npm link --ignore-scripts --omit=dev && npm cache clean --force
 
 COPY --chmod=755 image/gh-shim /usr/local/bin/gh
 COPY --chmod=755 recipes/mac-docker/entrypoint.sh /usr/local/bin/sdlc-entrypoint
 RUN useradd --create-home --shell /bin/bash agent \
   && passwd -d agent \
-  && mkdir -p /work /run/sshd /home/agent/.ssh /home/agent/.pi/agent \
+  && mkdir -p /work /run/sshd /home/agent/.ssh /home/agent/.pi/agent/skills/sdlc-build \
   && chmod 700 /home/agent/.ssh \
   && chown -R agent:agent /work /home/agent \
   && printf '%s\n' \
@@ -42,6 +44,8 @@ RUN useradd --create-home --shell /bin/bash agent \
     'PermitTunnel no' \
     'UsePAM no' \
     'Subsystem sftp internal-sftp' > /etc/ssh/sshd_config
+
+COPY --chown=agent:agent skills/sdlc-build/SKILL.md /home/agent/.pi/agent/skills/sdlc-build/SKILL.md
 
 # Root is needed only for sshd; SSH sessions always run as agent.
 # CI container jobs need root to manage the runner-provided workspace.

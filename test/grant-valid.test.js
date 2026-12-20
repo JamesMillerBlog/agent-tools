@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { evaluateGrant, checkPullRequest, paginated, CONTEXT, ACTIONS_APP_ID } from '../bin/grant-valid.mjs';
 import { tighten, payload, snapshotMatches } from '../bin/cp2-apply-rulesets.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 const sha = 'a'.repeat(40);
 const pr = { state: 'open', base: { ref: 'main' }, head: { sha }, user: { login: 'agent-sdlc-tools[bot]', type: 'Bot' } };
 const review = { id: 1, user: { login: 'JamesMillerBlog', type: 'User' }, state: 'COMMENTED', body: `sdlc-grant:${sha}`, commit_id: sha, submitted_at: '2026-12-20T00:00:00Z' };
@@ -33,6 +36,7 @@ describe('human SHA-bound grant', () => {
     const writes = [];
     const api = async (path, method, body) => {
       if (method) { writes.push({ path, method, body }); return { id: 42 }; }
+      if (path.includes('/pulls?')) return [pr];
       return path.includes('/reviews?') ? (grant ? [review] : []) : pr;
     };
     expect((await checkPullRequest(api, 'JamesMillerBlog/agent-tools', 1)).valid).toBe(grant);
@@ -43,6 +47,7 @@ describe('human SHA-bound grant', () => {
     const writes = [];
     const api = async (path, method, body) => {
       if (method) { writes.push(body); return { id: 42 }; }
+      if (path.includes('/pulls?')) return [pr];
       if (path.includes('/reviews?')) throw new Error('offline');
       return pr;
     };
@@ -53,6 +58,7 @@ describe('human SHA-bound grant', () => {
     let reads = 0; const writes = [];
     const api = async (path, method, body) => {
       if (method) { writes.push(body); return { id: 42 }; }
+      if (path.includes('/pulls?')) return [pr];
       if (path.includes('/reviews?')) return [review];
       return ++reads === 1 ? pr : { ...pr, head: { sha: 'b'.repeat(40) } };
     };
@@ -90,10 +96,14 @@ describe('admin bypass visibility and patch contract', () => {
     expect(patch).not.toContain('pull_request.head.sha');
     expect(patch).not.toContain('npm ');
   });
-  it('blog patch embeds byte-identical verifier', () => {
-    const patch = readFileSync(new URL('../patches/cp2/blog.install.patch', import.meta.url), 'utf8');
-    const added = patch.split('+++ b/bin/grant-valid.mjs\n')[1].split('\n').slice(1).filter(line => line.startsWith('+')).map(line => line.slice(1)).join('\n') + '\n';
-    expect(added).toBe(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8'));
+  it('blog install patch plus cp2b fix reproduces the verifier byte-for-byte', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'blog-verifier-'));
+    try {
+      for (const name of ['blog.install.patch', '../cp2b/blog.grant-valid.patch']) {
+        execFileSync('git', ['apply', '--include=bin/*', new URL(`../patches/cp2/${name}`, import.meta.url).pathname], { cwd: dir });
+      }
+      expect(readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8')).toBe(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8'));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

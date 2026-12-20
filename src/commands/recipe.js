@@ -1,4 +1,5 @@
 // @ts-check
+import { watchToken } from "../lib/refresh-watch.js";
 import { spawn } from "node:child_process";
 import {
   mkdir,
@@ -609,6 +610,7 @@ async function create(env, dependencies, stderr) {
       "agent@127.0.0.1",
       `test -d '${projectRoot}/.git' && command -v pi >/dev/null`,
     ]);
+    if (token) startWatcher(config.name, env, dependencies);
     return {
       schemaVersion: 1,
       connection: {
@@ -771,17 +773,61 @@ export async function restoreRuntimeSecrets(
   }
 }
 
+const WATCH_LOG_LIMIT = 64 * 1024;
+
+/** Long-running keep-alive: re-mint on the host and replace the tmpfs token until the container is gone. */
+async function watch(container, env, dependencies) {
+  if (!/^orca-mac-docker-[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$/.test(container || ""))
+    throw new RecipeError("refresh-token requires a recipe container name", 2);
+  const config = settings({ ...env, ORCA_VM_INSTANCE_ID: container.slice("orca-mac-docker-".length) });
+  const logPath = `${config.statePath}.refresh.log`;
+  const log = async (message) => {
+    // Timestamps and outcomes only. Never a token, never subprocess output.
+    try {
+      await mkdir(dirname(logPath), { recursive: true, mode: 0o700 });
+      let previous = "";
+      try { previous = await readFile(logPath, "utf8"); } catch {}
+      await writeFile(logPath, `${previous.slice(-WATCH_LOG_LIMIT)}${new Date().toISOString()} ${message}\n`, { mode: 0o600 });
+    } catch {}
+  };
+  const result = await watchToken({
+    refreshOnce: () => refresh(container, env, dependencies),
+    alive: async () => {
+      try { await readFile(config.statePath, "utf8"); return true; } catch { return false; }
+    },
+    sleep: dependencies.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    now: dependencies.now || Date.now,
+    log: (message) => { void log(message); },
+    ...(dependencies.watchTiming || {}),
+  });
+  return { container, ...result };
+}
+
+/** Detached watcher so long worker runs outlive the 1 hour App token. Tests inject spawnWatcher. */
+function startWatcher(name, env, dependencies) {
+  const start = dependencies.spawnWatcher || ((container, childEnv) => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("bin/sdlc", ROOT)), "recipe", "refresh-token", container, "--watch"], { detached: true, stdio: "ignore", env: childEnv });
+    child.on("error", () => {});
+    child.unref();
+  });
+  const childEnv = { ...env };
+  delete childEnv.GH_TOKEN;
+  delete childEnv.GITHUB_TOKEN;
+  try { start(name, childEnv); } catch { /* surfaced by absence of refreshes; token still valid for its first hour */ }
+}
+
 /** Router already registers recipe and dynamically loads this run export. */
 export async function run(args, context = {}, dependencies = {}) {
   try {
     const [operation, target, ...extra] = args;
+    const watching = operation === "refresh-token" && extra.length === 1 && extra[0] === "--watch";
     if (
-      extra.length ||
+      (extra.length && !watching) ||
       !["create", "destroy", "refresh-token"].includes(operation) ||
       (operation !== "refresh-token" && target !== "mac-docker")
     ) {
       throw new RecipeError(
-        "Usage: sdlc recipe create|destroy mac-docker | refresh-token <container>",
+        "Usage: sdlc recipe create|destroy mac-docker | refresh-token <container> [--watch]",
         2,
       );
     }
@@ -793,7 +839,9 @@ export async function run(args, context = {}, dependencies = {}) {
         ? await create(env, dependencies, context.stderr || (() => {}))
         : operation === "destroy"
           ? await destroy(env, dependencies)
-          : await refresh(target, env, dependencies);
+          : watching
+            ? await watch(target, env, dependencies)
+            : await refresh(target, env, dependencies);
     // Orca expects the raw SSH result, not the CLI envelope, in human mode.
     if (operation === "create" && !context.json)
       context.stdout?.(`${JSON.stringify(data)}\n`);

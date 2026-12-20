@@ -1,0 +1,58 @@
+name: 'SDLC requires recheck'
+
+# Reusable. A PR does not re-trigger when agent-tools main changes, so a PR
+# held by `<!-- sdlc:requires containment-proof -->` would stay red after the
+# proof lands. The CALLER repo schedules this (plus workflow_dispatch); it
+# re-runs the latest failed `sdlc` run of each open PR that declares a
+# sdlc:requires marker, but only once `sdlc proof verify containment` passes.
+# Re-running reads the same PR body as that run; a body edit already starts a
+# fresh run via the `edited` trigger. Idempotent: passing runs are not re-run.
+
+on:
+  workflow_call:
+    inputs:
+      workflow-name:
+        description: 'Name of the caller gate workflow whose failed runs are re-run'
+        type: string
+        default: 'sdlc'
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+
+jobs:
+  recheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 'Check out agent-tools main (public, no secrets)'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: JamesMillerBlog/agent-tools
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: 'Re-run failed gates once the containment proof is met'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_NAME: ${{ inputs.workflow-name }}
+        run: |
+          set -euo pipefail
+          if ! node bin/sdlc proof verify containment --json > /dev/null; then
+            echo "containment-proof not met yet; nothing to re-run"
+            exit 0
+          fi
+          gh pr list --repo "$REPO" --state open --limit 200 --json number,body,headRefOid \
+            --jq '.[] | select(.body | test("sdlc:requires")) | "\(.number) \(.headRefOid)"' |
+          while read -r number sha; do
+            run_id=$(gh run list --repo "$REPO" --workflow "$WORKFLOW_NAME" --event pull_request \
+              --commit "$sha" --limit 1 --json databaseId,conclusion \
+              --jq '.[] | select(.conclusion == "failure") | .databaseId')
+            if [ -n "$run_id" ]; then
+              echo "re-running gate run $run_id for PR #$number"
+              gh run rerun "$run_id" --repo "$REPO" --failed
+            fi
+          done

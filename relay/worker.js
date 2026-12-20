@@ -1,0 +1,363 @@
+// sdlc-grant-relay Cloudflare Worker (S3.7). One tap: the grant page POSTs the signed
+// sdlc-grant-v2 line here and the relay posts it as a PR comment via a GitHub App.
+//
+// Security model (see /tmp/s3-plan.md "Relay plan delta"): the transport is untrusted.
+// This worker only re-posts a line whose WebAuthn signature verifies against the
+// registered public key, and only for open PRs whose CURRENT head equals the signed sha.
+// `sdlc / grant-valid` in each repo re-verifies the signature itself, so a fully
+// compromised relay cannot forge a grant. The relay never holds a token of James's.
+//
+// Verification logic is NOT duplicated: it is imported from src/lib/grant.js
+// (node:crypto, bundled by wrangler via nodejs_compat; also importable in Node tests).
+// A test fails if this file stops importing it or starts reimplementing it.
+import {
+  verifyGrant,
+  parseGrantLine,
+  GRANT_PREFIX,
+} from '../src/lib/grant.js';
+
+export const ALLOWED_PATH = '/grant';
+export const MAX_BODY_BYTES = 16 * 1024;
+// Fixed comment template: everything except the verified grant line is constant.
+export const RELAY_NOTE = 'Approved with a passkey on the grant page. Posted by sdlc-grant-relay; comment body is fixed, only the signature-verified grant line varies.';
+// Idempotency scan: newest-first pages of issue comments (bounded; a flood cannot
+// make this unbounded).
+export const MAX_IDEMPOTENCY_PAGES = 10;
+// In-memory rate limit, fixed 60 s window, per-IP and global. Best effort: Workers
+// isolates are ephemeral and this is per-isolate state, documented in docs/relay-setup.md.
+// It stops casual floods and accidental loops; Cloudflare native rate limiting
+// (WAF rule or rate limit binding) is the production-grade option, see the docs.
+export const RATE_WINDOW_MS = 60_000;
+export const RATE_PER_IP = 5;
+export const RATE_GLOBAL = 30;
+
+const ipHits = new Map(); // ip -> { window, count }
+let globalHits = { window: 0, count: 0 };
+
+export function resetRateLimits() {
+  ipHits.clear();
+  globalHits = { window: 0, count: 0 };
+}
+
+function rateLimited(ip, nowMs) {
+  const window = Math.floor(nowMs / RATE_WINDOW_MS);
+  if (globalHits.window !== window) globalHits = { window, count: 0 };
+  globalHits.count += 1;
+  if (globalHits.count > RATE_GLOBAL) return true;
+  let hit = ipHits.get(ip);
+  if (!hit || hit.window !== window) {
+    if (ipHits.size > 10_000) ipHits.clear(); // bound memory under spoofed-IP floods
+    hit = { window, count: 0 };
+    ipHits.set(ip, hit);
+  }
+  hit.count += 1;
+  return hit.count > RATE_PER_IP;
+}
+
+// Structured logging: entries (repo#pr) and per-entry statuses only. Never the grant
+// line, never tokens, never key material.
+function logEvent(event, fields) {
+  try { console.log(JSON.stringify({ event, ...fields })); } catch { /* logging must never fail a request */ }
+}
+
+// ---- Minimal PKCS#8 -> RSA JWK (WebCrypto needs a JWK; Workers accept no PEM). ----
+
+function b64u(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// One DER TLV at `off`. Long-form lengths only as long as this key needs.
+function readDer(buf, off) {
+  if (off + 2 > buf.length) throw new Error('truncated DER');
+  const tag = buf[off];
+  let idx = off + 1;
+  let len = buf[idx++];
+  if (len & 0x80) {
+    const n = len & 0x7f;
+    if (idx + n > buf.length || n > 4) throw new Error('bad DER length');
+    len = 0;
+    for (let i = 0; i < n; i++) len = len * 256 + buf[idx++];
+  }
+  if (idx + len > buf.length) throw new Error('DER value overruns buffer');
+  return { tag, start: idx, end: idx + len };
+}
+
+const b64uBytes = arr => {
+  let i = 0;
+  while (i < arr.length - 1 && arr[i] === 0) i++; // JWK integers are minimal unsigned
+  return b64u(arr.subarray ? arr.subarray(i) : arr.slice(i));
+};
+
+export function pemToRsaPrivateJwk(pem) {
+  if (typeof pem !== 'string' || !/-----BEGIN .*PRIVATE KEY-----/.test(pem)) {
+    throw new Error('private key is not a PEM');
+  }
+  const b64 = pem.replace(/-----[A-Z ]*-----/g, '').replace(/\s+/g, '');
+  const bin = atob(b64);
+  const der = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) der[i] = bin.charCodeAt(i);
+  // PKCS#8: SEQ { INTEGER version, SEQ algId, OCTET STRING pkcs1 }
+  const outer = readDer(der, 0);
+  if (outer.tag !== 0x30) throw new Error('not a PKCS#8 structure');
+  const version = readDer(der, outer.start);
+  const algId = readDer(der, version.end);
+  const octet = readDer(der, algId.end);
+  if (octet.tag !== 0x04) throw new Error('unexpected PKCS#8 layout');
+  // PKCS#1: SEQ { version, n, e, d, p, q, dp, dq, qi }
+  const inner = readDer(der, octet.start);
+  if (inner.tag !== 0x30) throw new Error('not a PKCS#1 RSA key');
+  const ints = [];
+  let off = inner.start;
+  for (let i = 0; i < 9; i++) {
+    const t = readDer(der, off);
+    if (t.tag !== 0x02) throw new Error('expected RSA INTEGER');
+    ints.push(der.slice(t.start, t.end));
+    off = t.end;
+  }
+  const [, n, e, d, p, q, dp, dq, qi] = ints;
+  return { kty: 'RSA', n: b64uBytes(n), e: b64uBytes(e), d: b64uBytes(d), p: b64uBytes(p), q: b64uBytes(q), dp: b64uBytes(dp), dq: b64uBytes(dq), qi: b64uBytes(qi) };
+}
+
+// ---- GitHub App JWT (RS256 via WebCrypto) and installation token. ----
+
+export async function buildAppJwt(appId, jwk, nowMs, subtle = globalThis.crypto?.subtle) {
+  if (!subtle) throw new Error('WebCrypto unavailable');
+  const enc = new TextEncoder();
+  const iat = Math.floor(nowMs / 1000);
+  const unsigned = `${b64u(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })))}.${b64u(enc.encode(JSON.stringify({ iat, exp: iat + 540, iss: String(appId) })))}`;
+  const key = await subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await subtle.sign('RSASSA-PKCS1-v1_5', key, enc.encode(unsigned)));
+  return `${unsigned}.${b64u(sig)}`;
+}
+
+function apiHeaders(extra) {
+  return { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...extra };
+}
+
+// Token lives in memory for the request only. Never logged, never in a response.
+async function installationToken(fetchFn, appId, privateKey, installationId, nowMs) {
+  const jwt = await buildAppJwt(appId, pemToRsaPrivateJwk(privateKey), nowMs);
+  const res = await fetchFn('https://api.github.com/app/installations/' + installationId + '/access_tokens', {
+    method: 'POST',
+    headers: apiHeaders({ Authorization: `Bearer ${jwt}` }),
+  });
+  if (!res.ok) throw new Error('installation token request failed');
+  const data = await res.json();
+  if (typeof data?.token !== 'string' || !data.token) throw new Error('installation token missing');
+  return data.token;
+}
+
+// ---- Grant comment (fixed template). ----
+
+export function grantCommentBody(line) {
+  return `${RELAY_NOTE}\n\n${line}`;
+}
+
+// ---- Request handling. ----
+
+function jsonResponse(status, obj, corsOrigin) {
+  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+  if (corsOrigin) {
+    headers['Access-Control-Allow-Origin'] = corsOrigin;
+    headers['Vary'] = 'Origin';
+  }
+  return new Response(JSON.stringify(obj), { status, headers });
+}
+
+function entryList(grant) {
+  return grant.entries.map(e => `${e.repo}#${e.pr}`);
+}
+
+async function checkEntry(fetchFn, entry) {
+  // Public, unauthenticated: both repos are public. The token is not spent on this.
+  const res = await fetchFn(`https://api.github.com/repos/${entry.repo}/pulls/${entry.pr}`, {
+    method: 'GET',
+    headers: apiHeaders({}),
+  });
+  if (!res.ok) return { reason: res.status === 404 ? 'pr_not_found' : 'github_unavailable' };
+  const pr = await res.json();
+  if (pr?.state !== 'open') return { reason: 'closed_pr' };
+  if (pr?.head?.sha !== entry.sha) return { reason: 'stale_head' };
+  return {};
+}
+
+async function commentAlreadyPosted(fetchFn, token, entry, body) {
+  for (let page = 1; page <= MAX_IDEMPOTENCY_PAGES; page++) {
+    const res = await fetchFn(
+      `https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments?per_page=100&page=${page}`,
+      { method: 'GET', headers: apiHeaders({ Authorization: `Bearer ${token}` }) },
+    );
+    if (!res.ok) return { error: 'comment_scan_failed' };
+    const comments = await res.json();
+    if (!Array.isArray(comments)) return { error: 'comment_scan_failed' };
+    if (comments.some(c => c?.body === body)) return { exists: true };
+    if (comments.length < 100) return { exists: false };
+  }
+  return { error: 'comment_scan_failed' };
+}
+
+async function postComment(fetchFn, token, entry, body) {
+  const res = await fetchFn(`https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments`, {
+    method: 'POST',
+    headers: apiHeaders({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ body }),
+  });
+  if (!res.ok) return { error: 'comment_post_failed' };
+  const created = await res.json();
+  return { commentId: created?.id };
+}
+
+export async function handleRequest(request, env, deps = {}) {
+  const fetchFn = deps.fetch ?? ((u, i) => fetch(u, i));
+  const nowMs = deps.now ? deps.now() : Date.now();
+  const allowedOrigin = typeof env?.ALLOWED_ORIGIN === 'string' ? env.ALLOWED_ORIGIN : '';
+  const origin = request.headers.get('Origin') ?? '';
+  const cors = origin === allowedOrigin ? allowedOrigin : null;
+
+  let pathname;
+  try { pathname = new URL(request.url).pathname; } catch { pathname = null; }
+  if (pathname !== ALLOWED_PATH) {
+    return jsonResponse(404, { ok: false, error: 'not_found' }, cors);
+  }
+
+  // CORS preflight for the one allowed origin only.
+  if (request.method === 'OPTIONS') {
+    if (!cors) return new Response(null, { status: 204 });
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'Access-Control-Allow-Origin': cors,
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Max-Age': '600',
+        Vary: 'Origin',
+      },
+    });
+  }
+
+  if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'method_not_allowed' }, cors);
+  if (!cors) return jsonResponse(403, { ok: false, error: 'origin_not_allowed' }, null);
+  const contentType = request.headers.get('Content-Type') ?? '';
+  if (!/^application\/json\b/.test(contentType)) return jsonResponse(415, { ok: false, error: 'unsupported_media_type' }, cors);
+
+  const declared = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    return jsonResponse(413, { ok: false, error: 'body_too_large' }, cors);
+  }
+  const bodyBuf = await request.arrayBuffer();
+  if (bodyBuf.byteLength > MAX_BODY_BYTES) return jsonResponse(413, { ok: false, error: 'body_too_large' }, cors);
+
+  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  if (rateLimited(ip, nowMs)) {
+    logEvent('rate_limited', { ip: ip === 'unknown' ? null : 'present', entries: null });
+    return jsonResponse(429, { ok: false, error: 'rate_limited' }, cors);
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(bodyBuf));
+  } catch {
+    return jsonResponse(400, { ok: false, error: 'invalid_json' }, cors);
+  }
+  // Unknown fields are ignored; nothing user-supplied other than `line` is ever used.
+  const line = payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.line === 'string'
+    ? payload.line
+    : null;
+  if (!line || !line.startsWith(`${GRANT_PREFIX} `)) {
+    return jsonResponse(400, { ok: false, error: 'expected_grant_line' }, cors);
+  }
+
+  let credential;
+  try {
+    credential = JSON.parse(env.CREDENTIAL_JSON);
+  } catch {
+    return jsonResponse(500, { ok: false, error: 'relay_misconfigured' }, cors);
+  }
+
+  // Same verifier as `sdlc / grant-valid`. Parsing first gives the first entry as the
+  // probe; a valid batch assertion proves the signature covers the WHOLE entry list
+  // (challenge = all entries + exp), the credential, exp window, origin, rpId and flags.
+  const parsed = parseGrantLine(line);
+  if (!parsed.ok) {
+    logEvent('grant_refused', { reason: parsed.reason, entries: null });
+    return jsonResponse(422, { ok: false, error: parsed.reason }, cors);
+  }
+  const first = parsed.grant.entries[0];
+  let verdict;
+  try {
+    verdict = verifyGrant({ input: line, credential, expected: { repo: first.repo, pr: first.pr, sha: first.sha }, now: nowMs });
+  } catch {
+    verdict = { valid: false, reason: 'malformed' };
+  }
+  if (!verdict.valid) {
+    logEvent('grant_refused', { reason: verdict.reason, entries: null });
+    return jsonResponse(422, { ok: false, error: verdict.reason }, cors);
+  }
+  const grant = verdict.grant;
+
+  // All-or-nothing: check EVERY entry first; one bad entry means no comment at all.
+  const checks = [];
+  for (const entry of grant.entries) {
+    checks.push({ entry, outcome: await checkEntry(fetchFn, entry) });
+  }
+  const refused = checks.filter(c => c.outcome.reason);
+  if (refused.length) {
+    logEvent('entry_refused', {
+      entries: entryList(grant),
+      results: checks.map(c => ({ repo: c.entry.repo, pr: c.entry.pr, status: 'refused', reason: c.outcome.reason })),
+    });
+    return jsonResponse(422, {
+      ok: false,
+      error: 'entry_refused',
+      results: checks.map(c => (c.outcome.reason
+        ? { repo: c.entry.repo, pr: c.entry.pr, status: 'refused', reason: c.outcome.reason }
+        : { repo: c.entry.repo, pr: c.entry.pr, status: 'refused' })),
+    }, cors);
+  }
+
+  let installations;
+  try {
+    installations = JSON.parse(env.INSTALLATIONS_JSON);
+  } catch {
+    return jsonResponse(500, { ok: false, error: 'relay_misconfigured' }, cors);
+  }
+
+  const tokens = new Map(); // installationId -> token, per request only
+  const results = [];
+  let failed = false;
+  for (const { entry } of checks) {
+    const installationId = installations[entry.repo];
+    if (!Number.isSafeInteger(Number(installationId)) || Number(installationId) < 1) {
+      failed = true;
+      results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason: 'relay_misconfigured' });
+      continue;
+    }
+    try {
+      if (!tokens.has(installationId)) {
+        tokens.set(installationId, await installationToken(fetchFn, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, installationId, nowMs));
+      }
+      const token = tokens.get(installationId);
+      const body = grantCommentBody(line);
+      const existing = await commentAlreadyPosted(fetchFn, token, entry, body);
+      if (existing.error) { failed = true; results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason: existing.error }); continue; }
+      if (existing.exists) { results.push({ repo: entry.repo, pr: entry.pr, status: 'skipped' }); continue; }
+      const posted = await postComment(fetchFn, token, entry, body);
+      if (posted.error) { failed = true; results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason: posted.error }); continue; }
+      results.push({ repo: entry.repo, pr: entry.pr, status: 'posted', commentId: posted.commentId });
+    } catch {
+      failed = true;
+      results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason: 'relay_error' });
+    }
+  }
+
+  logEvent('grant_relayed', { entries: entryList(grant), results: results.map(r => `${r.repo}#${r.pr}:${r.status}`) });
+  return jsonResponse(failed ? 502 : 200, { ok: !failed, results }, cors);
+}
+
+export default {
+  fetch(request, env) {
+    return handleRequest(request, env);
+  },
+};

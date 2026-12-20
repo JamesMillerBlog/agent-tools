@@ -224,8 +224,11 @@ describe('s3.2 passkey grants in grant-valid', () => {
     const code = process.exitCode;
     const errors = [];
     const origError = console.error; const origLog = console.log; console.error = m => errors.push(m); console.log = () => {};
+    // main() validates with the real clock (no injection point); pin it so the
+    // 1 h test grant is not expired by wall-clock time after it was written.
+    const realNow = Date.now; Date.now = () => NOW;
     try { await mod.main({ GITHUB_REPOSITORY: REPO, GITHUB_TOKEN: 't', GRANT_MODE: 'passkey' }); }
-    finally { globalThis.fetch = realFetch; console.error = origError; console.log = origLog; }
+    finally { globalThis.fetch = realFetch; console.error = origError; console.log = origLog; Date.now = realNow; }
     expect(process.exitCode).toBe(1);
     process.exitCode = code;
     expect(errors.join()).toMatch(/boom/);

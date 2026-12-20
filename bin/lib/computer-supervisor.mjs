@@ -1,0 +1,91 @@
+// Runs as agent, with an empty capability bounding set. Never log pairing offers.
+import { spawn } from "node:child_process";
+import { mkdir, writeFile, rename, rm } from "node:fs/promises";
+import { writeSync } from "node:fs";
+import { safeStartupError } from "./computer-startup.mjs";
+import { migrateRootHomeProfile } from "./computer-home.mjs";
+const root = "/opt/sdlc-orca";
+await mkdir("/home/agent/.local/share/orca-computer", {
+  recursive: true,
+  mode: 0o700,
+});
+try {
+  await migrateRootHomeProfile("/home/agent/.local/share/orca-computer");
+} catch {
+  /* Unreadable profile: leave untouched, server startup reports its own error. */
+}
+await mkdir("/run/sdlc", { recursive: true, mode: 0o700 });
+for (;;) {
+  await rm("/run/sdlc/computer-ready", { force: true });
+  const child = spawn(
+    `${root}/bin/node`,
+    [
+      `${root}/orcad.js`,
+      "--port",
+      "7678",
+      "--bind",
+      "127.0.0.1",
+      "--refuse-public",
+      "--pairing-address",
+      "ws://127.0.0.1:17678",
+      "--json",
+    ],
+    {
+      env: {
+        ...process.env,
+        // Entrypoint runs as root: HOME would otherwise be /root, unreadable by agent.
+        HOME: "/home/agent",
+        USER: "agent",
+        LOGNAME: "agent",
+        ORCA_USER_DATA: "/home/agent/.local/share/orca-computer",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk) => {
+    stderr += chunk;
+    for (;;) {
+      const end = stderr.indexOf("\n");
+      if (end < 0) break;
+      const safe = safeStartupError(stderr.slice(0, end));
+      stderr = stderr.slice(end + 1);
+      if (safe) {
+        try {
+          writeSync(3, `${safe}\n`);
+        } catch {}
+      }
+    }
+    if (stderr.length > 65536) stderr = "";
+  });
+  let pending = "";
+  child.stdout.setEncoding("utf8").on("data", async (chunk) => {
+    pending += chunk;
+    if (pending.length > 1048576) {
+      child.kill();
+      return;
+    }
+    for (;;) {
+      const end = pending.indexOf("\n");
+      if (end < 0) break;
+      const line = pending.slice(0, end);
+      pending = pending.slice(end + 1);
+      try {
+        const value = JSON.parse(line);
+        if (value.type === "orca_server_ready") {
+          await writeFile("/run/sdlc/.computer-ready", JSON.stringify(value), {
+            mode: 0o600,
+          });
+          await rename("/run/sdlc/.computer-ready", "/run/sdlc/computer-ready");
+        }
+      } catch {
+        /* Raw server output may contain pairing data: discard, never log. */
+      }
+    }
+  });
+  await new Promise((resolve) => {
+    child.once("error", resolve);
+    child.once("close", resolve);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+}

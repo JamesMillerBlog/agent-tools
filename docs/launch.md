@@ -1,5 +1,9 @@
 # Direct container worker launch (route D / JAM-353)
 
+For Orca-supervised child workers on an explicitly paired container computer,
+see [Container computer](computer.md). Route D below remains a separate direct
+Pi execution path; it does not imply remote dispatch/mail acceptance.
+
 Status: live **test-command mechanics proven** (container, stdin task, logs,
 result, run journal and worker stop); Pi+OpenCode model answer remains
 **not proven**. Initial free-model pinned-image probes all failed:
@@ -40,11 +44,12 @@ found no remaining container. This is mechanics evidence only, not model proof.
   `docker exec -i` stdin into `/run/sdlc/opencode-api-key` tmpfs by
   `sdlc worker start` / `sdlc recipe create`. It is never an env var in
   `docker inspect`, an image layer or a mounted file.
-- Host Pi: `~/.pi/agent/models.json` provider `opencode` reads the same Keychain
-  item at call time: its key field is a `!`-prefixed shell command that runs
-  `security find-generic-password` for that service name (see Pi custom-provider docs).
-  No key is copied into any file. The older `opencode-go` entry in Pi `auth.json`
-  is a different (Go plan) key and may be expired (HTTP 401 `api_key_expired`).
+- Host Pi intentionally has no OpenCode provider. Do not restore it or route GLM
+  through host Pi. `bin/start-agent` deterministically chooses host Pi
+  `openai-codex/gpt-6.1-sol`, or container Pi `opencode/glm-5.3` only with the
+  lifecycle's private successful-proof marker. Caller model/agent overrides,
+  Claude and opencode-go are refused. Legacy opencode-go credentials are not
+  used by either route.
 - Orca's OpenCode agent holds no paid key: `~/.local/share/opencode/auth.json`
   contains only an Anthropic OAuth entry, and its sessions use free
   `opencode/big-pickle`. There is no hidden paid credential to reuse.
@@ -83,9 +88,11 @@ saving, extensions and automatic context discovery disabled. Pi reads task
 contents as its prompt. Provider error events count as failure even if Pi
 returns zero; an absent assistant response is also failure.
 
-The wrapper reads `/run/sdlc/opencode-api-key` into `OPENCODE_API_KEY` only
-inside the container. Never put key values in Docker argv, result files,
-notification summaries or proof commands. The normal recipe delivers the
+Pi resolves `!cat /run/sdlc/opencode-api-key` from credential-free provider
+configuration inside the container. Recipe creation and worker start read
+Keychain directly; neither relies on host Pi configuration. No key is exported
+into any process environment, including inside the container. Never put key
+values in Docker argv, result files, notification summaries or proof commands. The normal recipe delivers the
 key and scoped GitHub token. Public proof mode `SDLC_PUBLIC_CLONE=1` remains
 restricted to `JamesMillerBlog/blog`: no App key is read, no GitHub token is
 minted; worker start supplies only the OpenCode key from Keychain over stdin.

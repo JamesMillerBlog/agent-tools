@@ -50,7 +50,7 @@ found no remaining container. This is mechanics evidence only, not model proof.
   `opencode/big-pickle`. There is no hidden paid credential to reuse.
 - HTTP 403 "model access disabled" is a per-model workspace access setting and does not mean the credential is invalid.
   `qwen3.5-plus`, `gpt-5.4-nano` and `minimax-m2.5` are disabled for this
-  workspace, while `opencode/glm-5.3-flash` answers with the same key.
+  workspace, while `opencode/glm-5.3` answers with the same key.
   Enable models in the OpenCode console to use others.
 - The pinned image Pi (0.78.0) rejects the `--` argv separator, so the task is
   fed to Pi on stdin, not argv.

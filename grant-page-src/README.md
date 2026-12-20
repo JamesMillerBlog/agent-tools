@@ -4,17 +4,20 @@ Static passkey grant page (S3.3). **Not published from agent-tools.** Patricia c
 James's org Pages repo (`<org>.github.io`). No build step, no dependencies, no third-party code or assets.
 
 Files: `index.html` + `grant.js` (approve), `register.html` + `register.js` (create the passkey),
-`challenge.js` (vendored, see below), `config.json`, `style.css`.
+`challenge.js` (vendored, see below), `config.js`, `style.css`.
 
 ## Deploy / copy steps
 
-1. Edit `config.json` in the copy: `origin` (for example `https://<org>.github.io`), `rpId` (its hostname),
+1. Edit `config.js` in the copy: `origin` (for example `https://<org>.github.io`), `rpId` (its hostname),
    `credentialId` (from registration, or `null` to let the passkey be discovered), `allowedRepos`.
    `apiBase` must stay `https://api.github.com` (it is the only host the CSP allows). `relayUrl` stays `null`
-   until the relay exists; when it does, add its URL to `connect-src` in both HTML files in the same change.
+   until the relay exists; when it does, the relay URL goes into `config.js` and into `connect-src` in both HTML
+   files as one exact host, nothing else.
+   Config is a JS module (`export default {...}`), not JSON: a JSON module import is checked against `connect-src`
+   and would be blocked by the CSP.
 2. Copy the whole directory (all files, flat) to the root of the Pages repo. Enable Pages from branch `/`.
 3. Open `https://<org>.github.io/register.html` on the phone, tap Create passkey (NordPass), copy the JSON, send it to
-   Patricia. It becomes `rules/grant-credential.json` in each repo, then `credentialId` goes into `config.json`.
+   Patricia. It becomes `rules/grant-credential.json` in each repo, then `credentialId` goes into `config.js`.
 4. Grant link: `https://<org>.github.io/?pr=JamesMillerBlog/blog%23143&pr=JamesMillerBlog/agent-tools%2345`
    (1 to 10 `pr` values, `repo#number`, `#` encoded as `%23`). No sha in the link; the page reads the current head.
 
@@ -25,7 +28,7 @@ It also refuses when `location.origin` differs from `config.origin`.
 
 A passkey is bound to the rpId and origin it was created under. Moving the page to another origin or rpId means
 **registering a new passkey** and replacing `rules/grant-credential.json` in every repo (and `credentialId` in
-`config.json`). Never host this page on a shared origin such as `<user>.github.io`.
+`config.js`). Never host this page on a shared origin such as `<user>.github.io`.
 
 ## Behaviour
 

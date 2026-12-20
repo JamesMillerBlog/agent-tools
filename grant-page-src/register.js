@@ -1,5 +1,5 @@
 // Passkey registration page logic. No dependencies. Output is public data for rules/grant-credential.json.
-import config from './config.json' with { type: 'json' };
+import config from './config.js';
 import { toBase64Url } from './challenge.js';
 
 // Minimal CBOR decoder: unsigned/negative ints, byte/text strings, arrays, maps. Definite lengths only.

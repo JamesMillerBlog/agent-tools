@@ -1,8 +1,0 @@
-{
-  "origin": "https://example.invalid",
-  "rpId": "example.invalid",
-  "credentialId": null,
-  "allowedRepos": ["JamesMillerBlog/agent-tools", "JamesMillerBlog/blog"],
-  "apiBase": "https://api.github.com",
-  "relayUrl": null
-}

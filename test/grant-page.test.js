@@ -97,8 +97,8 @@ describe('AC2 refusals', () => {
     expect(listText(t.doc)).toContain('closed');
     expect(t.urls.some(u => u.includes('evil/repo'))).toBe(false);
     await t.doc.byId.sign.click();
-    const entries = t.creds.calls[0].publicKey;
-    expect(entries).toBeDefined();
+    const payload = JSON.parse(Buffer.from(t.doc.byId.out.value.split(' ')[1], 'base64url').toString());
+    expect(payload.entries).toEqual([{ repo: TOOLS, pr: 45, sha: sha('a') }]);
   });
   it('nothing grantable -> no sign button', async () => {
     const t = setup({ search: qs([`${BLOG}#9`, 'evil/repo#1']) });
@@ -255,8 +255,8 @@ describe('AC8 CSP and network', () => {
     expect(h).not.toMatch(/\sstyle\s*=/i);
     expect(h).not.toMatch(/(src|href)="(https?:)?\/\//);
   });
-  it('config.json keeps placeholders and the api base matches the CSP', () => {
-    const c = JSON.parse(read('config.json'));
+  it('config.js keeps placeholders and the api base matches the CSP', async () => {
+    const c = (await import('../grant-page-src/config.js')).default;
     expect(new URL(c.origin).hostname.endsWith('.invalid')).toBe(true);
     expect(c.apiBase).toBe('https://api.github.com');
     expect(CSP).toContain(`connect-src ${c.apiBase};`);
@@ -272,7 +272,7 @@ describe('AC8 CSP and network', () => {
     for (const f of ['grant.js', 'register.js', 'challenge.js']) expect(read(f)).not.toMatch(/https?:\/\/(?!api\.github\.com)/);
   });
   it('no third-party files shipped', () => {
-    expect(readdirSync(SRC).sort()).toEqual(['README.md', 'challenge.js', 'config.json', 'grant.js', 'index.html', 'register.html', 'register.js', 'style.css']);
+    expect(readdirSync(SRC).sort()).toEqual(['README.md', 'challenge.js', 'config.js', 'grant.js', 'index.html', 'register.html', 'register.js', 'style.css']);
   });
 });
 

@@ -1,6 +1,6 @@
 // Grant page logic (ES module, no build step, no third-party code).
 // All PR-provided strings go through textContent only. No HTML parsing APIs.
-import config from './config.json' with { type: 'json' };
+import config from './config.js';
 import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './challenge.js';
 
 export const MAX_ENTRIES = 10;
@@ -164,7 +164,7 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
       });
       $('out').value = line;
       $('output').hidden = false;
-      $('signed').textContent = entries.map(e => `${e.repo}#${e.pr} @ ${e.sha.slice(0, 7)}`).join('\n');
+      $('signed').textContent = entries.map(e => `${e.repo}#${e.pr} @ ${e.sha.slice(0, 7)}`).join('\n') + `\nexpires ${exp}`;
       status('Signed. Copy the grant line below.');
       if (typeof win.GRANT_SUBMIT === 'function') {
         try { await win.GRANT_SUBMIT(line, entries); } catch { status('Signed, but submit hook failed. Copy the line instead.', 'error'); }

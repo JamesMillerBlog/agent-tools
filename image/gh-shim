@@ -3,6 +3,10 @@
 # available at /usr/local/lib/gh/gh; GitHub rules and the CI marker are backstops.
 set -eu
 
+# The host watcher rotates /run/sdlc/token before the 1 hour App token lapses. Read it on every
+# call; never copy it into a long-lived environment.
+if [ -r /run/sdlc/token ]; then GH_TOKEN=$(cat /run/sdlc/token); export GH_TOKEN; fi
+
 refuse() {
   printf '%s\n' 'gh: write commands disabled; use sdlc pr (never merge)' >&2
   exit 2

@@ -1,0 +1,125 @@
+diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
+index 53c4474..496048f 100644
+--- a/.github/workflows/grant-valid.yml
++++ b/.github/workflows/grant-valid.yml
+@@ -1,7 +1,12 @@
+ name: SDLC human merge grant
++# pull_request_target is refused on public repos by default ("GitHub restricts
++# pull_request_target on public repositories by default"), which made every PR run
++# end in startup_failure. workflow_run is the trusted equivalent: the workflow file
++# always comes from the default branch and PR code is never checked out or run.
+ on:
+-  pull_request_target:
+-    types: [opened, reopened, synchronize, ready_for_review, edited]
++  workflow_run:
++    workflows: ['sdlc']
++    types: [completed]
+   schedule:
+     - cron: '*/5 * * * *'
+   workflow_dispatch:
+diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
+index 0b07abe..a013043 100644
+--- a/bin/grant-valid.mjs
++++ b/bin/grant-valid.mjs
+@@ -17,7 +17,7 @@ export function evaluateGrant(pr, reviews) {
+   // Latest submitted human review at this SHA supersedes earlier decisions.
+   const latest = human.sort((a, b) => b.id - a.id)[0];
+   if (!latest || !['APPROVED', 'COMMENTED'].includes(latest.state)
+-      || latest.body?.trim() !== `sdlc-grant:${sha}`) {
++      || latest.body !== `sdlc-grant:${sha}`) {
+     return { valid: false, reason: 'No current-head human merge grant' };
+   }
+   return { valid: true, reason: `Human grant recorded in review ${latest.id}`, reviewId: latest.id };
+@@ -57,6 +57,12 @@ export async function checkPullRequest(api, repo, number) {
+   try {
+     const reviews = await paginated(api, `${root}/pulls/${number}/reviews`);
+     result = evaluateGrant(pr, reviews);
++    // Check runs attach to a SHA, not a PR: a grant on one PR must not turn
++    // green a different open PR at the same head. Fail closed on any sharing.
++    const open = await paginated(api, `${root}/pulls?state=open`);
++    if (open.filter(item => item.head?.sha === pr.head.sha).length > 1) {
++      result = { valid: false, reason: 'Multiple open PRs share this head SHA; grant is ambiguous' };
++    }
+     const current = await api(`${root}/pulls/${number}`);
+     if (current.head.sha !== pr.head.sha || current.state !== 'open' || current.base.ref !== 'main') {
+       result = { valid: false, reason: 'PR changed during grant validation' };
+@@ -78,10 +84,18 @@ export async function main(env = process.env) {
+   // Always enumerate open main PRs: schedule picks up reviews without running
+   // pull_request_review workflows from an untrusted PR merge ref.
+   const prs = await paginated(api, `/repos/${repo}/pulls?state=open&base=main`);
++  let failed = false;
++  // One bad PR must not stop the refresh of the rest.
+   for (const pr of prs) {
+-    const result = await checkPullRequest(api, repo, pr.number);
+-    console.log(JSON.stringify({ pr: pr.number, ...result }));
++    try {
++      const result = await checkPullRequest(api, repo, pr.number);
++      console.log(JSON.stringify({ pr: pr.number, ...result }));
++    } catch (error) {
++      failed = true;
++      console.error(JSON.stringify({ pr: pr.number, error: error.message }));
++    }
+   }
++  if (failed) process.exitCode = 1;
+ }
+ 
+ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+diff --git a/test/grant-valid.test.js b/test/grant-valid.test.js
+index 79a7dbf..cde9a5b 100644
+--- a/test/grant-valid.test.js
++++ b/test/grant-valid.test.js
+@@ -1,7 +1,10 @@
+ import { describe, it, expect } from 'vitest';
+ import { evaluateGrant, checkPullRequest, paginated, CONTEXT, ACTIONS_APP_ID } from '../bin/grant-valid.mjs';
+ import { tighten, payload, snapshotMatches } from '../bin/cp2-apply-rulesets.mjs';
+-import { readFileSync } from 'node:fs';
++import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
++import { execFileSync } from 'node:child_process';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
+ const sha = 'a'.repeat(40);
+ const pr = { state: 'open', base: { ref: 'main' }, head: { sha }, user: { login: 'agent-sdlc-tools[bot]', type: 'Bot' } };
+ const review = { id: 1, user: { login: 'JamesMillerBlog', type: 'User' }, state: 'COMMENTED', body: `sdlc-grant:${sha}`, commit_id: sha, submitted_at: '2026-12-20T00:00:00Z' };
+@@ -33,6 +36,7 @@ describe('human SHA-bound grant', () => {
+     const writes = [];
+     const api = async (path, method, body) => {
+       if (method) { writes.push({ path, method, body }); return { id: 42 }; }
++      if (path.includes('/pulls?')) return [pr];
+       return path.includes('/reviews?') ? (grant ? [review] : []) : pr;
+     };
+     expect((await checkPullRequest(api, 'JamesMillerBlog/agent-tools', 1)).valid).toBe(grant);
+@@ -43,6 +47,7 @@ describe('human SHA-bound grant', () => {
+     const writes = [];
+     const api = async (path, method, body) => {
+       if (method) { writes.push(body); return { id: 42 }; }
++      if (path.includes('/pulls?')) return [pr];
+       if (path.includes('/reviews?')) throw new Error('offline');
+       return pr;
+     };
+@@ -53,6 +58,7 @@ describe('human SHA-bound grant', () => {
+     let reads = 0; const writes = [];
+     const api = async (path, method, body) => {
+       if (method) { writes.push(body); return { id: 42 }; }
++      if (path.includes('/pulls?')) return [pr];
+       if (path.includes('/reviews?')) return [review];
+       return ++reads === 1 ? pr : { ...pr, head: { sha: 'b'.repeat(40) } };
+     };
+@@ -90,10 +96,14 @@ describe('admin bypass visibility and patch contract', () => {
+     expect(patch).not.toContain('pull_request.head.sha');
+     expect(patch).not.toContain('npm ');
+   });
+-  it('blog patch embeds byte-identical verifier', () => {
+-    const patch = readFileSync(new URL('../patches/cp2/blog.install.patch', import.meta.url), 'utf8');
+-    const added = patch.split('+++ b/bin/grant-valid.mjs\n')[1].split('\n').slice(1).filter(line => line.startsWith('+')).map(line => line.slice(1)).join('\n') + '\n';
+-    expect(added).toBe(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8'));
++  it('blog install patch plus cp2b fix reproduces the verifier byte-for-byte', () => {
++    const dir = mkdtempSync(join(tmpdir(), 'blog-verifier-'));
++    try {
++      for (const name of ['blog.install.patch', '../cp2b/blog.grant-valid.patch']) {
++        execFileSync('git', ['apply', '--include=bin/*', new URL(`../patches/cp2/${name}`, import.meta.url).pathname], { cwd: dir });
++      }
++      expect(readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8')).toBe(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8'));
++    } finally { rmSync(dir, { recursive: true, force: true }); }
+   });
+ });
+ 

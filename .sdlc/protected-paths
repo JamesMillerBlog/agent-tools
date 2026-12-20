@@ -5,3 +5,4 @@ orca.yaml
 bin/grant-valid.mjs
 patches/cp2/**
 .github/workflows/grant-valid.yml
+patches/cp2b/**

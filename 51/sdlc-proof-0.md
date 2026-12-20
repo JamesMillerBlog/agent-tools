@@ -140,3 +140,7 @@ confirmed JAM-351 for build and remote-task branches and no Linear status change
 - Dry check `orca worktree create --environment sdlc-computer --repo id:50bd806c-... --name jam351-dry-check --setup skip --json`: ok, path /home/agent/orca/workspaces/agent-tools/jam351-dry-check. `orca worktree rm ... --force`: ok, listing shows none left.
 - `container-computer.mjs prove` re-run: exit 0 (restart, model, probes, manifest all 0, marker rewritten).
 - Return path: not live-proven here (cannot place --on from a dispatched worker). Help text: the Run stays on the Mac; worker_done omits --on and routes to the original coordinator over the pairing; terminal and chat workers use the same verbs.
+
+## Merge of main
+- `git merge origin/main`: conflicts in docs/recipe.md and src/commands/recipe.js (both sides kept: restoreRuntimeSecrets plus JAM-355 watcher; stale OPENCODE_API_KEY doc bullet dropped). Full `npx --no-install vitest run`: exit 0, 775 passed, 25 files.
+- `container-computer.mjs prove` after merge and `create`: see exits recorded in report.

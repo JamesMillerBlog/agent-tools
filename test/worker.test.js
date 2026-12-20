@@ -57,6 +57,167 @@ async function fixture() {
   };
 }
 
+it("requires explicit test-mode opt-in before any container work", async () => {
+  const f = await fixture();
+  const result = await run(
+    [...f.args, "--test-agent-cmd", "sh /run/sdlc/worker-task"],
+    f.context,
+    f.deps,
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.errors.join(" ")).toContain("SDLC_WORKER_TEST_MODE=1");
+  expect(f.recipe).not.toHaveBeenCalled();
+});
+it("runs test command only inside Docker and marks all artifacts as non-model proof", async () => {
+  const f = await fixture();
+  f.context.env.SDLC_WORKER_TEST_MODE = "1";
+  f.streamRunner.mockImplementation(async (_args, log) => {
+    await log("mechanics proof only\n");
+    return 0;
+  });
+  const result = await run(
+    [
+      ...f.args,
+      "--test-agent-cmd",
+      "sh /run/sdlc/worker-task",
+      "--notify",
+      "Keith",
+    ],
+    f.context,
+    f.deps,
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.data).toMatchObject({
+    executionMode: "test-command",
+    model: null,
+    notification: "sent",
+  });
+  const args = f.streamRunner.mock.calls[0][0];
+  expect(args).toEqual(
+    expect.arrayContaining([
+      "exec",
+      "--user",
+      "agent",
+      f.id,
+      "sh /run/sdlc/worker-task",
+    ]),
+  );
+  expect(args.join(" ")).not.toContain("exec pi");
+  const records = (
+    await readFile(join(f.home, ".sdlc/worker-runs.jsonl"), "utf8")
+  )
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  expect(records.map((r) => r.status)).toEqual(["started", "finished"]);
+  expect(
+    records.every(
+      (r) => r.model === null && r.executionMode === "test-command",
+    ),
+  ).toBe(true);
+  expect(
+    f.processRunner.mock.calls.find(([cmd]) => cmd === "orca")[1],
+  ).toContain("bot:Keith");
+});
+it.each(["--model", "--effort"])(
+  "rejects %s with a test command",
+  async (flag) => {
+    const f = await fixture();
+    f.context.env.SDLC_WORKER_TEST_MODE = "1";
+    const result = await run(
+      [
+        ...f.args,
+        "--test-agent-cmd",
+        "true",
+        flag,
+        flag === "--model" ? "opencode/big-pickle" : "low",
+      ],
+      f.context,
+      f.deps,
+    );
+    expect(result.exitCode).toBe(2);
+    expect(f.recipe).not.toHaveBeenCalled();
+  },
+);
+it("does not load provider credentials for public-clone test commands", async () => {
+  const f = await fixture();
+  f.context.env.SDLC_WORKER_TEST_MODE = "1";
+  f.recipe.mockResolvedValue({
+    exitCode: 0,
+    data: { userData: { containerId: f.id, publicClone: true } },
+  });
+  const result = await run(
+    [...f.args, "--test-agent-cmd", "true"],
+    f.context,
+    f.deps,
+  );
+  expect(result.exitCode).toBe(0);
+  expect(f.processRunner.mock.calls).toHaveLength(1);
+  expect(f.processRunner.mock.calls[0][0]).toBe("docker");
+  expect(f.processRunner.mock.calls[0][1]).toContain("worker-task");
+});
+it("does not fall back to host execution when test-command Docker launch fails", async () => {
+  const f = await fixture();
+  f.context.env.SDLC_WORKER_TEST_MODE = "1";
+  f.streamRunner.mockRejectedValue(new Error("Docker unavailable"));
+  const result = await run(
+    [...f.args, "--test-agent-cmd", "hostname"],
+    f.context,
+    f.deps,
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.data.status).toBe("failed");
+  expect(f.streamRunner).toHaveBeenCalledTimes(1);
+  expect(
+    f.processRunner.mock.calls.every(([command]) => command === "docker"),
+  ).toBe(true);
+});
+it("preserves test-command failures without host retry or JSON-event requirement", async () => {
+  const f = await fixture();
+  f.context.env.SDLC_WORKER_TEST_MODE = "1";
+  f.streamRunner.mockResolvedValue(9);
+  const result = await run(
+    [...f.args, "--test-agent-cmd", "exit 9"],
+    f.context,
+    f.deps,
+  );
+  expect(result.exitCode).toBe(9);
+  expect(result.data.status).toBe("failed");
+  expect(f.streamRunner).toHaveBeenCalledTimes(1);
+});
+it("records real exit zero and message receipt from a stub Orca executable for Keith", async () => {
+  const f = await fixture();
+  const bin = join(f.home, "bin");
+  await mkdir(bin);
+  const mailArgs = join(f.home, "mail-args");
+  const orca = join(bin, "orca");
+  await writeFile(
+    orca,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${mailArgs}'\nprintf 'messageId=msg_stub_123\\n'\n`,
+  );
+  await chmod(orca, 0o700);
+  await writeFile(join(bin, "docker"), "#!/bin/sh\n/bin/cat >/dev/null\n");
+  await chmod(join(bin, "docker"), 0o700);
+  vi.stubEnv("PATH", bin);
+  f.context.env.SDLC_WORKER_TEST_MODE = "1";
+  f.context.env.ORCA_CLI_COMMAND = orca;
+  const result = await run(
+    [...f.args, "--test-agent-cmd", "true", "--notify", "Keith"],
+    f.context,
+    { recipe: f.recipe, streamRunner: f.streamRunner },
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.data).toMatchObject({
+    notification: "sent",
+    notificationExitCode: 0,
+    notificationTarget: "Keith",
+    notificationMessageId: "msg_stub_123",
+  });
+  const sent = await readFile(mailArgs, "utf8");
+  expect(sent).toContain("--to\nbot:Keith\n--type\nstatus\n");
+  expect(sent).toContain(result.data.resultFile);
+  expect(sent).not.toContain("Print hello.");
+});
 it("registers worker command", async () => {
   expect(
     await runCli(["worker", "stop", "bad"], {

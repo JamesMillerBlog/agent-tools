@@ -22,11 +22,12 @@ import {
 /**
  * @typedef {{operation:'start', repo:string, 'task-file':string, model:string,
  *   effort?:string, 'container-image-override'?:string, 'output-dir'?:string,
- *   notify?:string}} StartOptions
+ *   notify?:string, 'test-agent-cmd'?:string}} StartOptions
  * @typedef {{id:string, instanceId:string, repo:string, taskFile:string,
- *   taskHash:string, model:string, effort:string|null, containerId:string|null,
+ *   taskHash:string, model:string|null, executionMode:string, effort:string|null, containerId:string|null,
  *   startTime:string, endTime:string|null, exitCode:number|null, logPath:string,
- *   resultFile:string, status:string, notification:string, cleanup?:string}} WorkerRecord
+ *   resultFile:string, status:string, notification:string, notificationExitCode:number|null,
+ *   notificationTarget:string|null, notificationMessageId:string|null, cleanup?:string}} WorkerRecord
  * @typedef {Partial<import('../cli.js').CommandContext>} WorkerContext
  * @typedef {{recipe?:typeof recipe, processRunner?:typeof runProcess,
  *   streamRunner?:typeof streamDocker,
@@ -59,6 +60,7 @@ function parse(args) {
     "container-image-override",
     "output-dir",
     "notify",
+    "test-agent-cmd",
   ];
   for (let i = 1; i < args.length; i += 2) {
     const flag = args[i].slice(2),
@@ -84,6 +86,8 @@ function parse(args) {
     );
   }
   if (!values["task-file"]) throw new WorkerError(USAGE, 2);
+  if (values["test-agent-cmd"] && (values.model || values.effort))
+    throw new WorkerError("Test command cannot select a model or effort", 2);
   const model = values.model || "opencode/big-pickle";
   if (!/^opencode\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model))
     throw new WorkerError("Model must be opencode/<id>", 2);
@@ -209,6 +213,10 @@ export async function streamDocker(args, onOutput) {
 export const PI_WRAPPER =
   'set -eu; test "$(id -u)" = 1001; test -f /.dockerenv; test -f /run/sdlc-egress-enforced; test -s /run/sdlc/opencode-api-key; export OPENCODE_API_KEY="$(cat /run/sdlc/opencode-api-key)"; exec pi --offline --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-session --print --mode json "$@" -- "$(cat /run/sdlc/worker-task)"';
 
+// Double opt-in test seam: still Docker-only, same UID/container/egress checks.
+const TEST_WRAPPER =
+  'set -eu; test "$(id -u)" = 1001; test -f /.dockerenv; test -f /run/sdlc-egress-enforced; exec sh -c "$1"';
+
 /** @param {NodeJS.ProcessEnv} env */
 function paths(env) {
   const root = join(env.HOME || homedir(), ".sdlc");
@@ -253,6 +261,12 @@ async function stop(id, env, dependencies) {
 /** @param {StartOptions} options @param {WorkerContext} context @param {WorkerDependencies} dependencies */
 async function start(options, context, dependencies) {
   const env = context.env || process.env;
+  const testCommand = options["test-agent-cmd"];
+  if (testCommand && env.SDLC_WORKER_TEST_MODE !== "1")
+    throw new WorkerError(
+      "--test-agent-cmd requires SDLC_WORKER_TEST_MODE=1; test proof only, not production",
+      2,
+    );
   const execute = dependencies.processRunner || runProcess;
   const provision = dependencies.recipe || recipe;
   const p = paths(env);
@@ -278,7 +292,7 @@ async function start(options, context, dependencies) {
     : p.workers;
   const directory = join(outputRoot, id);
   const resultFile = join(directory, "result.json"),
-    logPath = join(directory, "pi.jsonl");
+    logPath = join(directory, testCommand ? "agent.log" : "pi.jsonl");
   const statePath = join(p.workers, id + ".json");
   /** @type {NodeJS.ProcessEnv} */
   const runEnv = { ...env, ORCA_VM_INSTANCE_ID: id, SDLC_REPO: options.repo };
@@ -291,7 +305,8 @@ async function start(options, context, dependencies) {
     repo: options.repo,
     taskFile,
     taskHash: createHash("sha256").update(task).digest("hex"),
-    model: options.model,
+    model: testCommand ? null : options.model,
+    executionMode: testCommand ? "test-command" : "pi",
     effort: options.effort || null,
     containerId: null,
     startTime: new Date().toISOString(),
@@ -301,6 +316,9 @@ async function start(options, context, dependencies) {
     resultFile,
     status: "started",
     notification: options.notify ? "pending" : "none",
+    notificationExitCode: null,
+    notificationTarget: options.notify || null,
+    notificationMessageId: null,
   };
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await writeFile(logPath, "", { flag: "wx", mode: 0o600 });
@@ -330,7 +348,7 @@ async function start(options, context, dependencies) {
     await atomicJson(statePath, data);
     await atomicJson(resultFile, data);
     // Public-clone proof does not mint/read any GitHub App credential.
-    if (containerData.publicClone) {
+    if (containerData.publicClone && !testCommand) {
       const key = (
         await execute("/usr/bin/security", [
           "find-generic-password",
@@ -378,10 +396,9 @@ async function start(options, context, dependencies) {
       containerId,
       "sh",
       "-c",
-      PI_WRAPPER,
-      "sdlc-pi",
-      "--model",
-      options.model,
+      testCommand ? TEST_WRAPPER : PI_WRAPPER,
+      testCommand ? "sdlc-test-command" : "sdlc-pi",
+      ...(testCommand ? [testCommand] : ["--model", options.model]),
     ];
     if (options.effort) args.push("--thinking", options.effort);
     let pending = "",
@@ -395,7 +412,7 @@ async function start(options, context, dependencies) {
         async (chunk, channel) => {
           await log.writeFile(chunk);
           context.stderr?.(chunk);
-          if (channel === "stderr") return;
+          if (testCommand || channel === "stderr") return;
           pending += chunk;
           let n;
           while ((n = pending.indexOf("\n")) !== -1) {
@@ -422,12 +439,13 @@ async function start(options, context, dependencies) {
             throw new WorkerError("Oversized unterminated Pi event");
         },
       );
-      data.exitCode = code || (providerError || !assistant ? 1 : 0);
+      data.exitCode =
+        code || (!testCommand && (providerError || !assistant) ? 1 : 0);
     } finally {
       await log.close();
     }
     if (data.exitCode)
-      errorMessage = "Container Pi failed; inspect private worker log";
+      errorMessage = "Container agent failed; inspect private worker log";
   } catch (error) {
     data.exitCode = 1;
     errorMessage =
@@ -450,7 +468,7 @@ async function start(options, context, dependencies) {
     // Persist before mail: recipient can read complete result immediately.
     await atomicJson(resultFile, data);
     try {
-      await execute(env.ORCA_CLI_COMMAND || "orca", [
+      const receipt = await execute(env.ORCA_CLI_COMMAND || "orca", [
         "orchestration",
         "send",
         "--to",
@@ -460,9 +478,12 @@ async function start(options, context, dependencies) {
         "--subject",
         `SDLC worker ${id} ${data.status}`,
         "--body",
-        `Worker ${id} ${data.status}; repo ${data.repo}; model ${data.model}; exit ${data.exitCode}; container ${data.containerId || "none"}; result ${resultFile}`,
+        `Worker ${id} ${data.status}; mode ${data.executionMode}; repo ${data.repo}; model ${data.model || "none (test only)"}; exit ${data.exitCode}; container ${data.containerId || "none"}; result ${resultFile}`,
       ]);
       data.notification = "sent";
+      data.notificationExitCode = 0;
+      data.notificationMessageId =
+        receipt.match(/messageId=(msg_[A-Za-z0-9_-]+)/)?.[1] || null;
     } catch {
       data.notification = "failed";
     }

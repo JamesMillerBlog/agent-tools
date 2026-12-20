@@ -65,8 +65,10 @@ imports this primary clone and creates its own linked worktree there.
   reads tmpfs on demand and serves only the selected GitHub HTTPS repository.
   `refresh-token` re-mints for that same repository and atomically replaces
   the token; failed mint leaves the old token intact.
-- Bash startup reads OpenCode key from tmpfs into `OPENCODE_API_KEY` inside
-  the container. Persistent startup code contains only the path, not the key.
+- Pi resolves the OpenCode key from the tmpfs file at call time through a
+  command-resolved provider (`!cat /run/sdlc/opencode-api-key`). The key is
+  never exported as an environment variable; persistent configuration contains
+  only the path, not the key.
 - Failed create removes its own container, state and host-key entry. An
   interrupted create can be recovered with destroy using its instance ID.
   Docker subprocess errors are deliberately sanitized because they may contain

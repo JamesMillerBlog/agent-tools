@@ -17,6 +17,7 @@ import {
   run as recipe,
   runProcess,
   SECRET_WRITE,
+  configureAgentProvider,
 } from "./recipe.js";
 
 /**
@@ -212,7 +213,7 @@ export async function streamDocker(args, onOutput) {
 // Read key only inside container; task text stays out of host argv and process env.
 // Task goes to Pi on stdin (pinned Pi 0.78 rejects the `--` argv separator).
 export const PI_WRAPPER =
-  'set -eu; test "$(id -u)" = 1001; test -f /.dockerenv; test -f /run/sdlc-egress-enforced; test -s /run/sdlc/opencode-api-key; export OPENCODE_API_KEY="$(cat /run/sdlc/opencode-api-key)"; exec pi --offline --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-session --print --mode json "$@" < /run/sdlc/worker-task';
+  'set -eu; test "$(id -u)" = 1001; test -f /.dockerenv; test -f /run/sdlc-egress-enforced; test -s /run/sdlc/opencode-api-key; exec pi --offline --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-session --print --mode json "$@" < /run/sdlc/worker-task';
 
 // Double opt-in test seam: still Docker-only, same UID/container/egress checks.
 const TEST_WRAPPER =
@@ -374,6 +375,7 @@ async function start(options, context, dependencies) {
         key,
       );
     }
+    if (!testCommand) await configureAgentProvider(containerId, execute);
     await execute(
       "docker",
       [

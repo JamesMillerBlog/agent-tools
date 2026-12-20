@@ -102,7 +102,7 @@ describe('admin-only grant protected-path patch', () => {
     const patch = readFileSync(new URL('../patches/cp2/grant-valid.protected-paths.patch', import.meta.url), 'utf8');
     expect(patch).toContain('--- a/.sdlc/protected-paths\n+++ b/.sdlc/protected-paths');
     const additions = patch.split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1));
-    expect(additions).toEqual(['bin/grant-valid.mjs', 'patches/cp2/**', '.github/workflows/grant-valid.yml']);
+    expect(additions).toEqual(['bin/grant-valid.mjs', 'patches/cp2/**', 'patches/cp2b/**', '.github/workflows/grant-valid.yml']);
     expect(patch.split('\n').filter(line => line.startsWith('-') && !line.startsWith('---'))).toEqual([]);
   });
 });

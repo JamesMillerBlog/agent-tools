@@ -6,12 +6,12 @@
 #   relay/deploy.sh                       deploy code + vars
 #   relay/deploy.sh --app-key <path>      also set RELAY_APP_PRIVATE_KEY from a PEM file
 #
-# The Cloudflare API token is read from the macOS Keychain (service name below);
-# it is never passed on the command line, printed, or committed.
-# The GitHub App private key is piped from the file you name; never printed.
+# Auth is wrangler's own OAuth session: run `npx wrangler login` first and
+# `npx wrangler logout` afterwards (docs/relay-setup.md). No token is read, stored or
+# passed by this script. The GitHub App private key (PKCS#1 or PKCS#8 PEM) is piped
+# from the file you name straight to wrangler's stdin; never printed or inspected.
 set -eu
 
-KEYCHAIN_SERVICE='sdlc-grant-relay-cloudflare'
 APP_KEY_PATH=''
 
 while [ $# -gt 0 ]; do
@@ -29,20 +29,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if ! command -v security >/dev/null 2>&1; then
-  echo 'This script reads the Cloudflare token from the macOS Keychain (security(1)) and must run on macOS.' >&2
-  exit 1
-fi
-
-TOKEN=$(security find-generic-password -s "$KEYCHAIN_SERVICE" -w 2>/dev/null) || {
-  echo "No Keychain item for service '$KEYCHAIN_SERVICE'." >&2
-  echo "Create it once with (James types the token when prompted; never paste it into chat):" >&2
-  echo "  security add-generic-password -s '$KEYCHAIN_SERVICE' -a \$(whoami) -w" >&2
-  exit 1
-}
-[ -n "$TOKEN" ] || { echo "Keychain item '$KEYCHAIN_SERVICE' is empty." >&2; exit 1; }
-
 # Fail fast on placeholder config (public values only; safe to inspect here).
+# Run from the repo root: `main` in relay/wrangler.toml is relative to that file.
+[ -f relay/wrangler.toml ] || { echo 'Run relay/deploy.sh from the repo root.' >&2; exit 1; }
 APP_ID=$(sed -n 's/^APP_ID = "\(.*\)"$/\1/p' relay/wrangler.toml | head -1)
 case "$APP_ID" in
   ''|0|0.0) echo 'relay/wrangler.toml still has APP_ID = "0": set the real GitHub App id first (docs/relay-setup.md step a).' >&2; exit 1 ;;
@@ -53,7 +42,7 @@ grep -q '"JamesMillerBlog/agent-tools":0' relay/wrangler.toml && {
 }
 
 run_wrangler() {
-  CLOUDFLARE_API_TOKEN=$TOKEN npx wrangler "$@"
+  npx wrangler "$@"
 }
 
 echo 'Deploying sdlc-grant-relay (code + public vars)...'
@@ -68,5 +57,4 @@ else
   echo "  relay/deploy.sh --app-key <path-to-app-private-key.pem>"
 fi
 
-echo 'Done. The Worker answers at the URL wrangler printed above.'
-echo 'Tell Patricia the relay URL so she sets relayUrl in the grant page config.'
+echo 'Done. The Worker answers at https://grant.jamesmiller.blog/grant.'

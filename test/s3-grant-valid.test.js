@@ -211,9 +211,10 @@ describe('s3.2 passkey grants in grant-valid', () => {
     expect(fake.reads.some(p => p.includes('/contents/rules/grant-credential.json?ref=main'))).toBe(true);
   });
 
+  // main() uses the real clock, so this grant's exp must be relative to real now (a fixed exp expires).
   it('main refresh loop: one failing PR does not stop the others (CP2b rule kept)', async () => {
     const sha = shaOf('a');
-    const fake = fakeApi({ prs: { 1: prOf(1, shaOf('b')), 2: prOf(2, sha) }, comments: { 2: [comment(1, grantLine([entry(2, sha)]))] }, failPr: 1 });
+    const fake = fakeApi({ prs: { 1: prOf(1, shaOf('b')), 2: prOf(2, sha) }, comments: { 2: [comment(1, grantLine([entry(2, sha)], new Date(Date.now() + 3600_000).toISOString()))] }, failPr: 1 });
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (url, init = {}) => {
       const path = new URL(url).pathname + new URL(url).search;

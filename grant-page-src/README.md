@@ -24,6 +24,15 @@ Files: `index.html` + `grant.js` (approve), `register.html` + `register.js` (cre
 With the placeholder config (`example.invalid`) the page refuses to sign and says it is not configured.
 It also refuses when `location.origin` differs from `config.origin`.
 
+## Local request mode (S3.4)
+
+`?entries=<repo>%23<pr>@<fullsha>,...&exp=<ISO Z>&return=http://127.0.0.1:<port>/r/<nonce>` (made by
+`bin/grant-request.mjs`, see `docs/grant-flow.md`). The page lists every entry and the exp before the Approve tap and
+signs exactly that. Any refusal or head mismatch blocks the whole batch. `exp` must be in the future and at most 24 h
+away. `return` is honoured only if it matches `^http://127\.0\.0\.1:<port>/r/<43 chars>$` (strict, no URL
+normalisation); then, after signing, the page navigates to it with the grant line in the fragment. Otherwise it shows
+the grant line with Copy. CSP is unchanged. The legacy `?pr=` mode still works.
+
 ## rpId and origin
 
 A passkey is bound to the rpId and origin it was created under. Moving the page to another origin or rpId means

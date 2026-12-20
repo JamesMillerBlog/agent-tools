@@ -65,6 +65,14 @@ imports this primary clone and creates its own linked worktree there.
   reads tmpfs on demand and serves only the selected GitHub HTTPS repository.
   `refresh-token` re-mints for that same repository and atomically replaces
   the token; failed mint leaves the old token intact.
+- **Long runs (JAM-355):** `create` starts a detached host watcher (`sdlc recipe refresh-token <container> --watch`).
+  It re-mints about 10 minutes before expiry (about every 50 minutes) and writes the new token to
+  `/run/sdlc/token` through the same stdin path. The App PEM stays on the host; the container never mints.
+  Every in-container consumer (git credential helper, askpass, `sdlc pr`, gh shim) reads the file on each call, so a
+  rotated file takes effect at once. The watcher stops when the container's state file is gone or after 5 failed
+  refreshes in a row (old token then lapses at its 1 hour mark). Its log is
+  `<state>.refresh.log` with timestamps and outcomes only. Weakest point: the watcher is a host process, so a host
+  reboot ends it; re-run the `--watch` command by hand for a still-running container.
 - Bash startup reads OpenCode key from tmpfs into `OPENCODE_API_KEY` inside
   the container. Persistent startup code contains only the path, not the key.
 - Failed create removes its own container, state and host-key entry. An

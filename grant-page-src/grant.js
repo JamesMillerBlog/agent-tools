@@ -166,6 +166,7 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
       $('output').hidden = false;
       $('signed').textContent = entries.map(e => `${e.repo}#${e.pr} @ ${e.sha.slice(0, 7)}`).join('\n') + `\nexpires ${exp}`;
       status('Signed. Copy the grant line below.');
+      await submitToRelay(line, entries, exp);
       if (typeof win.GRANT_SUBMIT === 'function') {
         try { await win.GRANT_SUBMIT(line, entries); } catch { status('Signed, but submit hook failed. Copy the line instead.', 'error'); }
       }
@@ -174,6 +175,40 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     } finally {
       state.busy = false; render();
     }
+  }
+
+  // One-tap relay (S3.7): POST {line} to relayUrl/grant. Never throws; the line stays
+  // visible with the copy button as the fallback whatever happens here.
+  async function submitToRelay(line, entries, exp) {
+    if (!cfg.relayUrl) return;
+    const show = results => {
+      const byKey = new Map(results.map(r => [`${r?.repo}#${r?.pr}`, r]));
+      $('signed').textContent = entries.map(e => {
+        const r = byKey.get(`${e.repo}#${e.pr}`);
+        const ok = r?.status === 'posted' || r?.status === 'skipped';
+        const why = ok ? '' : ` (${String(r?.reason ?? r?.status ?? 'no result').slice(0, 40)})`;
+        return `${ok ? '✓' : '✗'} ${e.repo}#${e.pr} @ ${e.sha.slice(0, 7)}${why}`;
+      }).join('\n') + `\nexpires ${exp}`;
+    };
+    status('Sending to the relay…');
+    let res; let body = null;
+    try {
+      res = await fetch(`${String(cfg.relayUrl).replace(/\/+$/, '')}/grant`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ line }),
+        credentials: 'omit', referrerPolicy: 'no-referrer',
+      });
+      try { body = await res.json(); } catch { body = null; }
+    } catch {
+      status('Signed, but the relay could not be reached. Copy the grant line below instead.', 'error');
+      return;
+    }
+    const allOk = res.ok && body?.ok === true && Array.isArray(body.results)
+      && body.results.length === entries.length
+      && body.results.every(r => r?.status === 'posted' || r?.status === 'skipped');
+    if (Array.isArray(body?.results)) show(body.results);
+    if (allOk) status(`Granted: ${entries.length} pull request(s) posted by the relay.`);
+    else if (Array.isArray(body?.results)) status('The relay did not grant every pull request. See the marks above; copy the grant line below to retry by hand.', 'error');
+    else status(`The relay refused (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)}). Copy the grant line below instead.`, 'error');
   }
 
   async function copy() {

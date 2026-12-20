@@ -1,4 +1,4 @@
-// Page configuration. Loaded as a module (script-src 'self'), so no fetch and no connect-src entry needed.
+// Page configuration. Loaded as a module (script-src 'self'). relayUrl needs its host in connect-src (index.html).
 // Placeholders until hosting exists: origin, rpId, credentialId.
 export default {
   "origin": "https://example.invalid",
@@ -9,5 +9,5 @@ export default {
     "JamesMillerBlog/blog"
   ],
   "apiBase": "https://api.github.com",
-  "relayUrl": null
+  "relayUrl": "https://grant.jamesmiller.blog"
 };

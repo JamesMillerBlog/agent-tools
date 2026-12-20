@@ -15,6 +15,17 @@ WebAuthn signature itself against `rules/grant-credential.json` (protected path)
 posted. The relay key is a different app from the agent-sdlc-tools key, with `issues: write` only,
 and it never sits in the container, the repo, CI, or any agent's hands.
 
+## Live deployment (JAM-358)
+
+- **URL:** `https://grant.jamesmiller.blog/grant` (Worker custom domain, zone `jamesmiller.blog`;
+  `routes` in `relay/wrangler.toml`).
+- **GitHub App:** `sdlc-grant-relay`, App ID `6317207`, installation ID `195383939` (installed on all
+  `JamesMillerBlog` repos, Issues: write only). Both ids are public and live in `relay/wrangler.toml`.
+- **Secret:** only `RELAY_APP_PRIVATE_KEY`, set on the Worker. Nothing secret is in the repo.
+- **Page:** `grant-page-src/config.js` has `relayUrl = "https://grant.jamesmiller.blog"` and
+  `index.html` `connect-src` is exactly `https://api.github.com https://grant.jamesmiller.blog`.
+  `register.html` keeps `https://api.github.com` only.
+
 ## Grant request end to end (with S3.4)
 
 1. Patricia runs `bin/grant-request.sh` with the PR list (item 61, S3.4) — this builds the grant
@@ -29,9 +40,10 @@ and it never sits in the container, the repo, CI, or any agent's hands.
 **What changes in S3.4's loopback receiver: nothing.** It stays exactly as built and remains the
 **offline fallback**: if the relay is unreachable, refuses, or is ever deleted, the page still
 shows the signed line with the copy button, and James pastes it manually as before (or uses the
-S3.4 receiver). The page patch in `patches/s3c/page-relay.patch` only adds the relay URL to the
-page config and CSP; on relay success the page shows per-PR green ticks, on failure it falls back
-to copy-to-clipboard. The relay never changes how `grant-valid` decides anything.
+S3.4 receiver). After signing, the page POSTs `{line}` as JSON to `relayUrl + "/grant"`; on relay
+success it shows a tick per PR from the relay's per-entry results (`posted` or `skipped`), on
+partial failure it marks the failed PRs with the reason, and on a refusal or network failure it
+shows the error and leaves the line with the copy button (copy-to-clipboard fallback). The relay never changes how `grant-valid` decides anything.
 
 ## Everything only James can do
 
@@ -39,14 +51,13 @@ These steps need James's GitHub/Cloudflare logins or his passkey. Patricia canno
 agent can:
 
 1. Create the GitHub App `sdlc-grant-relay` and install it on exactly two repos (step a).
-2. Create the Cloudflare API token and store it in the macOS Keychain (step b) — he types it,
-   it is never pasted into chat or committed.
+2. Log in to Cloudflare with `wrangler login` in his browser, and log out afterwards (step b).
 3. Run `relay/deploy.sh`, handing it the App private key from a local file (step c).
 4. Tell Patricia the deployed relay URL (step d).
 5. Approve the throwaway-PR test with his passkey (step e).
 
-Everything else (editing `relay/wrangler.toml` public values, landing the page patch, making the
-throwaway PR) Patricia or a worker can do.
+Everything else (editing `relay/wrangler.toml` public values, the page config, making the
+throwaway PR) Patricia or a worker can do. Steps 1 to 4 are done (see Live deployment).
 
 ## (a) Create the GitHub App `sdlc-grant-relay`
 
@@ -58,10 +69,12 @@ On github.com, as James: **Settings → Developer settings → GitHub Apps → N
 - **Repository permissions → Issues: Read & write. Nothing else.** No contents, no pull requests,
   no actions, no workflows, no administration, no metadata beyond the defaults GitHub forces.
 - **Where can this app be installed:** JamesMillerBlog (account/org). After creation, install it
-  via **Install App → Only select repositories →** `JamesMillerBlog/agent-tools` and
-  `JamesMillerBlog/blog`, nothing else.
+  via **Install App**. (The live install covers all `JamesMillerBlog` repos; the relay still only
+  accepts the two repos in `INSTALLATIONS_JSON`.)
 - Scroll down: **Generate a private key** — GitHub downloads `sdlc-grant-relay.<date>.pem`. Keep it
   anywhere local; step (c) reads it from that path. Never paste it into chat, never commit it.
+  **Key format:** GitHub issues **PKCS#1** (PEM label `RSA PRIVATE KEY`). The Worker accepts
+  that as-is and also PKCS#8 (PEM label `PRIVATE KEY`); no conversion step is needed.
 - Note the **App ID** (top of the app settings page, a number) and the **installation ID**: open
   `https://github.com/settings/installations`, the *Configure* link for this app points at
   `https://github.com/settings/installations/<ID>` — that number is the installation ID.
@@ -74,61 +87,53 @@ for real in step (e): if the first relayed comment is refused with HTTP 403, add
 **Pull requests: Read & write** as the only permitted addition, redeploy, and re-test. Do not add
 anything else.
 
-## (b) Cloudflare API token (in the Keychain)
+## (b) Log in to Cloudflare (wrangler OAuth, no stored token)
 
-On dash.cloudflare.com (James's account): **My Profile → API Tokens → Create Token → Custom token**:
-
-- **Permissions:** Account / **Workers Scripts: Edit**.
-- If the relay will live at `grant.jamesmiller.blog` (recommended, next section): also
-  **Account / Workers Routes: Edit** and **Zone / DNS: Edit** scoped to the single zone
-  `jamesmiller.blog`.
-- **Resources:** the one account. No other scopes. Create, copy the token once.
-
-Store it in the macOS Keychain from a terminal — James types/pastes it at the hidden prompt
-himself; it is never given to an agent, chat, or file:
+No API token and no Keychain item are used. James logs wrangler in through the browser, deploys,
+then logs out:
 
 ```sh
-security add-generic-password -s sdlc-grant-relay-cloudflare -a "$(whoami)" -w
+npx wrangler login      # opens the browser; approve for the existing account
+# ... deploy (step c) ...
+npx wrangler logout     # drops the local OAuth session
 ```
 
-(Press return; the prompt shows nothing while pasting; press return again.)
-`relay/deploy.sh` reads it back only via `security find-generic-password -s
-sdlc-grant-relay-cloudflare -w` at deploy time.
+The OAuth login covers Workers scripts, routes and the custom-domain DNS record. Nothing from the
+login is read, printed or stored by `relay/deploy.sh`.
 
 ## (c) Run `relay/deploy.sh`
 
-Prereqs (Patricia or a worker can do this part): Node 22+ locally, and edit the **public** values
-in `relay/wrangler.toml`: set `APP_ID` to the App ID from (a) and `INSTALLATIONS_JSON` to the real
-installation ID for both repos (one install on the org limited to the two repos is normal — use
-the same ID twice). `CREDENTIAL_JSON` must stay byte-equal to `rules/grant-credential.json`
+Prereqs: Node 22+ locally. The **public** values in `relay/wrangler.toml` are already set
+(`APP_ID = "6317207"`, installation ID `195383939` for both repos, the `grant.jamesmiller.blog`
+route). `CREDENTIAL_JSON` must stay byte-equal to `rules/grant-credential.json`
 (a test enforces it; if the passkey is ever re-registered, update both).
 
-Then James runs, from the repo root:
+Then James runs, **from the repo root** (`main` in `relay/wrangler.toml` is relative to that file,
+so the command below works from there):
 
 ```sh
-relay/deploy.sh                                   # deploys code + public vars
+npx wrangler deploy --config relay/wrangler.toml                    # code + public vars + route
+relay/deploy.sh                                   # same, with placeholder checks
 relay/deploy.sh --app-key ~/Downloads/sdlc-grant-relay.<date>.pem   # + sets the secret
 ```
 
-The script refuses placeholder config, reads the Cloudflare token from the Keychain (never printed),
-and pipes the App key from the file to `wrangler secret put` (never printed). One run with
+Check the build without any login: `npx wrangler deploy --config relay/wrangler.toml --dry-run
+--outdir /tmp/relay-out`.
+
+The script refuses placeholder config, uses the wrangler session from (b), and pipes the App key
+from the file to `wrangler secret put` (never printed). One run with
 `--app-key` is enough; the secret persists; re-run it only if the App key is regenerated.
 
-**The relay URL.** Wrangler prints the `*.workers.dev` URL at deploy. Recommended instead:
-`https://grant.jamesmiller.blog` — dash.cloudflare.com → your account → Workers & Pages →
-`sdlc-grant-relay` → **Settings → Domains & Routes → Add → Custom domain**
-`grant.jamesmiller.blog` (zone `jamesmiller.blog`, which is already on this account; Cloudflare
-creates the DNS record). Either host works; the page patch (step d) assumes
-`https://grant.jamesmiller.blog` and must be regenerated for a different host.
+**The relay URL.** `https://grant.jamesmiller.blog`, created by the `routes` entry in
+`relay/wrangler.toml` (`custom_domain = true`, zone `jamesmiller.blog` on the same account).
+Wrangler creates the DNS record on deploy; nothing to click in the dashboard.
 
-## (d) Tell Patricia the relay URL
+## (d) Page config
 
-Patricia then: lands `patches/s3c/page-relay.patch` (sets `relayUrl` in `grant-page-src/config.js`
-and adds the relay host to `connect-src` in `index.html` — exactly
-`https://api.github.com https://grant.jamesmiller.blog`, no other hosts). If the deployed relay is
-a workers.dev URL instead, she substitutes that one host in both places before landing it. Then
-she copies the page source to the Pages repo as usual. The patch touches nothing else in
-`grant-page-src/` and will be rebased after item 61's (S3.4) page PR merges.
+Already landed in `grant-page-src` (not a patch): `relayUrl` in `config.js` and the relay host in
+the `index.html` `connect-src`, exactly `https://api.github.com https://grant.jamesmiller.blog`, no
+other hosts. `patches/s3c/page-relay.patch` is retired (redundant now that the change is in the
+source). Copy the page source to the Pages repo as usual.
 
 ## (e) Test with a harmless throwaway PR
 
@@ -146,11 +151,11 @@ she copies the page source to the Pages repo as usual. The patch touches nothing
 
 There is no CI deploy workflow and there must not be one by default: it would require a
 `CLOUDFLARE_API_TOKEN` stored in GitHub repo secrets **and** an edit to `.github/workflows/**`
-(admin patch territory), widening the token's custody from "James's Keychain only" to "GitHub,
+(admin patch territory), widening the token's custody from "James's local wrangler login only" to "GitHub,
 too". Deploys are rare (this Worker changes only with a new relay feature) and are a two-command
 local run that takes seconds. If James ever wants CI deploys anyway, it needs: a workflow file
 (admin patch), a scoped Cloudflare token in repo secrets, and accepting that the token lives
-outside the Keychain. Documented, deliberately not built.
+outside the local wrangler login. Documented, deliberately not built.
 
 ## Rate limiting (documented behaviour)
 

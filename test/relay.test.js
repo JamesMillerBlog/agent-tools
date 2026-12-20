@@ -376,9 +376,4 @@ describe('bundling and config drift', () => {
     const registered = JSON.parse(readFileSync(join(repoDir, 'rules/grant-credential.json'), 'utf8'));
     expect(JSON.parse(m[1])).toEqual(registered);
   });
-
-  it('the page-relay patch applies cleanly to the untouched grant page source', () => {
-    const { execFileSync } = require('node:child_process');
-    execFileSync('git', ['apply', '--check', join(repoDir, 'patches/s3c/page-relay.patch')], { cwd: repoDir });
-  });
 });

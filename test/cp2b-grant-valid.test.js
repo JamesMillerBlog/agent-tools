@@ -21,6 +21,10 @@ beforeAll(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cp2b-'));
   mkdirSync(join(dir, 'bin'));
   copyFileSync(join(repo, 'bin/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
+  // Once S3.2 has landed, the live file is CP2b plus passkey grants: undo S3.2 to recover the CP2b form.
+  if (readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8').includes('evaluatePasskeyGrant')) {
+    git(dir, 'apply', '--reverse', '--include=bin/*', join(repo, 'patches/s3/agent-tools.grant-valid.patch'));
+  }
   let landed = false;
   try { git(dir, 'apply', '--include=bin/*', '--check', '--reverse', patch); landed = true; } catch { /* not landed */ }
   if (!landed) git(dir, 'apply', '--include=bin/*', patch);
@@ -85,6 +89,9 @@ describe('cp2b grant-valid fixes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cp2b-blog-'));
     mkdirSync(join(dir, 'bin'));
     copyFileSync(join(repo, 'bin/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
+    if (readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8').includes('evaluatePasskeyGrant')) {
+      git(dir, 'apply', '--reverse', '--include=bin/*', join(repo, 'patches/s3/agent-tools.grant-valid.patch'));
+    }
     const blog = join(repo, 'patches/cp2b/blog.grant-valid.patch');
     let landed = false;
     try { git(dir, 'apply', '--include=bin/*', '--check', '--reverse', blog); landed = true; } catch { /* pending */ }

@@ -21,7 +21,8 @@ beforeAll(() => {
   // Historical patch contract: never apply retired patches to the new native-job workflow.
   copyFileSync(join(repoDir, 'patches/grant-job/base/agent-tools', `${WF}.txt`), join(dir, WF));
   git(dir, 'init', '-q');
-  try { git(dir, 'apply', '--check', '--reverse', patches[0]); landed = true; } catch { /* not landed */ }
+  // Landed once the live file has the trigger (it may since carry the later s3e `contains` filter, so the reverse check alone is not enough).
+  landed = readFileSync(join(dir, WF), 'utf8').includes('issue_comment:');
   before = landed ? null : readFileSync(join(dir, WF), 'utf8');
   if (!landed) git(dir, 'apply', patches[0]);
   after = readFileSync(join(dir, WF), 'utf8');
@@ -33,7 +34,7 @@ describe('s3b workflow patch', () => {
     for (const p of patches) {
       let ok = true;
       try { git(globalThis.__s3bDir, 'apply', '--check', '--reverse', p); } catch { ok = false; }
-      if (!ok) {
+      if (!ok && !landed) {
         const d = mkdtempSync(join(tmpdir(), 's3b-b-'));
         mkdirSync(join(d, '.github/workflows'), { recursive: true });
         copyFileSync(join(repoDir, 'patches/grant-job/base/agent-tools', `${WF}.txt`), join(d, WF));
@@ -45,7 +46,7 @@ describe('s3b workflow patch', () => {
   it('adds only the issue_comment (created) trigger and a body-prefix filter', () => {
     const active = after.split('\n').filter(l => !l.trim().startsWith('#')).join('\n');
     expect(active).toMatch(/issue_comment:\n    types: \[created\]/);
-    expect(active).toContain("startsWith(github.event.comment.body, 'sdlc-grant-v2 ')");
+    expect(active).toMatch(/(startsWith|contains)\(github\.event\.comment\.body, 'sdlc-grant-v2 '\)/);
     expect(active).toContain('github.event.issue.pull_request != null');
     expect(active).toContain('workflow_run:');
     expect(active).toContain('workflow_dispatch:');
@@ -56,7 +57,7 @@ describe('s3b workflow patch', () => {
     expect(after).toContain("'sdlc-grant-valid-refresh'");
     expect(after).toMatch(/cancel-in-progress: false/);
     const group = after.match(/group: >-\n([\s\S]*?)\n  cancel-in-progress/)[1];
-    expect(group).toContain("startsWith(github.event.comment.body, 'sdlc-grant-v2 ')");
+    expect(group).toMatch(/(startsWith|contains)\(github\.event\.comment\.body, 'sdlc-grant-v2 '\)/);
   });
   it('keeps the trusted checkout and the minimal permissions', () => {
     expect(after).toContain('ref: ${{ github.event.repository.default_branch }}');

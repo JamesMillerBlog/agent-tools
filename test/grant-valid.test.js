@@ -106,7 +106,7 @@ describe('admin bypass visibility and patch contract', () => {
       // Once S3.2 has landed the live file also carries passkey grants: layer the blog S3.2 patch on top.
       if (live.includes('evaluatePasskeyGrant')) {
         execFileSync('git', ['apply', '--include=bin/grant-valid.mjs', new URL('../patches/s3/blog.grant-valid.patch', import.meta.url).pathname], { cwd: dir });
-        live = live.replace("'../src/lib/grant.js'", "'./lib/grant.js'");
+        live = live.replace("'../src/lib/grant.js'", "'./lib/grant.mjs'");
       }
       expect(readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8')).toBe(live);
     } finally { rmSync(dir, { recursive: true, force: true }); }

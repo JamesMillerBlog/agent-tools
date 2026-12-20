@@ -234,20 +234,20 @@ describe('s3.2 passkey grants in grant-valid', () => {
 });
 
 describe('s3.2 blog patch', () => {
-  // The vendored verifier is the added file bin/lib/grant.js in the blog patch.
+  // The vendored verifier is the added file bin/lib/grant.mjs in the blog patch.
   const added = patch => {
-    const start = patch.indexOf('+++ b/bin/lib/grant.js');
+    const start = patch.indexOf('+++ b/bin/lib/grant.mjs');
     const rest = patch.slice(patch.indexOf('@@', start)).split('\n').slice(1);
     const body = [];
     for (const line of rest) { if (line.startsWith('diff --git')) break; if (line.startsWith('+')) body.push(line.slice(1)); }
     return `${body.join('\n')}\n`;
   };
-  it('vendored bin/lib/grant.js in the blog patch is byte-identical to src/lib/grant.js', () => {
+  it('vendored bin/lib/grant.mjs in the blog patch is byte-identical to src/lib/grant.js', () => {
     expect(added(readFileSync(blogPatch, 'utf8'))).toBe(readFileSync(join(repoDir, 'src/lib/grant.js'), 'utf8'));
   });
-  it('blog patch only touches bin/grant-valid.mjs and bin/lib/grant.js', () => {
+  it('blog patch only touches bin/grant-valid.mjs and bin/lib/grant.mjs', () => {
     const files = [...readFileSync(blogPatch, 'utf8').matchAll(/^diff --git a\/(\S+)/gm)].map(m => m[1]).sort();
-    expect(files).toEqual(['bin/grant-valid.mjs', 'bin/lib/grant.js']);
+    expect(files).toEqual(['bin/grant-valid.mjs', 'bin/lib/grant.mjs']);
     const atFiles = [...readFileSync(atPatch, 'utf8').matchAll(/^diff --git a\/(\S+)/gm)].map(m => m[1]);
     expect(atFiles).toEqual(['bin/grant-valid.mjs']);
   });
@@ -261,7 +261,7 @@ describe('s3.2 blog patch', () => {
     git(dir, 'apply', blogPatch);
     const blogSrc = readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8');
     const atSrc = readFileSync(join(scratch, 'bin/grant-valid.mjs'), 'utf8');
-    expect(blogSrc).toBe(atSrc.replace("'../src/lib/grant.js'", "'./lib/grant.js'"));
+    expect(blogSrc).toBe(atSrc.replace("'../src/lib/grant.js'", "'./lib/grant.mjs'"));
     // Same behaviour with the vendored copy (and no src/ directory at all).
     const blog = await import(pathToFileURL(join(dir, 'bin/grant-valid.mjs')).href);
     const sha = shaOf('a');

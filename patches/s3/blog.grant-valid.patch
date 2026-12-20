@@ -1,10 +1,10 @@
 diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
-index a013043..42f6522 100644
+index a013043..8a43fba 100644
 --- a/bin/grant-valid.mjs
 +++ b/bin/grant-valid.mjs
 @@ -1,4 +1,5 @@
  import { pathToFileURL } from 'node:url';
-+import { verify as verifyPasskeyGrant, GRANT_PREFIX, MAX_INPUT_BYTES } from './lib/grant.js';
++import { verify as verifyPasskeyGrant, GRANT_PREFIX, MAX_INPUT_BYTES } from './lib/grant.mjs';
  
  export const CONTEXT = 'sdlc / grant-valid';
  export const HUMAN = 'JamesMillerBlog';
@@ -145,11 +145,11 @@ index a013043..42f6522 100644
        console.log(JSON.stringify({ pr: pr.number, ...result }));
      } catch (error) {
        failed = true;
-diff --git a/bin/lib/grant.js b/bin/lib/grant.js
+diff --git a/bin/lib/grant.mjs b/bin/lib/grant.mjs
 new file mode 100644
 index 0000000..7bc343b
 --- /dev/null
-+++ b/bin/lib/grant.js
++++ b/bin/lib/grant.mjs
 @@ -0,0 +1,161 @@
 +// Passkey merge grant v2 (batch): format, parsing and verification (S3.1b). node:crypto only.
 +// The verifier trusts nothing about transport: the WebAuthn signature is the authority.

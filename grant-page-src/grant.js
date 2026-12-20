@@ -29,6 +29,41 @@ export function parseRefs(search) {
   return { refs, error: null };
 }
 
+// Loopback return URL, strict literal match. Do not use new URL(): it normalises 127.1, 0x7f.1, user@host etc.
+// Must stay identical to RETURN_RE in src/lib/grant-flow.js (test/grant-flow.test.js cross-checks them).
+export const RETURN_RE = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/r\/([A-Za-z0-9_-]{43})$/;
+export function validReturn(value) {
+  if (typeof value !== 'string' || !RETURN_RE.test(value)) return null;
+  return Number(RETURN_RE.exec(value)[1]) <= 65535 ? value : null;
+}
+const ISO_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+export const MAX_EXP_MS = 24 * 60 * 60 * 1000;
+
+// "?entries=repo%23pr%40sha,repo%23pr%40sha&exp=ISO&return=URL" (local request flow).
+// Returns null when there is no entries param (legacy ?pr= mode), else {refs, exp, returnUrl, error}.
+export function parseRequest(search, nowMs) {
+  const p = new URLSearchParams(search);
+  if (!p.has('entries')) return null;
+  const fail = error => ({ refs: [], exp: null, returnUrl: null, error });
+  const parts = p.get('entries').split(',');
+  if (parts.length < 1 || parts.length > MAX_ENTRIES) return fail(`Entries must list 1 to ${MAX_ENTRIES} pull requests.`);
+  const refs = []; const seen = new Set();
+  for (const v of parts) {
+    const m = /^([^#@]+)#([1-9]\d{0,8})@([0-9a-f]{40})$/.exec(v);
+    if (!m || !REPO_RE.test(m[1])) return fail('Each entry must look like owner/repo#number@fullsha.');
+    const key = `${m[1]}#${m[2]}`;
+    if (seen.has(key)) return fail('Duplicate entry.');
+    seen.add(key);
+    refs.push({ repo: m[1], pr: Number(m[2]), expectedSha: m[3] });
+  }
+  const exp = p.get('exp');
+  if (!exp || !ISO_Z.test(exp) || !Number.isFinite(Date.parse(exp))) return fail('exp must be an ISO time like 2026-12-20T14:00:00Z.');
+  const left = Date.parse(exp) - nowMs;
+  if (left <= 0) return fail('This request has already expired.');
+  if (left > MAX_EXP_MS) return fail('exp is more than 24 hours away.');
+  return { refs, exp, returnUrl: validReturn(p.get('return')), returnIgnored: p.has('return') && !validReturn(p.get('return')), error: null };
+}
+
 export function canonicalEntries(items) {
   return items.map(i => ({ repo: i.repo, pr: i.pr, sha: i.sha })).sort(compare);
 }
@@ -40,9 +75,9 @@ export function encodeGrantLine(grant) {
 
 export const isoSeconds = ms => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
-export function createApp({ document, fetch, credentials, config: cfg = config, now = () => Date.now(), location, win = {} }) {
+export function createApp({ document, fetch, credentials, config: cfg = config, now = () => Date.now(), location, win = {}, navigate = url => win.location.assign(url) }) {
   const $ = id => document.getElementById(id);
-  const state = { items: [], exp: null, busy: false };
+  const state = { items: [], exp: null, busy: false, request: null };
 
   function el(tag, text, className) {
     const e = document.createElement(tag);
@@ -103,7 +138,8 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     const btn = $('sign');
     btn.hidden = grantable.length === 0 || !!state.fatal;
     btn.disabled = state.busy;
-    $('exp').textContent = grantable.length ? `Grant expires ${isoSeconds(now() + EXP_MS)} (23 hours from now, at most 24 hours).` : '';
+    if (state.request) $('exp').textContent = grantable.length ? `Grant expires ${state.request.exp} (at most 24 hours from now).${state.request.returnIgnored ? ' The return address was not a local receiver and is ignored; you will copy the grant line instead.' : ''}` : '';
+    else $('exp').textContent = grantable.length ? `Grant expires ${isoSeconds(now() + EXP_MS)} (23 hours from now, at most 24 hours).` : '';
   }
 
   const status = (text, kind) => { const s = $('status'); s.textContent = text; s.className = kind ?? ''; };
@@ -114,12 +150,22 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     $('output').hidden = true;
     if (!cfg.origin || !cfg.rpId || /\.invalid$/.test(new URL(cfg.origin).hostname)) state.fatal = 'This page is not configured yet (origin and rpId are placeholders).';
     else if (location.origin !== cfg.origin) state.fatal = 'This page is not running on its configured origin. Signing is disabled.';
-    const parsed = parseRefs(location.search);
+    state.request = parseRequest(location.search, now());
+    const parsed = state.request ?? parseRefs(location.search);
     if (parsed.error) state.fatal = parsed.error;
     if (state.fatal) { state.items = []; render(); status(state.fatal, 'error'); return; }
     status('Loading…');
     state.items = await Promise.all(parsed.refs.map(loadItem));
+    if (state.request) {
+      // The request pins each head. Anything that differs, or any refusal, blocks the whole batch:
+      // the receiver only accepts a grant for exactly the requested entries.
+      for (const it of state.items) {
+        if (!it.refused && it.sha !== it.expectedSha) it.refused = `Head commit is ${it.sha.slice(0, 7)}, not the requested ${it.expectedSha.slice(0, 7)}.`;
+      }
+      if (state.items.some(i => i.refused)) state.fatal = 'At least one pull request cannot be approved as requested. Nothing can be signed.';
+    }
     render();
+    if (state.fatal) { status(state.fatal, 'error'); return; }
     const n = state.items.filter(i => !i.refused).length;
     status(n ? `${n} of ${state.items.length} pull request(s) can be approved.` : 'Nothing can be approved.', n ? '' : 'error');
   }
@@ -144,7 +190,8 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
         return;
       }
       const entries = canonicalEntries(grantable);
-      const exp = isoSeconds(now() + EXP_MS);
+      const exp = state.request ? state.request.exp : isoSeconds(now() + EXP_MS);
+      if (state.request && Date.parse(exp) <= now()) { status('This request expired. Nothing was signed.', 'error'); return; }
       const challenge = await challengeBytes(entries, exp);
       const options = { challenge, rpId: cfg.rpId, userVerification: 'required', timeout: 120000 };
       if (cfg.credentialId) options.allowCredentials = [{ type: 'public-key', id: fromBase64Url(cfg.credentialId) }];
@@ -166,7 +213,14 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
       $('output').hidden = false;
       $('signed').textContent = entries.map(e => `${e.repo}#${e.pr} @ ${e.sha.slice(0, 7)}`).join('\n') + `\nexpires ${exp}`;
       status('Signed. Copy the grant line below.');
+      // Relay first and awaited: navigating to the local receiver would abort an in-flight fetch.
       await submitToRelay(line, entries, exp);
+      if (state.request?.returnUrl) {
+        try {
+          status('Signed. Sending it to the local receiver…');
+          navigate(`${state.request.returnUrl}#${encodeURIComponent(line)}`);
+        } catch { status('Signed, but the local receiver could not be reached. Copy the line instead.', 'error'); }
+      }
       if (typeof win.GRANT_SUBMIT === 'function') {
         try { await win.GRANT_SUBMIT(line, entries); } catch { status('Signed, but submit hook failed. Copy the line instead.', 'error'); }
       }

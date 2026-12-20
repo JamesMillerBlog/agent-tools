@@ -9,10 +9,11 @@ import { generateKeyPairSync, verify as cryptoVerify, createPublicKey } from 'no
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 import {
-  handleRequest, buildAppJwt, pemToRsaPrivateJwk, grantCommentBody, RELAY_NOTE,
+  handleRequest, buildAppJwt, pemToRsaPrivateJwk, grantCommentBody,
   resetRateLimits, MAX_BODY_BYTES, RATE_PER_IP,
 } from '../relay/worker.js';
 import { encodeGrant } from '../src/lib/grant.js';
+import { extractGrantLine } from '../src/lib/grant-comment.js';
 import { makeAuthenticator } from './fixtures/soft-authenticator.js';
 
 const repoDir = fileURLToPath(new URL('..', import.meta.url));
@@ -246,10 +247,12 @@ describe('happy path and posting', () => {
         { repo: BLOG, pr: 3, status: 'posted', commentId: 2 },
       ],
     });
-    // Fixed template only: every posted body is RELAY_NOTE + the verified line.
+    // Fixed template only: visible text from the verified entries/exp, signed line hidden.
     const bodies = postedBodies(mock);
-    expect(bodies).toEqual([grantCommentBody(line), grantCommentBody(line)]);
-    expect(bodies[0]).toBe(`${RELAY_NOTE}\n\n${line}`);
+    const entries = [{ repo: TOOLS, pr: 7, sha: A }, { repo: BLOG, pr: 3, sha: C }];
+    expect(bodies).toEqual([grantCommentBody(line, entries, EXP), grantCommentBody(line, entries, EXP)]);
+    expect(bodies[0]).toBe(`Grant from James (passkey) for 2 PRs, expires Mon 21 Dec 2026 11:00 UTC:\n- ${TOOLS}#7 @ aaaaaaa\n- ${BLOG}#3 @ ccccccc\n\n<!-- ${line} -->`);
+    expect(extractGrantLine(bodies[0])).toBe(line);
     // Per-repo installation used, authenticated with the minted token.
     expect(tokenMints(mock).map(c => c.path)).toEqual(['/app/installations/111/access_tokens', '/app/installations/222/access_tokens']);
     for (const c of commentPosts(mock)) expect(c.auth).toBe(`Bearer ${INSTALL_TOKEN_SENTINEL}`);
@@ -260,7 +263,9 @@ describe('happy path and posting', () => {
     const line = signed([{ repo: TOOLS, pr: 7, sha: A }]);
     const res = await call(line, { fetch: mock.fetch, body: { line, template: 'PWNED {{body}}', body: 'attacker text', repo: BLOG } });
     expect(res.status).toBe(200);
-    expect(postedBodies(mock)).toEqual([grantCommentBody(line)]);
+    expect(postedBodies(mock)).toEqual([grantCommentBody(line, [{ repo: TOOLS, pr: 7, sha: A }], EXP)]);
+    expect(postedBodies(mock)[0]).toBe(`Grant from James (passkey) for ${TOOLS}#7 @ aaaaaaa, expires Mon 21 Dec 2026 11:00 UTC\n\n<!-- ${line} -->`);
+    expect(postedBodies(mock)[0]).not.toMatch(/PWNED|attacker/);
   });
 
   it('replay is idempotent: identical comment already there means skip', async () => {
@@ -272,6 +277,16 @@ describe('happy path and posting', () => {
     expect(second.status).toBe(200);
     expect((await second.json()).results).toEqual([{ repo: TOOLS, pr: 7, status: 'skipped' }]);
     expect(commentPosts(mock).length).toBe(1);
+  });
+
+  it('idempotent by the hidden line: an old-format or differently worded comment with the same line skips', async () => {
+    const line = signed([{ repo: TOOLS, pr: 7, sha: A }]);
+    for (const existing of [line, `anything at all\n<!-- ${line} -->`]) {
+      const mock = github({ comments: { [`${TOOLS}#7`]: [{ id: 5, body: existing }] } });
+      const res = await call(line, { fetch: mock.fetch });
+      expect((await res.json()).results).toEqual([{ repo: TOOLS, pr: 7, status: 'skipped' }]);
+      expect(commentPosts(mock).length).toBe(0);
+    }
   });
 
   it('a comment POST failure is reported per entry without failing the other entries', async () => {

@@ -15,11 +15,10 @@ import {
   parseGrantLine,
   GRANT_PREFIX,
 } from '../src/lib/grant.js';
+import { formatGrantComment, extractGrantLine } from '../src/lib/grant-comment.js';
 
 export const ALLOWED_PATH = '/grant';
 export const MAX_BODY_BYTES = 16 * 1024;
-// Fixed comment template: everything except the verified grant line is constant.
-export const RELAY_NOTE = 'Approved with a passkey on the grant page. Posted by sdlc-grant-relay; comment body is fixed, only the signature-verified grant line varies.';
 // Idempotency scan: newest-first pages of issue comments (bounded; a flood cannot
 // make this unbounded).
 export const MAX_IDEMPOTENCY_PAGES = 10;
@@ -157,8 +156,10 @@ async function installationToken(fetchFn, appId, privateKey, installationId, now
 
 // ---- Grant comment (fixed template). ----
 
-export function grantCommentBody(line) {
-  return `${RELAY_NOTE}\n\n${line}`;
+// Visible text comes only from the signature-verified entries/exp; the signed line is
+// hidden in an HTML comment (see src/lib/grant-comment.js).
+export function grantCommentBody(line, entries, exp) {
+  return formatGrantComment(line, entries, exp);
 }
 
 // ---- Request handling. ----
@@ -189,7 +190,8 @@ async function checkEntry(fetchFn, entry) {
   return {};
 }
 
-async function commentAlreadyPosted(fetchFn, token, entry, body) {
+// Idempotent by the hidden signed line, whatever the surrounding text or format.
+async function commentAlreadyPosted(fetchFn, token, entry, line) {
   for (let page = 1; page <= MAX_IDEMPOTENCY_PAGES; page++) {
     const res = await fetchFn(
       `https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments?per_page=100&page=${page}`,
@@ -198,7 +200,7 @@ async function commentAlreadyPosted(fetchFn, token, entry, body) {
     if (!res.ok) return { error: 'comment_scan_failed' };
     const comments = await res.json();
     if (!Array.isArray(comments)) return { error: 'comment_scan_failed' };
-    if (comments.some(c => c?.body === body)) return { exists: true };
+    if (comments.some(c => extractGrantLine(c?.body) === line)) return { exists: true };
     if (comments.length < 100) return { exists: false };
   }
   return { error: 'comment_scan_failed' };
@@ -345,8 +347,8 @@ export async function handleRequest(request, env, deps = {}) {
         tokens.set(installationId, await installationToken(fetchFn, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, installationId, nowMs));
       }
       const token = tokens.get(installationId);
-      const body = grantCommentBody(line);
-      const existing = await commentAlreadyPosted(fetchFn, token, entry, body);
+      const body = grantCommentBody(line, grant.entries, grant.exp);
+      const existing = await commentAlreadyPosted(fetchFn, token, entry, line);
       if (existing.error) { failed = true; results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason: existing.error }); continue; }
       if (existing.exists) { results.push({ repo: entry.repo, pr: entry.pr, status: 'skipped' }); continue; }
       const posted = await postComment(fetchFn, token, entry, body);

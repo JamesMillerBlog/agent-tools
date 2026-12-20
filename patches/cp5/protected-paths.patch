@@ -1,0 +1,14 @@
+diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
+--- a/.sdlc/protected-paths
++++ b/.sdlc/protected-paths
+@@ -5,4 +5,10 @@
+ bin/grant-valid.mjs
+ patches/cp2/**
+ .github/workflows/grant-valid.yml
+ patches/cp2b/**
++src/commands/ci.js
++src/lib/protected.js
++src/lib/attest.js
++rules/attest-ca.pub
++image.lock
++patches/cp5/**

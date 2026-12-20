@@ -28,7 +28,7 @@ function githubFetch(relay) {
 }
 const reply = (status, body) => async () => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
-async function run({ relay, config = cfg, clip } = {}) {
+async function run({ relay, config = cfg, clip, search: forced, navigate } = {}) {
   const doc = makeDocument(GRANT_IDS);
   const f = githubFetch(relay);
   const credentials = { get: async opts => {
@@ -37,8 +37,8 @@ async function run({ relay, config = cfg, clip } = {}) {
     return { rawId: new TextEncoder().encode('cred-1'), response: { authenticatorData: buf(g.authenticatorData), clientDataJSON: buf(g.clientDataJSON), signature: buf(g.signature) } };
   } };
   const win = { navigator: { clipboard: { writeText: async t => { clip?.push(t); } } } };
-  const search = `?pr=${encodeURIComponent(`${TOOLS}#45`)}&pr=${encodeURIComponent(`${BLOG}#143`)}`;
-  const app = createApp({ document: doc, fetch: f.fetch, credentials, config, now: () => NOW, location: { origin: ORIGIN, search }, win });
+  const search = forced ?? `?pr=${encodeURIComponent(`${TOOLS}#45`)}&pr=${encodeURIComponent(`${BLOG}#143`)}`;
+  const app = createApp({ document: doc, fetch: f.fetch, credentials, config, now: () => NOW, location: { origin: ORIGIN, search }, win, ...(navigate ? { navigate } : {}) });
   await app.start();
   await doc.byId.sign.click();
   return { doc, ...f, relayCalls: f.calls.filter(c => c.url.startsWith(RELAY)) };
@@ -141,5 +141,19 @@ describe('relay submit', () => {
       return f.calls.filter(c => c.url.startsWith(RELAY));
     })();
     expect(wrongOrigin).toHaveLength(0);
+  });
+
+  it('request mode with a return URL: the relay POST finishes before the page navigates', async () => {
+    const events = [];
+    const RET = `http://127.0.0.1:51234/r/${'A'.repeat(43)}`;
+    const exp = '2026-12-21T11:00:00Z';
+    const search = '?' + new URLSearchParams({ entries: `${BLOG}#143@${sha('c')},${TOOLS}#45@${sha('a')}`, exp, return: RET });
+    const t = await run({
+      search,
+      relay: async () => { await new Promise(r => setTimeout(r, 20)); events.push('relay-done'); return { ok: true, status: 200, json: async () => ({ ok: true, results: okResults }) }; },
+      navigate: u => events.push(`navigate:${u.split('#')[0]}`),
+    });
+    expect(events).toEqual(['relay-done', `navigate:${RET}`]);
+    expect(t.relayCalls).toHaveLength(1);
   });
 });

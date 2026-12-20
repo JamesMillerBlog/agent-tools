@@ -3,7 +3,7 @@
 `sdlc-grant-relay` is a Cloudflare Worker on James's **existing** Cloudflare account (the one that
 already hosts `jamesmiller.blog` DNS). The grant page on James's phone POSTs the signed
 `sdlc-grant-v2` line to it; the relay verifies the passkey signature (same code as
-`sdlc / grant-valid`), confirms each PR is open at the signed head, and posts the line as a PR
+`sdlc / grant-valid`), confirms each PR is open at the signed head, and posts the line (hidden in a short readable comment, see `docs/grant-comment.md`) as a PR
 comment through a dedicated GitHub App. One tap, no paste.
 
 **Custody decision James already approved:** the Worker holds exactly one secret — the private key

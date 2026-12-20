@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// grant-verify.mjs <credential.json> <grant-line-or-file> --repo R --pr N --head SHA [--now ISO]
+// Grant format v2 (batch). grant-verify.mjs <credential.json> <grant-line-or-file> --repo R --pr N --head SHA [--now ISO]
 // Exit 0 valid, 1 invalid (reason on stderr), 2 usage error.
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import { verifyGrant, MAX_INPUT_BYTES } from '../src/lib/grant.js';
@@ -36,6 +36,6 @@ if (existsSync(input)) {
 }
 
 const r = verifyGrant({ input, credential, expected: { repo: opt.repo, pr: Number(opt.pr), sha: opt.head }, now });
-if (r.valid) { process.stdout.write(`valid ${r.grant.repo}#${r.grant.pr} @ ${r.grant.sha.slice(0, 7)}\n`); process.exit(0); }
+if (r.valid) { process.stdout.write(`valid ${opt.repo}#${opt.pr} @ ${opt.head.slice(0, 7)} (batch of ${r.grant.entries.length})\n`); process.exit(0); }
 process.stderr.write(`grant-verify: invalid: ${r.reason}: ${r.detail}\n`);
 process.exit(1);

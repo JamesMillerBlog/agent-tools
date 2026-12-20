@@ -4,6 +4,7 @@ Shipped in S0:
   pr           Open a pull request and shepherd it to ready
   setup-repo   Prepare or check repository setup
   recipe       Manage Mac Docker environments
+  worker       Run Pi directly in a hardened recipe container
   token        Configure and mint worker tokens
   ci           Run the CI gate
   privacy      Scan for secrets and private terms

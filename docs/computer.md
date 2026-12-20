@@ -115,6 +115,34 @@ bin/start-agent --target host --repo JamesMillerBlog/agent-tools \
   --item 66 --spec-file /path/to/task.md   # host Pi openai-codex/gpt-6.1-sol
 ```
 
+## Host model fallback
+
+A host target starts `pi openai-codex/gpt-6.1-sol --effort medium` as the
+primary. When ChatGPT is at its usage limit, the coordinator's probe script
+(that script is not in this repo) writes one word to a host state file and the
+launcher falls back to `claude --model claude-sonnet-5-5 --effort medium`.
+The file path comes from `START_AGENT_HOST_MODEL_STATE` or the
+`--host-model-state PATH` option (the option wins). The file holds exactly
+`codex` or `sonnet`; if neither is configured, or the file is missing,
+unreadable or says anything else, the launcher fails to the primary codex and
+prints a note. The launcher only ever reads that file, never writes it, and
+prints the chosen model plus the state-file reason (no secrets).
+
+Claude is allowed only as this fallback with exactly `claude-sonnet-5-5` at
+medium effort. Any other Claude model, any caller `--model`/`--agent`
+override, opencode-go, GLM on a host target, and any non-GLM model on a
+computer target are refused. The computer target still requires the lifecycle
+proof marker and ignores the host state file entirely.
+
+```sh
+bin/start-agent --target host --repo JamesMillerBlog/agent-tools \
+  --item 66 --spec-file /path/to/task.md \
+  --host-model-state /path/to/host-model-state
+START_AGENT_HOST_MODEL_STATE=/path/to/host-model-state bin/start-agent \
+  --target host --repo JamesMillerBlog/agent-tools \
+  --item 66 --spec-file /path/to/task.md
+```
+
 `node bin/container-computer.mjs prove` restarts the computer, verifies the
 installed payload, requires a real GLM-5.3 answer from container Pi, runs the
 containment probes and only then writes the private marker. The launcher prints

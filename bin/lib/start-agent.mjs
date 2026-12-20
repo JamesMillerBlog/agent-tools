@@ -1,6 +1,6 @@
 // Single deterministic worker launcher. Placement selects model; callers cannot.
 import { spawn } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readMarker, validateMarker } from "./computer-proof-marker.mjs";
@@ -13,6 +13,7 @@ export function parseOptions(args) {
     "--spec-file": "spec",
     "--item": "item",
     "--name": "name",
+    "--host-model-state": "hostModelState",
   };
   while (args.length) {
     const flag = args.shift();
@@ -24,7 +25,7 @@ export function parseOptions(args) {
     const value = args.shift();
     if (!key || !value || options[key])
       throw new Error(
-        "Usage: bin/start-agent --target host|COMPUTER --repo REPO --spec-file PATH --item N [--name NAME]",
+        "Usage: bin/start-agent --target host|COMPUTER --repo REPO --spec-file PATH --item N [--name NAME] [--host-model-state PATH]",
       );
     options[key] = value;
   }
@@ -37,10 +38,49 @@ export function parseOptions(args) {
     throw new Error("Target, repo, spec file and numeric item are required");
   return options;
 }
-export function planWorkerStart(options, marker, remoteRepoId) {
+// The coordinator's probe script writes one word, "codex" or "sonnet", to a
+// host state file; the launcher only ever reads it, never writes it.
+export function hostModelStatePath(options, env = process.env) {
+  return options?.hostModelState || env.START_AGENT_HOST_MODEL_STATE || null;
+}
+export async function readHostModelState(path) {
+  if (!path)
+    return {
+      state: "codex",
+      reason: "no host model state file configured; using primary",
+    };
+  let content;
+  try {
+    content = (await readFile(path, "utf8")).trim();
+  } catch {
+    return {
+      state: "codex",
+      reason: "host model state file missing or unreadable; using primary",
+    };
+  }
+  if (content === "codex" || content === "sonnet")
+    return { state: content, reason: content };
+  return {
+    state: "codex",
+    reason: "host model state file value was not codex or sonnet; using primary",
+  };
+}
+// Claude is allowed only as the ChatGPT usage-limit fallback, with exactly
+// claude-sonnet-5-5 at medium effort; no other Claude model is ever chosen.
+export function hostPlacement(hostState) {
+  if (hostState === "sonnet")
+    return { agent: "claude", model: "claude-sonnet-5-5", effort: "medium" };
+  if (hostState === "codex")
+    return { agent: "pi", model: "openai-codex/gpt-6.1-sol", effort: "medium" };
+  throw new Error("Host model state must be codex or sonnet");
+}
+export function planWorkerStart(options, marker, remoteRepoId, hostState) {
   if (options.model || options.agent || options.effort)
     throw new Error("Agent, model and effort overrides forbidden");
   const host = options.target === "host";
+  const placement = host
+    ? hostPlacement(hostState === undefined ? "codex" : hostState)
+    : { agent: "pi", model: "opencode/glm-5.3", effort: "medium" };
   if (!host) validateMarker(marker, options.target);
   if (!host && !/^[a-f0-9-]+$/i.test(remoteRepoId || ""))
     throw new Error("Computer-local repo ID required");
@@ -53,11 +93,11 @@ export function planWorkerStart(options, marker, remoteRepoId) {
     "--repo",
     host ? options.repo : `id:${remoteRepoId}`,
     "--agent",
-    "pi",
+    placement.agent,
     "--model",
-    host ? "openai-codex/gpt-6.1-sol" : "opencode/glm-5.3",
+    placement.model,
     "--effort",
-    "medium",
+    placement.effort,
     // Orca rejects --item with --on: the caller comments results on the item.
     ...(host ? ["--item", options.item] : []),
     "--spec-file",
@@ -121,7 +161,10 @@ export async function main(args) {
     "/Applications/Orca.app/Contents/Resources/bin/orca";
   let marker;
   let repoId;
-  if (options.target !== "host") {
+  let hostModel;
+  if (options.target === "host") {
+    hostModel = await readHostModelState(hostModelStatePath(options));
+  } else {
     marker = await readMarker(options.target);
     const environment = parseJson(
       await capture(cli, ["environment", "list", "--json"]),
@@ -154,8 +197,15 @@ export async function main(args) {
       throw new Error("Computer repo missing or ambiguous; no local fallback");
     repoId = rows[0].id;
   }
-  const command = planWorkerStart(options, marker, repoId);
-  if (options.target !== "host")
+  const command = planWorkerStart(options, marker, repoId, hostModel?.state);
+  if (options.target === "host") {
+    const placement = hostPlacement(hostModel.state);
+    console.log(
+      `host model: ` +
+        `${placement.agent} ${placement.model} --effort ${placement.effort}` +
+        ` (state file: ${hostModel.reason})`,
+    );
+  } else
     console.log(
       `note: --item is not accepted with --on; comment results on item ${options.item} yourself`,
     );

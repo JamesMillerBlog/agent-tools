@@ -6,6 +6,9 @@ import {
   planWorkerStart,
   parseOptions,
   launcherEnv,
+  hostModelStatePath,
+  hostPlacement,
+  readHostModelState,
 } from "../bin/lib/start-agent.mjs";
 import {
   readMarker,
@@ -34,6 +37,8 @@ const options = {
   spec: "/tmp/synthetic-task.md",
 };
 const model = (args) => args[args.indexOf("--model") + 1];
+const agent = (args) => args[args.indexOf("--agent") + 1];
+const effortAt = (args) => args[args.indexOf("--effort") + 1];
 describe("deterministic worker placement", () => {
   it("host always chooses Pi codex medium and explicitly local environment", () => {
     const args = planWorkerStart(options);
@@ -64,6 +69,66 @@ describe("deterministic worker placement", () => {
     expect(() =>
       planWorkerStart({ ...options, model: "opencode/glm-5.3" }),
     ).toThrow("overrides"));
+  it("never places glm on a host target under any state", () => {
+    for (const hostState of ["codex", "sonnet", undefined]) {
+      const args = planWorkerStart(options, undefined, undefined, hostState);
+      expect(model(args)).not.toBe("opencode/glm-5.3");
+      expect(effortAt(args)).toBe("medium");
+    }
+  });
+  it("host state codex keeps primary pi codex medium", () => {
+    const args = planWorkerStart(options, undefined, undefined, "codex");
+    expect(agent(args)).toBe("pi");
+    expect(model(args)).toBe("openai-codex/gpt-6.1-sol");
+    expect(effortAt(args)).toBe("medium");
+  });
+  it("host state sonnet falls back to claude sonnet-5-5 medium only", () => {
+    const args = planWorkerStart(options, undefined, undefined, "sonnet");
+    expect(agent(args)).toBe("claude");
+    expect(model(args)).toBe("claude-sonnet-5-5");
+    expect(effortAt(args)).toBe("medium");
+    expect(args.slice(0, 4)).toEqual([
+      "orchestration",
+      "worker-start",
+      "--environment",
+      "local",
+    ]);
+  });
+  it("refuses unknown host state instead of guessing a model", () => {
+    expect(() => hostPlacement("opus")).toThrow("codex or sonnet");
+    expect(() =>
+      planWorkerStart(options, undefined, undefined, "opus"),
+    ).toThrow("codex or sonnet");
+  });
+  it("refuses claude with another model even inside the fallback state", () =>
+    expect(() =>
+      planWorkerStart(
+        { ...options, agent: "claude", model: "claude-opus-5-5" },
+        undefined,
+        undefined,
+        "sonnet",
+      ),
+    ).toThrow("overrides"));
+  it("refuses claude when the state does not ask for the fallback", () =>
+    expect(() =>
+      planWorkerStart(
+        { ...options, agent: "claude" },
+        undefined,
+        undefined,
+        "codex",
+      ),
+    ).toThrow("overrides"));
+  it("computer target ignores the host state and stays glm", () => {
+    const args = planWorkerStart(
+      { ...options, target: "sdlc-computer" },
+      proof,
+      "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      "sonnet",
+    );
+    expect(agent(args)).toBe("pi");
+    expect(model(args)).toBe("opencode/glm-5.3");
+    expect(effortAt(args)).toBe("medium");
+  });
   it("refuses unknown and unproven computer targets", () => {
     expect(() =>
       planWorkerStart({ ...options, target: "unknown" }, proof, "abc"),
@@ -88,6 +153,7 @@ describe("deterministic worker placement", () => {
     ["--model", "opencode/glm-5.3"],
     ["--model", "opencode-go/glm-5.3"],
     ["--model", "openai-codex/gpt-6.1-sol"],
+    ["--model", "claude-sonnet-5-5"],
     ["--effort", "high"],
   ])("refuses caller override %s %s", (flag, value) => {
     expect(() =>
@@ -115,6 +181,82 @@ describe("deterministic worker placement", () => {
         PATH: "/bin",
       }),
     ).toEqual({ PATH: "/bin" });
+  });
+});
+describe("host model state file", () => {
+  it("state file saying codex resolves to the primary with that reason", async () => {
+    const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
+    directories.push(base);
+    const path = join(base, "host-model-state");
+    await writeFile(path, "codex\n");
+    expect(await readHostModelState(path)).toEqual({
+      state: "codex",
+      reason: "codex",
+    });
+  });
+  it("state file saying sonnet resolves to the fallback with that reason", async () => {
+    const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
+    directories.push(base);
+    const path = join(base, "host-model-state");
+    await writeFile(path, "sonnet");
+    expect(await readHostModelState(path)).toEqual({
+      state: "sonnet",
+      reason: "sonnet",
+    });
+  });
+  it.each([
+    ["missing path", null],
+    ["absent file", "unset-path"],
+    ["garbled value", "garbled-path"],
+    ["other model word", "other-word-path"],
+  ])("%s fails to the primary codex with a note", async (_, key) => {
+    const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
+    directories.push(base);
+    const missing = join(base, key || "unset");
+    let path = missing;
+    if (key === "garbled-path") {
+      path = join(base, "garbled-path");
+      await writeFile(path, "opus-4-when-chaotic");
+    }
+    if (key === "other-word-path") {
+      path = join(base, "other-word-path");
+      await writeFile(path, "sonnet-medium");
+    }
+    const resolved = await readHostModelState(path);
+    expect(resolved.state).toBe("codex");
+    expect(resolved.reason).toMatch(/using primary/);
+  });
+  it("unreadable state file fails to the primary codex with a note", async () => {
+    const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
+    directories.push(base);
+    const path = join(base, "locked-state");
+    await writeFile(path, "sonnet");
+    await chmod(path, 0o000);
+    const resolved = await readHostModelState(path);
+    expect(resolved.state).toBe("codex");
+    expect(resolved.reason).toMatch(/using primary/);
+  });
+  it("takes the state path from the option, the env, or neither", () => {
+    const env = { START_AGENT_HOST_MODEL_STATE: "/tmp/from-env" };
+    expect(hostModelStatePath({ hostModelState: "/tmp/opt" }, env)).toBe(
+      "/tmp/opt",
+    );
+    expect(hostModelStatePath({}, env)).toBe("/tmp/from-env");
+    expect(hostModelStatePath({}, {})).toBe(null);
+    expect(
+      parseOptions([
+        "--target",
+        "host",
+        "--repo",
+        "agent-tools",
+        "--item",
+        "66",
+        "--spec-file",
+        "/tmp/task",
+        "--host-model-state",
+        "/tmp/state",
+      ]).hostModelState,
+    ).toBe("/tmp/state");
   });
 });
 describe("lifecycle proof receipts", () => {

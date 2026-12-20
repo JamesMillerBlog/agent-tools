@@ -47,9 +47,13 @@ found no remaining container. This is mechanics evidence only, not model proof.
 - Host Pi intentionally has no OpenCode provider. Do not restore it or route GLM
   through host Pi. `bin/start-agent` deterministically chooses host Pi
   `openai-codex/gpt-6.1-sol`, or container Pi `opencode/glm-5.3` only with the
-  lifecycle's private successful-proof marker. Caller model/agent overrides,
-  Claude and opencode-go are refused. Legacy opencode-go credentials are not
-  used by either route.
+  lifecycle's private successful-proof marker. When ChatGPT is at its usage
+  limit, a host state file (`START_AGENT_HOST_MODEL_STATE` or
+  `--host-model-state PATH`) saying `sonnet` falls back to
+  `claude-sonnet-5-5` medium; missing, unreadable or any other value fails to
+  the primary codex with a note. Claude is allowed only as that fallback.
+  Caller model/agent overrides, any other Claude model and opencode-go are
+  refused. Legacy opencode-go credentials are not used by either route.
 - Orca's OpenCode agent holds no paid key: `~/.local/share/opencode/auth.json`
   contains only an Anthropic OAuth entry, and its sessions use free
   `opencode/big-pickle`. There is no hidden paid credential to reuse.

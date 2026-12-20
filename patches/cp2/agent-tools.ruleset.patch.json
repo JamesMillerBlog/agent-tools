@@ -1,0 +1,10 @@
+[
+  {
+    "op": "add",
+    "path": "/rules/2/parameters/required_status_checks/-",
+    "value": {
+      "context": "sdlc / grant-valid",
+      "integration_id": 15368
+    }
+  }
+]

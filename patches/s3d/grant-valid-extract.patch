@@ -1,0 +1,23 @@
+diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
+index a63899d..86fb7bf 100644
+--- a/bin/grant-valid.mjs
++++ b/bin/grant-valid.mjs
+@@ -1,5 +1,6 @@
+ import { pathToFileURL } from 'node:url';
+-import { verify as verifyPasskeyGrant, GRANT_PREFIX, MAX_INPUT_BYTES } from '../src/lib/grant.js';
++import { verify as verifyPasskeyGrant, MAX_INPUT_BYTES } from '../src/lib/grant.js';
++import { extractGrantLines } from '../src/lib/grant-comment.js';
+ 
+ export const CONTEXT = 'sdlc / grant-valid';
+ export const HUMAN = 'JamesMillerBlog';
+@@ -69,8 +70,8 @@ export function evaluatePasskeyGrant(pr, comments, credential, repo, now) {
+   const ordered = [...comments].filter(c => typeof c?.body === 'string').sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0));
+   let attempts = 0;
+   for (const comment of ordered) {
+-    const lines = comment.body.slice(0, MAX_COMMENT_BODY).split('\n').map(line => line.replace(/\r$/, ''))
+-      .filter(line => line.startsWith(`${GRANT_PREFIX} `)).slice(0, MAX_LINES_PER_COMMENT);
++    // Old raw line or new hidden `<!-- sdlc-grant-v2 ... -->` line; visible text is never trusted.
++    const lines = extractGrantLines(comment.body.slice(0, MAX_COMMENT_BODY), MAX_LINES_PER_COMMENT);
+     for (const line of lines) {
+       if (attempts++ >= MAX_VERIFY_ATTEMPTS) return { valid: false, reason: 'no current-head grant (verification limit reached)' };
+       let result;

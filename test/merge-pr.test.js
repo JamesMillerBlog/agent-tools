@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { main, bodyProblems, parseArgs } from '../bin/merge-pr.mjs';
+import { main, bodyProblems, parseArgs, guarded } from '../bin/merge-pr.mjs';
 import { encodeGrant } from '../src/lib/grant.js';
 import { makeAuthenticator } from './fixtures/soft-authenticator.js';
 
@@ -24,11 +24,12 @@ const gql = ({ state = 'CLEAN', head = H1, body = BODY, checks, prState = 'OPEN'
 const run = (id, status = 'completed', conclusion = 'success', t = '2026-12-20T11:55:00Z') => ({ id, status, conclusion, completed_at: status === 'completed' ? t : null });
 
 // Scripted gh. `prs`: successive GraphQL responses (last repeats). `runs`: successive check-run lists (last repeats).
-function fakeGh({ prs, runs = [[run(1)]], comments = [], credential = auth.credential, mergeOk = true }) {
-  const calls = []; let gi = 0; let ri = 0;
+function fakeGh({ prs, runs = [[run(1)]], comments = [], credential = auth.credential, mergeOk = true, wfAfter = [{ databaseId: 5, status: 'completed', conclusion: 'success' }] }) {
+  const calls = []; let gi = 0; let ri = 0; let dispatched = false;
   const gh = async args => {
     calls.push(args);
     const j = args.join(' ');
+    expect(j).not.toMatch(/admin|bypass|force/i);
     const ok = o => ({ code: 0, stdout: typeof o === 'string' ? o : JSON.stringify(o), stderr: '' });
     if (args[0] === 'api' && args[1] === 'graphql') { const r = prs[Math.min(gi++, prs.length - 1)]; return ok(r); }
     if (j.includes('/check-runs?')) return ok({ check_runs: runs[Math.min(ri++, runs.length - 1)] });
@@ -37,7 +38,8 @@ function fakeGh({ prs, runs = [[run(1)]], comments = [], credential = auth.crede
     if (j.includes('/rules/branches/main')) return ok([{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }, { context: 'sdlc / grant-valid' }] } }]);
     if (j.includes('/commits?sha=main')) return ok([{}, {}]);
     if (j.includes('rule-suites')) return ok([]);
-    if (args[0] === 'workflow') return ok('');
+    if (args[0] === 'run' && args[1] === 'list') return ok(dispatched ? [{ databaseId: 4, status: 'completed', conclusion: 'success' }, ...wfAfter] : [{ databaseId: 4, status: 'completed', conclusion: 'success' }]);
+    if (args[0] === 'workflow') { dispatched = true; return ok(''); }
     if (args[0] === 'pr' && args[1] === 'merge') return mergeOk ? ok('') : { code: 1, stdout: '', stderr: 'merge blocked' };
     return { code: 1, stdout: '', stderr: `unmocked: ${j}` };
   };
@@ -64,10 +66,10 @@ describe('merge-pr', () => {
     expect(dispatches(f)).toHaveLength(0);
   });
 
-  it('BLOCKED, only grant-valid stale, verified grant: one dispatch then merges when fresh CLEAN', async () => {
+  it('BLOCKED, grant-valid absent from rollup, verified grant: one dispatch then merges when fresh CLEAN', async () => {
     const f = fakeGh({
-      prs: [gql({ state: 'BLOCKED' }), gql({ state: 'BLOCKED' }), gql({ state: 'CLEAN' }), MERGED],
-      runs: [[run(1)], [run(1), run(2, 'in_progress', null)], [run(1), run(2)]],
+      prs: [gql({ state: 'BLOCKED', checks: [check('test')] }), gql({ state: 'BLOCKED', checks: [check('test')] }), gql({ state: 'CLEAN' }), MERGED],
+      runs: [[]],
       comments: [{ id: 1, body: `Grant from James\n\n<!-- ${grantLine()} -->` }],
     });
     const r = await go([REPO, '7'], f, { now: () => NOW + NOW_SHIFT.v });
@@ -75,8 +77,32 @@ describe('merge-pr', () => {
     expect(r.code).toBe(0);
     expect(dispatches(f)).toEqual([['workflow', 'run', 'grant-valid.yml', '-R', REPO, '--ref', 'main']]);
     expect(merged(f)).toHaveLength(1);
-    // dispatch happens before the merge
     expect(f.calls.indexOf(dispatches(f)[0])).toBeLessThan(f.calls.indexOf(merged(f)[0]));
+  });
+
+  it('stale-but-green grant-valid (49/52 shape): dispatch completes with no new check run, CLEAN, merges', async () => {
+    const f = fakeGh({ prs: [gql({ state: 'BLOCKED' }), gql({ state: 'CLEAN' }), MERGED], runs: [[run(1)]], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }] });
+    const r = await go([REPO, '7'], f, { now: () => NOW + NOW_SHIFT.v });
+    expect(r.code).toBe(0);
+    expect(dispatches(f)).toHaveLength(1);
+    expect(merged(f)).toHaveLength(1);
+  });
+
+  it('BLOCKED while a refresh run is in progress at start: waits, then decides (dispatch) instead of timing out', async () => {
+    const f = fakeGh({ prs: [gql({ state: 'BLOCKED' }), gql({ state: 'BLOCKED' }), gql({ state: 'BLOCKED' }), gql({ state: 'CLEAN' }), MERGED],
+      runs: [[run(1, 'in_progress', null)], [run(1)]], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }] });
+    const r = await go([REPO, '7'], f, { now: () => NOW + NOW_SHIFT.v });
+    expect(r.code).toBe(0);
+    expect(dispatches(f)).toHaveLength(1);
+  });
+
+  it('required context missing from the rollup: no dispatch, exit 1', async () => {
+    const f = fakeGh({ prs: [gql({ state: 'BLOCKED', checks: [check('sdlc / grant-valid')] })], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }] });
+    const r = await go([REPO, '7'], f);
+    expect(r.code).toBe(1);
+    expect(dispatches(f)).toHaveLength(0);
+    expect(r.err).toContain('required context test is not green');
+    expect(r.err).toContain('required check test: missing');
   });
 
   it('BLOCKED without a verified grant: no dispatch, non-zero, reasons', async () => {
@@ -98,7 +124,7 @@ describe('merge-pr', () => {
   });
 
   it('BLOCKED persists after dispatch: non-zero exit with reasons, never merges', async () => {
-    const f = fakeGh({ prs: [gql({ state: 'BLOCKED' })], runs: [[run(1)], [run(1)], [run(1), run(2)]], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }] });
+    const f = fakeGh({ prs: [gql({ state: 'BLOCKED' })], wfAfter: [{ databaseId: 5, status: 'in_progress', conclusion: null }], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }] });
     const r = await go([REPO, '7'], f, { now: () => NOW + NOW_SHIFT.v });
     expect(r.code).toBe(1);
     expect(dispatches(f)).toHaveLength(1);
@@ -107,7 +133,7 @@ describe('merge-pr', () => {
   });
 
   it('head changes while waiting: abort, no merge', async () => {
-    const f = fakeGh({ prs: [gql({ state: 'BLOCKED' }), gql({ state: 'BLOCKED' }), gql({ state: 'CLEAN', head: H2 })], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }], runs: [[run(1)], [run(1)], [run(1), run(2)]] });
+    const f = fakeGh({ prs: [gql({ state: 'BLOCKED' }), gql({ state: 'BLOCKED' }), gql({ state: 'CLEAN', head: H2 })], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }], });
     const r = await go([REPO, '7'], f, { now: () => NOW + NOW_SHIFT.v });
     expect(r.code).toBe(1);
     expect(r.err).toContain('head changed');
@@ -122,12 +148,16 @@ describe('merge-pr', () => {
     expect(dispatches(f)).toHaveLength(0);
   });
 
-  it('never passes admin/bypass/force in any gh argv, and the guard refuses them', async () => {
+  it('guard refuses admin/bypass/force argv before gh is spawned; real runs never contain them', async () => {
+    let spawned = 0;
+    const g = guarded(async () => { spawned++; return { code: 0, stdout: '', stderr: '' }; });
+    for (const bad of [['pr', 'merge', '1', '--admin'], ['api', '-f', 'bypass_mode=always'], ['pr', 'merge', '--force']]) await expect(g(bad)).rejects.toThrow(/refused/);
+    expect(spawned).toBe(0);
+    await g(['pr', 'merge', '1', '--squash']);
+    expect(spawned).toBe(1);
     const f = fakeGh({ prs: [gql(), MERGED] });
-    await go([REPO, '7'], f);
-    for (const c of f.calls) expect(c.join(' ')).not.toMatch(/admin|bypass|force/i);
-    const out = await main([REPO, '7'], { gh: async a => { if (a[0] === 'pr') throw new Error('should not be reached'); return fakeGh({ prs: [gql()] }).gh(a); }, out: () => {}, err: () => {}, now: () => NOW });
-    expect(out).toBe(1);
+    await go([REPO, '7'], f); // fakeGh asserts on every argv
+    expect(merged(f)).toHaveLength(1);
   });
 
   it('empty or missing body sections block before any merge', async () => {

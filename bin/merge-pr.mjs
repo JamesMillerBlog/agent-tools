@@ -32,7 +32,7 @@ export function realGh(env = process.env) {
 }
 
 // Every gh call goes through here so the bypass guard is in one place and argv is recordable.
-function guarded(gh) {
+export function guarded(gh) {
   return async args => {
     for (const a of args) if (FORBIDDEN.test(a)) throw new Error('refused: gh argument looks like admin/bypass/force');
     return gh(args);
@@ -128,7 +128,7 @@ export async function main(argv, deps = {}) {
   const sleep = deps.sleep ?? (s => sleepMs(s * 1000));
 
   async function read() {
-    const r = await gh(['api', 'graphql', '-f', `query=${QUERY}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `number=${number}`]);
+    const r = await gh(['api', 'graphql', '-f', `query=${QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`]);
     if (r.code !== 0) throw new Error(`cannot read PR state: ${r.stderr.trim().split('\n')[0] || `gh exit ${r.code}`}`);
     let pr; try { pr = JSON.parse(r.stdout)?.data?.repository?.pullRequest; } catch { pr = null; }
     if (!pr) throw new Error('PR state response is empty or not JSON');
@@ -192,36 +192,53 @@ export async function main(argv, deps = {}) {
       return 0;
     };
 
-    const runsBefore = await grantRuns(head);
-    if (runsBefore.some(r => r.status !== 'completed')) log('a grant-valid run is not completed yet; waiting for it');
-    else if (pr.mergeStateStatus === 'CLEAN') return await doMerge(pr);
-
-    const checks0 = summarize(pr);
-    let dispatched = false; let sinceId = Math.max(0, ...runsBefore.map(r => r.id ?? 0));
-    if (pr.mergeStateStatus !== 'CLEAN' && !runsBefore.some(r => r.status !== 'completed')) {
-      const others = checks0.filter(c => c.required && c.name !== CONTEXT && !c.green);
-      if (pr.mergeStateStatus !== 'BLOCKED' || others.length) return await blocked(pr, checks0);
-      const g = await verifiedGrantExists({ gh, repo, pr: number, head, now: new Date(now()) });
-      if (!g.ok) return await blocked(pr, checks0, [`grant: ${g.why}`]);
-      await logFreshness(head, runsBefore);
-      const d = await gh(['workflow', 'run', WORKFLOW, '-R', repo, '--ref', 'main']);
-      if (d.code !== 0) return await blocked(pr, checks0, [`could not dispatch ${WORKFLOW}: ${d.stderr.trim().split('\n')[0]}`]);
-      dispatched = true; log(`dispatched ${WORKFLOW} (verified grant, comment ${g.commentId})`);
-    }
+    // 1. Wait for any in-progress grant-valid check run on the head to complete (cron/workflow_run refreshes).
     const deadline = now() + timeout * 1000;
+    let runs = await grantRuns(head);
+    if (runs.some(r => r.status !== 'completed')) log('a grant-valid run is not completed yet; waiting for it');
+    while (runs.some(r => r.status !== 'completed')) {
+      if (now() >= deadline) return await blocked(pr, summarize(pr), [`grant-valid run still not completed after ${timeout}s`]);
+      await sleep(interval);
+      pr = await read();
+      if (pr.headRefOid !== head) { err('merge-pr: BLOCKED: head changed while waiting, aborting'); return 1; }
+      if (pr.state !== 'OPEN') { err(`merge-pr: BLOCKED: PR is ${pr.state}`); return 1; }
+      runs = await grantRuns(head);
+    }
+    // 2. CLEAN: merge now.
+    if (pr.mergeStateStatus === 'CLEAN') return await doMerge(pr);
+
+    // 3. Not CLEAN: recoverable only when grant-valid is the sole non-green required context and a grant verifies.
+    const checks0 = summarize(pr);
+    const names = new Set([...checks0.filter(c => c.required).map(c => c.name), ...await required()]);
+    const others = [...names].filter(n => n !== CONTEXT && !checks0.some(c => c.name === n && c.green));
+    if (pr.mergeStateStatus !== 'BLOCKED' || others.length) return await blocked(pr, checks0, others.map(n => `required context ${n} is not green on this head`));
+    const g = await verifiedGrantExists({ gh, repo, pr: number, head, now: new Date(now()) });
+    if (!g.ok) return await blocked(pr, checks0, [`grant: ${g.why}`]);
+    await logFreshness(head, runs);
+    const wfList = async () => {
+      const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);
+      try { return JSON.parse(r.stdout); } catch { return []; }
+    };
+    const sinceId = Math.max(0, ...(await wfList()).map(r => r.databaseId ?? 0));
+    const d = await gh(['workflow', 'run', WORKFLOW, '-R', repo, '--ref', 'main']);
+    if (d.code !== 0) return await blocked(pr, checks0, [`could not dispatch ${WORKFLOW}: ${d.stderr.trim().split('\n')[0]}`]);
+    log(`dispatched ${WORKFLOW} (verified grant, comment ${g.commentId})`);
+
+    // 4. The dispatched run completing successfully is the freshness signal (an unchanged result may
+    //    legitimately write no new check run), then CLEAN with no pending grant-valid run.
     for (;;) {
       await sleep(interval);
       pr = await read();
       if (pr.headRefOid !== head) { err('merge-pr: BLOCKED: head changed while waiting, aborting'); return 1; }
       if (pr.state !== 'OPEN') { err(`merge-pr: BLOCKED: PR is ${pr.state}`); return 1; }
-      const runs = await grantRuns(head);
-      const fresh = runs.filter(r => (r.id ?? 0) > sinceId);
-      const pending = runs.some(r => r.status !== 'completed');
-      if (!pending && pr.mergeStateStatus === 'CLEAN' && (!dispatched || fresh.some(r => r.conclusion === 'success'))) return await doMerge(pr);
-      if (dispatched && !pending && fresh.length && !fresh.some(r => r.conclusion === 'success')) break;
+      const fresh = (await wfList()).filter(r => (r.databaseId ?? 0) > sinceId);
+      const done = fresh.filter(r => r.status === 'completed');
+      const pending = (await grantRuns(head)).some(r => r.status !== 'completed');
+      if (done.some(r => r.conclusion === 'success') && !pending && pr.mergeStateStatus === 'CLEAN') return await doMerge(pr);
+      if (done.length && !done.some(r => r.conclusion === 'success')) { log('dispatched grant-valid run did not succeed'); break; }
       if (now() >= deadline) break;
     }
-    return await blocked(pr, summarize(pr), [`not CLEAN after waiting ${timeout}s${dispatched ? ' (grant-valid re-dispatched)' : ''}`]);
+    return await blocked(pr, summarize(pr), [`not CLEAN after waiting ${timeout}s (grant-valid re-dispatched)`]);
   } catch (e) {
     err(`merge-pr: ${e.message}`);
     return 1;

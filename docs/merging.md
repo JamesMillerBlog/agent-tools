@@ -42,6 +42,14 @@ grant-valid success and the merge for 40/44, about 4 min 45 s for 49/52, with `m
 suspect is the in-progress run the refresh used to create (see below). `merge-pr` logs `freshness: last grant-valid
 success <time> (<age>s ago); main commits since then: <n>` on every merge and dispatch: record those lines.
 
+## Interaction with the completed-only patch
+
+Once the patch below lands, an unchanged refresh writes no new check run. So `merge-pr` does not wait for a new check
+run after it dispatches: the dispatched workflow run completing successfully is its freshness signal, then it needs
+`CLEAN` with no grant-valid run pending. Consequence: with the patch, re-dispatching alone cannot refresh a stale
+check, so it neither fixes nor tests the freshness hypothesis; if a PR is still `BLOCKED` after the dispatch, the
+cause is elsewhere and `merge-pr` exits 1 with the reasons.
+
 ## Removing the in-progress window
 
 `patches/mergefix/grant-valid-completed-only.patch` (agent-tools) and

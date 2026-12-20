@@ -8,6 +8,6 @@ diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
 +src/commands/ci.js
 +src/lib/protected.js
 +src/lib/attest.js
-+trust/**
++rules/attest-ca.pub
 +image.lock
 +patches/cp5/**

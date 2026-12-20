@@ -13,4 +13,4 @@ unreadable event, missing/invalid list at base, or a git failure fails the gate.
 
 PRs touching protected paths therefore fail the gate by design: they land through an admin (human) merge.
 `patches/cp5/protected-paths.patch` is the admin-only patch that adds the gate code, the attestation code and
-trust anchor, `image.lock` and `patches/cp5/**` to the list (`.sdlc/**` is locked, so a worker cannot apply it).
+trust anchor (`rules/attest-ca.pub`, baked into the pinned image), `image.lock` and `patches/cp5/**` to the list (`.sdlc/**` is locked, so a worker cannot apply it).

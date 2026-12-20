@@ -43,4 +43,4 @@ S0-DEMO records the actual dispatched spec containing `Load skill sdlc-build.` a
 
 ## Installer handoff
 
-Mac link instructions live in `skills/sdlc-build/SKILL.md`; run them from a trusted agent-tools checkout, not from a container. T6/T12 installs the same skill at `/home/agent/.pi/agent/skills/sdlc-build/SKILL.md` in the image. No install or image changes are performed by this template.
+Mac link instructions live in `skills/worker/sdlc-build/SKILL.md`; run them from a trusted agent-tools checkout, not from a container. T6/T12 installs the same skill at `/home/agent/.pi/agent/skills/sdlc-build/SKILL.md` in the image. No install or image changes are performed by this template.

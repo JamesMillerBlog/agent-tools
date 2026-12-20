@@ -1,0 +1,10 @@
+# Hosts the worker may reach on TCP 443 (resolved at container start).
+# Everything else outbound is dropped, including the Docker host, RFC1918 and
+# arbitrary public addresses. Extend per container with SDLC_EGRESS_ALLOW_HOSTS.
+github.com
+api.github.com
+codeload.github.com
+objects.githubusercontent.com
+raw.githubusercontent.com
+registry.npmjs.org
+opencode.ai

@@ -33,7 +33,9 @@ in the pull request rather than implied to match the target runtime.
 - `image/`, `image.lock`, `recipes/mac-docker/entrypoint.sh`: T6 container image.
 - `.github/workflows/`, `src/commands/ci.js`: T7 reusable gate.
 - `recipes/mac-docker/`, `src/commands/recipe.js`, `orca.yaml`: T8 recipe.
-- `skills/sdlc-build/SKILL.md`: T9 worker skill.
+- `skills/{worker,bot,shared,interactive}/`: agent skills, grouped by audience. `skills/manifest.yaml` is the only place that says which agent gets which skill; `sdlc skills link [--check|--repair] [--adopt]` makes the per-agent symlinks (Claude Code `~/.claude/skills`, Pi `~/.pi/agent/skills`, Antigravity `~/.gemini/config/skills`, bot skill folders). The patricia-clancey and project-manager bot skill folders stay empty until a need shows up.
+- `skills/worker/sdlc-build/SKILL.md`: T9 worker skill. `skills/worker/review-agent-pr/SKILL.md`: Orca PR review loop.
+- `bin/sync-main.sh`: run by an Orca automation precheck inside the clean checkout `~/agent-tools-main`; fast-forwards main, `npm ci` (or `pnpm install --frozen-lockfile --prod`) if a lockfile changed, `sdlc skills link --repair`. Always exits 1 so no model run starts; failures land in `.sync-error`.
 - `grant-page/`: S3 placeholder, no server or signing implementation.
 - `test/fixtures/`, `test/golden/`: later test fixtures and golden outputs.
 

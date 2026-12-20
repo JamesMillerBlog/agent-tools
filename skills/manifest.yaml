@@ -1,0 +1,11 @@
+# Which agent gets which skill. Read by `sdlc skills link`.
+# One line per agent: {dir: <skills dir>, skills: [<group>/<name>, ...]}.
+# Skill paths are relative to skills/. The link name is the last path segment.
+# $ORCA_HOME is the Orca data dir (env ORCA_HOME, default .orca under HOME). Bot folders hold no secrets; never point a dir at a bot config.
+agents:
+  claude-host: {dir: ~/.claude/skills, skills: [worker/sdlc-build, worker/review-agent-pr]}
+  pi-host: {dir: ~/.pi/agent/skills, skills: [worker/sdlc-build, worker/review-agent-pr]}
+  antigravity-host: {dir: ~/.gemini/config/skills, skills: [worker/sdlc-build, worker/review-agent-pr]}
+  bot-second-brain: {dir: $ORCA_HOME/bots/second-brain/skills, skills: []}
+  bot-project-manager: {dir: $ORCA_HOME/bots/project-manager/skills, skills: []}
+  bot-patricia-clancey: {dir: $ORCA_HOME/bots/patricia-clancey/skills, skills: []}

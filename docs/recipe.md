@@ -49,6 +49,14 @@ imports this primary clone and creates its own linked worktree there.
   directory lock and atomic replacement. The lock times out after five seconds;
   after a killed process, verify no recipe writer remains before manually
   removing a stale `known_hosts.sdlc-lock` directory. No live lock is stolen.
+- Host private-terms denylist is required for authenticated create (default
+  `~/.config/sdlc/private-terms`, override `SDLC_PRIVATE_TERMS`). It must be a
+  nonempty valid list, regular file, mode 0600. Validation precedes token mint.
+  It travels via `docker exec -i` stdin, never a bind mount or command argument,
+  into `/run/sdlc/private-terms` (0600). Container privacy checks and `sdlc pr open`
+  read this tmpfs file via container `SDLC_PRIVATE_TERMS` (a path, not contents);
+  absent/unreadable list fails closed. Tests
+  use synthetic terms, never the real list. Never print its contents.
 - Token and OpenCode key travel only through `docker exec -i` stdin, never
   Docker argv, Docker environment, inspection output or host files. Atomic
   mode-0600 writes land in `/run/sdlc` tmpfs, owned by `agent` (directory 0700).
@@ -63,6 +71,79 @@ imports this primary clone and creates its own linked worktree there.
   interrupted create can be recovered with destroy using its instance ID.
   Docker subprocess errors are deliberately sanitized because they may contain
   secrets. Inspect container state separately when investigating failures.
+
+`/run/sdlc` therefore holds the app token, OpenCode key, repository-scoped git
+credential helper, repository selector and private-terms denylist. All disappear
+with the container. No host credentials or denylist contents enter git bundles.
+
+## Publish a local branch from a disposable container (JAM-351)
+
+```sh
+bin/push-from-container.sh feature/JAM-351-change --title 'feat: change (JAM-351)'
+# Explicit local lock override, useful while bootstrapping an image.lock bump:
+bin/push-from-container.sh feature/JAM-351-change --image-lock /tmp/image.lock
+```
+
+Run from this repository with Node 22, Docker and configured app/Keychain access.
+The branch or its latest commit must name exactly one JAM ticket. Only committed
+branch history is transferred: git bundle -> docker exec stdin, no host mounts.
+The helper uses the checkout-local `sdlc recipe create`, checks out the bundled
+branch, then runs checkout-local `node bin/sdlc pr open` inside the container.
+That command privacy-scans before pushing with the app-token credential helper.
+It prints the PR URL after destroying the container; errors (including cleanup
+failure) exit nonzero. This opens PRs, never merges or changes settings. Review
+and shepherd the resulting PR separately; helper success is not merge-readiness.
+
+Bootstrap first PR only: missing template on main requires an explicitly
+authorized operator to create it using `/usr/local/lib/gh/gh` inside the recipe
+container, with the app token and marker-prefixed body containing ticket/REQs.
+After template lands on main, all later PRs use `sdlc pr open`/this helper.
+
+CP1 leaves both `image.lock` and `.github/workflows/gate.yml` at their existing
+matching digest. Workflow paths are worker-protected and the app lacks workflow
+permission. James must bump both pins together in a separate change. Until then,
+use a local (uncommitted) lock override containing:
+
+```yaml
+digest: sha256:008629d8b2f1bd9a12625ff3bff8305746f7b706de3c0c487ab06218fbf1044c
+```
+
+Pass its path via `--image-lock`. For direct recipe create, set `SDLC_IMAGE` to
+`ghcr.io/jamesmillerblog/agent-tools/sdlc@` followed by that digest. The checked-in
+old digest lacks enforced egress, so direct create without override fails closed.
+
+## Least privilege and egress (item 18, JAM-335)
+
+`dockerRunArgs` (`src/commands/recipe.js`) starts the container with:
+`--cap-drop ALL` plus only CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID,
+SYS_CHROOT (root entrypoint/sshd), SETPCAP and NET_ADMIN (startup firewall);
+`no-new-privileges`; Docker's default seccomp profile vendored as
+`recipes/mac-docker/seccomp-default.json` and passed explicitly (Docker Desktop
+reports `seccomp=unconfined` otherwise); `--pids-limit 1024`; `--memory 4g`
+with equal swap. `create` fails closed if inspect shows any of these missing.
+
+Egress is deny-by-default. The entrypoint (`SDLC_EGRESS=enforce`) resolves the
+hosts in `image/egress-allow` (GitHub, npm registry, opencode.ai; add more via
+`SDLC_EGRESS_ALLOW_HOSTS`), allows TCP 443 to those addresses, DNS to the
+container's resolvers, loopback and established replies, and drops the rest,
+including the Docker host (`host.docker.internal` TCP 22/2375), RFC1918 and
+arbitrary public addresses such as `1.1.1.1:443`. IPv6 is dropped. A root
+refresher re-resolves every 10s and only adds addresses (CDN IPs rotate), so a
+fresh address can fail for up to 10s. NET_ADMIN and SETPCAP are removed from
+the bounding set before sshd starts, so the agent path (SSH as `agent`) has
+CapEff=0, no new privileges, and cannot change the firewall. `create` fails if
+`/run/sdlc-egress-enforced` is absent, so `image.lock` must point at an image
+built with this entrypoint.
+
+Known limits: `docker exec` as root (recipe provisioning only) keeps the
+container's capability set including NET_ADMIN; DNS to the resolver is an open
+covert channel; the allowlist is address-based, not an SNI proxy.
+
+Executed proof, fails if any item regresses (needs Docker, node, ssh):
+
+```sh
+sh recipes/mac-docker/containment-test.sh <image>   # SDLC_TEST_OFFLINE=1 skips github positive control
+```
 
 ## Orca open questions
 

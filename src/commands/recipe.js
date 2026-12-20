@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { mintInstallationToken } from "./token.js";
+import { denylistPath, loadDenylist } from "../lib/privacy.js";
 
 const LABEL = "dev.sdlc.recipe";
 const ROOT = new URL("../../", import.meta.url);
@@ -133,6 +134,8 @@ export function dockerRunArgs({ name, instance, repo, image, publicKey }) {
     `ORCA_SSH_PUBLIC_KEY=${publicKey}`,
     "-e",
     "SDLC_EGRESS=enforce",
+    "-e",
+    "SDLC_PRIVATE_TERMS=/run/sdlc/private-terms",
     image,
   ];
 }
@@ -312,7 +315,11 @@ async function create(env, dependencies, stderr) {
     throw new RecipeError("Image must use sdlc-entrypoint");
   let token;
   let opencode;
+  let privateTerms;
   if (!publicOnly) {
+    // Validate permissions/content before minting credentials. Never log contents.
+    await loadDenylist(env);
+    privateTerms = await readFile(denylistPath(env), "utf8");
     token = await (dependencies.mint || mintInstallationToken)(repo, { env });
     opencode = (
       await execute("/usr/bin/security", [
@@ -422,6 +429,10 @@ async function create(env, dependencies, stderr) {
       'set -eu; test "$(stat -f -c %T /run/sdlc)" = tmpfs; chown agent:agent /run/sdlc; chmod 700 /run/sdlc',
     ]);
     if (token) {
+      await execute("docker",
+        ["exec", "-i", id, "sh", "-c", SECRET_WRITE, "write-secret", "private-terms"],
+        privateTerms,
+      );
       await execute(
         "docker",
         ["exec", "-i", id, "sh", "-c", SECRET_WRITE, "write-secret", "token"],

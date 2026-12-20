@@ -29,6 +29,7 @@ async function fixture(publicClone = true) {
     join(home, ".config/sdlc/ssh/id_ed25519"),
     "test fixture only",
   );
+  await writeFile(join(home, ".config/sdlc/private-terms"), "FAKE_DENYLIST_SENTINEL\n", { mode: 0o600 });
   await writeFile(
     join(home, ".ssh/known_hosts"),
     "unrelated.example ssh-ed25519 UNRELATED\n",
@@ -120,7 +121,8 @@ describe("REQ-CONT-02 / REQ-CONT-04 no host mounts", () => {
     );
     expect(args).toContain("127.0.0.1::22");
     expect(args).toContain("/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700");
-    expect(args.filter((arg) => arg === "-e")).toHaveLength(2);
+    expect(args.filter((arg) => arg === "-e")).toHaveLength(3);
+    expect(args).toContain("SDLC_PRIVATE_TERMS=/run/sdlc/private-terms");
     expect(args).toContain(`ORCA_SSH_PUBLIC_KEY=${KEY}`);
     expect(args).toContain("SDLC_EGRESS=enforce");
     expect(args.join(" ")).toMatch(/--cap-drop ALL --cap-add CHOWN/);
@@ -228,6 +230,9 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
         input === "TOKEN_SENTINEL" || input === "OPENCODE_SENTINEL",
     );
     expect(secretCalls).toHaveLength(2);
+    expect(f.processRunner).toHaveBeenCalledWith("docker",
+      ["exec", "-i", ID, "sh", "-c", SECRET_WRITE, "write-secret", "private-terms"],
+      "FAKE_DENYLIST_SENTINEL\n");
     for (const [command, args] of secretCalls) {
       expect(command).toBe("docker");
       expect(args).toEqual(
@@ -243,6 +248,7 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
       c.stderr.mock.calls,
       f.processRunner.mock.calls.map(([command, args]) => [command, args]),
     ]);
+    expect(publicOutputs).not.toContain("FAKE_DENYLIST_SENTINEL");
     expect(publicOutputs).not.toContain("TOKEN_SENTINEL");
     expect(publicOutputs).not.toContain("OPENCODE_SENTINEL");
     const state = await readFile(
@@ -250,6 +256,37 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
       "utf8",
     );
     expect(state).not.toContain("SENTINEL");
+  });
+
+  it("refuses missing host denylist before minting or creating a container", async () => {
+    const f = await fixture(false);
+    await rm(join(f.home, ".config/sdlc/private-terms"));
+    const result = await run(["create", "mac-docker"], context(f), f.dependencies);
+    expect(result.exitCode).toBe(1);
+    expect(f.mint).not.toHaveBeenCalled();
+    expect(f.processRunner.mock.calls.some(([, args]) => args[0] === "run")).toBe(false);
+  });
+
+  it("honors an explicit host denylist path without exposing it", async () => {
+    const f = await fixture(false);
+    f.env.SDLC_PRIVATE_TERMS = join(f.home, "override-terms");
+    await writeFile(f.env.SDLC_PRIVATE_TERMS, "OVERRIDE_FAKE_TERM\n", { mode: 0o600 });
+    expect((await run(["create", "mac-docker"], context(f), f.dependencies)).exitCode).toBe(0);
+    expect(f.processRunner).toHaveBeenCalledWith("docker",
+      ["exec", "-i", ID, "sh", "-c", SECRET_WRITE, "write-secret", "private-terms"], "OVERRIDE_FAKE_TERM\n");
+  });
+
+  it("cleans up when denylist delivery fails without printing its contents", async () => {
+    const f = await fixture(false);
+    const original = f.processRunner.getMockImplementation();
+    f.processRunner.mockImplementation(async (command, args, input) => {
+      if (args.includes("write-secret") && args.includes("private-terms")) throw new Error(input);
+      return original(command, args, input);
+    });
+    const result = await run(["create", "mac-docker"], context(f), f.dependencies);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.stringify(result)).not.toContain("FAKE_DENYLIST_SENTINEL");
+    expect(f.processRunner).toHaveBeenCalledWith("docker", ["rm", "-f", ID]);
   });
 
   it("records trusted host key, preserves unrelated entries, destroys exact ID idempotently", async () => {

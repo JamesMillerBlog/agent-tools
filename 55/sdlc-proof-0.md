@@ -1,11 +1,11 @@
 # Proof: bodygate (JAM-355)
 
-Branch jam-355/gate-body-sections on origin/main c89952c.
+Branch jam-355/gate-body-sections on origin/main f16f98d.
 
 ## npm test (vitest, all suites)
 ```
- Test Files  30 passed (30)
-      Tests  937 passed (937)
+ Test Files  33 passed (33)
+      Tests  1005 passed (1005)
 exit code: 0
 ```
 

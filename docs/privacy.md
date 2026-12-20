@@ -15,7 +15,10 @@ Stops secrets and private details from reaching commits, PR text and pushed hist
 
 - **Secrets:** [gitleaks](https://github.com/gitleaks/gitleaks). Missing or failing gitleaks fails closed.
   The image installs a pinned, checksum-verified release (`image/install-gitleaks.mjs`).
-- **Private terms:** a local denylist at `~/.config/sdlc/private-terms` (override with `SDLC_PRIVATE_TERMS`).
+- **Private terms:** host denylist at `~/.config/sdlc/private-terms` (override with `SDLC_PRIVATE_TERMS`).
+  Authenticated recipe create copies it over Docker stdin to `/run/sdlc/private-terms` in tmpfs,
+  mode 0600. Recipe sets `SDLC_PRIVATE_TERMS=/run/sdlc/private-terms` inside the container;
+  it is a safe path-only environment value, not list contents. Missing file fails closed.
   One case-insensitive substring per line; blank lines and `#` comments ignored. The file must be a regular
   file with mode `0600` (no group or world access) and contain at least one term. Missing, unreadable,
   loose-mode or empty denylist fails closed.

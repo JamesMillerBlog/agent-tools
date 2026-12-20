@@ -6,7 +6,7 @@
 CR_NOW="${CR_NOW:-$(date +%s)}"
 
 CR_QUERY='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
- number state isDraft createdAt headRefOid baseRefName
+ number state isDraft mergeable createdAt headRefOid baseRefName
  timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt}}}
  commits(last:1){nodes{commit{oid committedDate statusCheckRollup{contexts(first:100){nodes{__typename
    ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}
@@ -34,7 +34,7 @@ def ts: fromdateiso8601;
               elif (.state | IN("PENDING", "EXPECTED")) then "pending" else "fail" end)} end)
     | select((.name | test("^(CodeRabbit|Mergify)"; "i") | not)
              and (($required | length) == 0 or (.name as $n | $required | index($n))))] as $checks
-| {head: $head, number: $p.number, state: $p.state, isDraft: $p.isDraft, createdAt: $p.createdAt,
+| {head: $head, number: $p.number, state: $p.state, isDraft: $p.isDraft, mergeable: $p.mergeable, createdAt: $p.createdAt,
    reviewedHead: ($revs | length > 0),
    changesRequested: (($revs | last | .state) == "CHANGES_REQUESTED"),
    lastRequest: ($reqs | max),

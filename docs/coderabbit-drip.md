@@ -1,7 +1,7 @@
 # CodeRabbit drip and readiness (JAM-347)
 
 Covers REQ-TOOLS-01 layout (new `bin/` scripts). Deterministic shell, no model tokens per PR.
-Decision (James): get CodeRabbit feedback where possible; if CodeRabbit cannot review, merge without it.
+Decision (James): get CodeRabbit feedback where possible; never wait for it. If it cannot review, merge without it.
 
 CodeRabbit's free OSS quota is about one review per hour. It replies "Review limit reached" when exhausted.
 
@@ -20,17 +20,19 @@ a model run. `--dry-run` prints `would-post` instead of commenting.
 
 ## `bin/pr-ready.sh OWNER/REPO N`
 
-Prints `{"ready": bool, "reasons": [...]}`; exit 0 ready, 1 not ready, 2 usage or API error.
+Prints `{"ready": bool, "reasons": [...], "notes": [...]}`; exit 0 ready, 1 not ready, 2 usage or API error.
 
-Ready means all of:
+James's rule: never wait for CodeRabbit. Ready means all of:
 
 - Required checks green. Required = ruleset `required_status_checks` if any, else all checks on the head
   commit. CodeRabbit and Mergify checks are ignored. Pending or failed is not green.
-- No unresolved review threads (first 100 inspected).
-- CodeRabbit reviewed the current head with no change request (open findings are unresolved threads), OR
-  it did not review the head, the first `@coderabbitai review` on this head is at least 3h old, and its
-  latest reply is still the rate-limit message or absent. A push or force-push resets the head and the 3h clock.
-  A PR that never got a request stays not-ready until the drip posts one and 3h pass.
+- No unresolved review threads (first 100 inspected). CodeRabbit findings are review threads, so open
+  findings block through this rule only.
+- Mergeable: no merge conflict (`CONFLICTING` blocks; `UNKNOWN`, still computing, blocks until it settles).
+
+CodeRabbit state is informational: `notes` reports reviewed, rate-limited, requested or not requested, and is
+never a blocker. `reasons` lists blockers only. The drip still asks for reviews when quota allows, but
+nothing waits on the result.
 
 ## Hourly Orca automation
 

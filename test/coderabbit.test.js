@@ -36,7 +36,7 @@ esac
 function pr(o = {}) {
   const head = o.head ?? HEAD
   return { data: { repository: { pullRequest: {
-    number: o.number ?? 1, state: o.state ?? 'OPEN', isDraft: o.draft ?? false, createdAt: o.createdAt ?? iso(600),
+    number: o.number ?? 1, state: o.state ?? 'OPEN', isDraft: o.draft ?? false, mergeable: o.mergeable ?? 'MERGEABLE', createdAt: o.createdAt ?? iso(600),
     headRefOid: head, baseRefName: 'main',
     timelineItems: { nodes: o.forcePush ? [{ createdAt: o.forcePush }] : [] },
     commits: { nodes: [{ commit: { oid: head, committedDate: o.committedAt ?? iso(500), statusCheckRollup: { contexts: { nodes: o.checks ?? [
@@ -68,41 +68,34 @@ const list = (/** @type {string} */ repo, /** @type {number[]} */ ns) => writeFi
 const run = (/** @type {string} */ script, /** @type {string[]} */ args) => spawnSync('bash', [join(ROOT, 'bin', script), ...args], { env, encoding: 'utf8' })
 const posted = async () => readFile(join(dir, 'posted.log'), 'utf8').catch(() => '')
 
-describe.skipIf(!HAS_JQ)('pr-ready.sh', () => {
+describe.skipIf(!HAS_JQ)('pr-ready.sh (CodeRabbit never blocks)', () => {
   const ready = async (/** @type {any} */ o) => { await fixture('o/r', 1, pr(o)); const r = run('pr-ready.sh', ['o/r', '1']); return { code: r.status, json: JSON.parse(r.stdout) } }
 
   it('ready when green and CodeRabbit reviewed current head', async () => {
-    expect(await ready({ reviews: [crReview()] })).toEqual({ code: 0, json: { ready: true, reasons: [] } })
+    expect(await ready({ reviews: [crReview()] })).toEqual({ code: 0, json: { ready: true, reasons: [], notes: ['CodeRabbit reviewed current head'] } })
   })
-  it('not ready with no CodeRabbit review and no request', async () => {
-    const r = await ready({ comments: [rate(300)] })
-    expect(r.code).toBe(1)
-    expect(r.json.reasons).toEqual(['no CodeRabbit review and no review request on current head'])
+  it('ready immediately with no CodeRabbit review and no request', async () => {
+    expect(await ready({})).toMatchObject({ code: 0, json: { ready: true, reasons: [], notes: ['CodeRabbit not requested on head; not waiting'] } })
   })
-  it('review on an older head does not count', async () => {
-    const r = await ready({ reviews: [crReview('COMMENTED', 'b'.repeat(40))], comments: [req(10)] })
-    expect(r.code).toBe(1)
-    expect(r.json.reasons[0]).toMatch(/first request 10m ago/)
+  it('ready when rate-limited, however recent the request', async () => {
+    expect(await ready({ comments: [req(5), rate(4)] })).toMatchObject({ code: 0, json: { ready: true, notes: ['CodeRabbit rate-limited; not waiting'] } })
   })
-  it('falls back after 3h of rate-limited requests', async () => {
-    expect(await ready({ comments: [rate(300), req(181), rate(180)] })).toMatchObject({ code: 0, json: { ready: true } })
+  it('ready with a request outstanding and no review', async () => {
+    expect(await ready({ comments: [req(5)] })).toMatchObject({ code: 0, json: { notes: ['CodeRabbit review requested, not reviewed head; not waiting'] } })
   })
-  it('does not fall back at 179m', async () => {
-    expect((await ready({ comments: [req(179)] })).code).toBe(1)
+  it('review on an older head is just a note', async () => {
+    expect((await ready({ reviews: [crReview('COMMENTED', 'b'.repeat(40))] })).code).toBe(0)
   })
-  it('timer uses the FIRST request on this head, not the latest', async () => {
-    expect((await ready({ comments: [req(200), req(30)] })).code).toBe(0)
-  })
-  it('requests before the head commit or force-push do not count', async () => {
-    expect((await ready({ comments: [req(400)], committedAt: iso(100) })).code).toBe(1)
-    expect((await ready({ comments: [req(400)], committedAt: iso(500), forcePush: iso(100) })).code).toBe(1)
-  })
-  it('blocks on unresolved threads, even on the timeout path', async () => {
-    const r = await ready({ comments: [req(300)], threads: [{ isResolved: false }, { isResolved: true }] })
+  it('blocks on unresolved threads (where CodeRabbit findings land)', async () => {
+    const r = await ready({ reviews: [crReview()], threads: [{ isResolved: false }, { isResolved: true }] })
     expect(r).toMatchObject({ code: 1, json: { ready: false, reasons: ['1 unresolved review thread(s)'] } })
   })
-  it('blocks on CHANGES_REQUESTED from CodeRabbit on head', async () => {
-    expect((await ready({ reviews: [crReview('CHANGES_REQUESTED')] })).json.reasons).toEqual(['CodeRabbit requested changes on current head'])
+  it('CodeRabbit CHANGES_REQUESTED alone is informational', async () => {
+    expect(await ready({ reviews: [crReview('CHANGES_REQUESTED')] })).toMatchObject({ code: 0, json: { notes: ['CodeRabbit reviewed head and requested changes'] } })
+  })
+  it('blocks on merge conflict and on unknown mergeability', async () => {
+    expect((await ready({ mergeable: 'CONFLICTING' })).json.reasons).toEqual(['merge conflict'])
+    expect((await ready({ mergeable: 'UNKNOWN' })).json.reasons).toEqual(['mergeability not known yet (UNKNOWN)'])
   })
   it('blocks on failed and pending checks but ignores CodeRabbit and Mergify checks', async () => {
     const checks = [
@@ -112,8 +105,7 @@ describe.skipIf(!HAS_JQ)('pr-ready.sh', () => {
       { __typename: 'CheckRun', name: 'CodeRabbit', status: 'IN_PROGRESS', conclusion: null },
       { __typename: 'CheckRun', name: 'Mergify Merge Queue', status: 'COMPLETED', conclusion: 'FAILURE' },
     ]
-    const r = await ready({ checks, reviews: [crReview()] })
-    expect(r.json.reasons).toEqual(['check failed: test', 'check pending: sdlc / gate'])
+    expect((await ready({ checks })).json.reasons).toEqual(['check failed: test', 'check pending: sdlc / gate'])
   })
   it('limits to required checks when a ruleset names them', async () => {
     await writeFile(join(dir, 'rules.json'), JSON.stringify(['gate']))
@@ -121,7 +113,7 @@ describe.skipIf(!HAS_JQ)('pr-ready.sh', () => {
       { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' },
       { __typename: 'CheckRun', name: 'optional', status: 'COMPLETED', conclusion: 'FAILURE' },
     ]
-    expect((await ready({ checks, reviews: [crReview()] })).code).toBe(0)
+    expect((await ready({ checks })).code).toBe(0)
   })
   it('usage and API errors exit 2', async () => {
     expect(run('pr-ready.sh', ['nope']).status).toBe(2)

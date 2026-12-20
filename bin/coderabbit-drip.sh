@@ -9,6 +9,8 @@
 # sha, and post `@coderabbitai review` on the OLDEST (by PR creation time).
 # Throttle: if any open PR already has a review request newer than 55 minutes the run
 # posts nothing (the quota is account-wide, so a recent request in either repo counts).
+# Nothing waits on the result: pr-ready.sh treats CodeRabbit as informational. The drip only
+# asks for a review when quota allows.
 # State lives only in GitHub (comments, reviews, timestamps); nothing is recorded locally.
 #
 # Prints one `drip:` log line per decision. ALWAYS exits non-zero (1; 2 on bad usage)

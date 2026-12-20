@@ -18,3 +18,19 @@ History-preserving merges of main into each PR branch; no force pushes. Publicat
 - full test suite after resolution: exit 0, 24 files, 777 tests passed (fixtures updated for new check order and attestation requirement)
 - trust anchor file is added by this PR only; no protected file taken from the PR where main has one
 - merge commit: exit 0
+- PR 41 publish: exit 0, existing PR updated
+- PR 41 pr-ready.sh: exit 1; only reason is the grant-valid check, which is expected
+
+## PR 44 (PR artifacts)
+- merge origin/main into branch: exit 0, no conflicts
+- full test suite: exit 0, 24 files, 744 tests passed
+- diff vs main limited to PR files (artifact publish script, doc, workflow patch text, test)
+- PR 44 publish: exit 0, existing PR updated
+- PR 44 pr-ready.sh: exit 1; only reason is the grant-valid check (no grant for the new head), which is expected
+- actionlint: not installed on this host, so not run (exit 127 equivalent; not proven)
+- PR 44 BLOCKED diagnosis: ruleset 30002657 requires sdlc / gate, test, GitGuardian Security Checks, and sdlc / grant-valid (integration 15368); no classic branch protection (404); no merge queue requirement beyond a non-required Mergify check; new head blocked because grant-valid fails with "no current-head grant". Earlier all-green BLOCKED state on the previous head is not reproducible now.
+
+## PR 41 second merge (main now has squashed 40 and 44)
+- merge origin/main into attestation branch: exit 1 (conflicts in ci gate source and ci test); resolved by keeping attestation check/fixtures on top of main's gate
+- full test suite: exit 0, 25 files, 787 tests passed
+- merge commit: exit 0

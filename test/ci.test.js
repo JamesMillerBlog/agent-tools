@@ -44,7 +44,8 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.exitCode).toBe(0)
     expect(Object.keys(result.json)).toEqual(['ok', 'command', 'data', 'errors'])
     expect(result.json).toMatchObject({ ok: true, command: 'ci', errors: [] })
-    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'skip'])
+    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'skip', 'skip'])
+    expect(result.json.data.checks[3]).toMatchObject({ name: 'requires', status: 'skip' })
     expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('| pr-marker | pass |')
   })
 
@@ -85,7 +86,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.stdout.trim().split('\n')).toHaveLength(1)
     expect(result.stderr).toBe('test output')
     expect(await readFile(join(cwd, 'proof file'), 'utf8')).toBe('quoted value')
-    expect(result.json.data.checks[3].status).toBe('pass')
+    expect(result.json.data.checks[4].status).toBe('pass')
   })
 
   it.each([['exit 7', 'exited 7'], ['kill -TERM $$', 'terminated by SIGTERM']])('fails test command %s', async (command, message) => {
@@ -99,7 +100,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     await writeFile(env.GITHUB_EVENT_PATH, '{}')
     env.SDLC_TEST_COMMAND = 'touch must-not-exist'
     const result = await invoke()
-    expect(result.json.data.checks[3]).toMatchObject({ status: 'skip', message: 'prerequisite checks failed' })
+    expect(result.json.data.checks[4]).toMatchObject({ status: 'skip', message: 'prerequisite checks failed' })
     await expect(readFile(join(cwd, 'must-not-exist'))).rejects.toThrow()
   })
 

@@ -32,6 +32,7 @@ in the pull request rather than implied to match the target runtime.
 - `src/commands/setup-repo.js`, `templates/repo/`, `rules/`: T5 adoption kit.
 - `image/`, `image.lock`, `recipes/mac-docker/entrypoint.sh`: T6 container image.
 - `.github/workflows/`, `src/commands/ci.js`: T7 reusable gate.
+- `src/commands/proof.js`, `src/lib/{proof,requires}.js`, `proofs/`, `docs/requires.md`: JAM-350 `sdlc:requires` gate dependencies.
 - `recipes/mac-docker/`, `src/commands/recipe.js`, `orca.yaml`: T8 recipe.
 - `skills/{worker,bot,shared,interactive}/`: agent skills, grouped by audience. `skills/manifest.yaml` is the only place that says which agent gets which skill; `sdlc skills link [--check|--repair] [--adopt]` makes the per-agent symlinks (Claude Code `~/.claude/skills`, Pi `~/.pi/agent/skills`, Antigravity `~/.gemini/config/skills`, bot skill folders). The patricia-clancey and project-manager bot skill folders stay empty until a need shows up.
 - `skills/worker/sdlc-build/SKILL.md`: T9 worker skill. `skills/worker/review-agent-pr/SKILL.md`: Orca PR review loop.

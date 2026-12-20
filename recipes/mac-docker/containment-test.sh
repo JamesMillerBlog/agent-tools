@@ -2,7 +2,7 @@
 # Executed containment proof (item 18, JAM-335). Starts a container with the
 # exact argv from dockerRunArgs() and asserts least privilege + egress limits.
 # Exits non-zero on the first regression. Usage: containment-test.sh <image>
-# SDLC_TEST_OFFLINE=1 skips only the github.com positive control.
+# SDLC_TEST_OFFLINE=1 skips only the github.com/OpenCode positive controls.
 set -u
 image=${1:?usage: containment-test.sh <image>}
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -98,19 +98,22 @@ probe() { # probe <host> <port> -> prints OPEN or CLOSED
 }
 check 'egress policy marker present' docker exec "$name" test -f /run/sdlc-egress-enforced
 check 'iptables OUTPUT policy DROP' sh -c "docker exec $name iptables -S OUTPUT | grep -q -- '-P OUTPUT DROP'"
-for target in 1.1.1.1:443 8.8.8.8:443 host.docker.internal:22 host.docker.internal:2375 1.1.1.1:22; do
+for target in 1.1.1.1:443 8.8.8.8:443 example.com:443 host.docker.internal:22 host.docker.internal:2375 1.1.1.1:22; do
   h=${target%:*}; p=${target##*:}
   check "blocked: $target" test "$(probe "$h" "$p")" = CLOSED
 done
 if [ "${SDLC_TEST_OFFLINE:-}" = 1 ]; then
-  echo 'SKIP  positive control github.com:443 (SDLC_TEST_OFFLINE=1)'
+  echo 'SKIP  positive controls github.com:443 and opencode.ai:443 (SDLC_TEST_OFFLINE=1)'
 else
+  # Exact OpenCode host from Pi's in-container request trace; no wildcard.
   # CDN addresses rotate; the in-container refresher (10s) catches up.
-  open=CLOSED; n=0
-  while [ "$open" != OPEN ] && [ "$n" -lt 8 ]; do
-    open=$(probe github.com 443); n=$((n + 1)); [ "$open" = OPEN ] || sleep 5
+  for allowed in github.com opencode.ai; do
+    open=CLOSED; n=0
+    while [ "$open" != OPEN ] && [ "$n" -lt 8 ]; do
+      open=$(probe "$allowed" 443); n=$((n + 1)); [ "$open" = OPEN ] || sleep 5
+    done
+    check "allowed: $allowed:443 (positive control)" test "$open" = OPEN
   done
-  check 'allowed: github.com:443 (positive control)' test "$open" = OPEN
 fi
 
 echo

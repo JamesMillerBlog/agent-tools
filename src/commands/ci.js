@@ -5,6 +5,7 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { failure, success } from '../lib/json.js'
 import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
+import { checkBody } from '../lib/pr-body.js'
 import { evaluateRequires, parseRequires } from '../lib/requires.js'
 import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
 
@@ -163,6 +164,23 @@ async function requiresChecks(context) {
 }
 
 /**
+ * Summary, Verification and Risks must hold real text (see src/lib/pr-body.js).
+ * An unreadable event or non-string body is the pr-marker check's failure, so skip here.
+ * @param {import('../cli.js').CommandContext} context
+ * @returns {Promise<{name: string, status: string, message: string}>}
+ */
+async function bodyCheck(context) {
+  const name = 'pr-body'
+  let body
+  try { body = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request?.body } catch { /* pr-marker reports it */ }
+  if (typeof body !== 'string') return { name, status: 'skip', message: 'no PR body to check' }
+  const result = checkBody(body)
+  return result.ok
+    ? { name, status: 'pass', message: 'Summary, Verification and Risks have real text' }
+    : { name, status: 'fail', message: `${result.problems.join('; ')}. Fill them in with sdlc pr open --summary/--verification/--risks or edit the PR body` }
+}
+
+/**
  * Automatically registered by src/cli.js's ci -> commands/ci.js loader.
  * PR body comes only from the Actions event file, never shell interpolation.
  * S0 marker semantics: exact v1 literal anywhere in body; duplicates harmless.
@@ -188,6 +206,7 @@ export async function run(args, context) {
 
   checks.push(await secretsCheck(context))
   checks.push(...await requiresChecks(context))
+  checks.push(await bodyCheck(context))
 
   const command = context.env.SDLC_TEST_COMMAND || ''
   if (!command.trim()) {

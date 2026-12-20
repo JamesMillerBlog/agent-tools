@@ -1,0 +1,20 @@
+diff --git a/.github/workflows/gate.yml b/.github/workflows/gate.yml
+index 75788f7..b86a6b1 100644
+--- a/.github/workflows/gate.yml
++++ b/.github/workflows/gate.yml
+@@ -23,7 +23,7 @@ jobs:
+     container:
+       # Pinned to image.lock on s0/image. T6 image lacks sdlc ci: T12 must
+       # rebuild with the gate implementation and bump both pins before use.
+-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:008629d8b2f1bd9a12625ff3bff8305746f7b706de3c0c487ab06218fbf1044c'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:0000000000000000000000000000000000000000000000000000000000000000'
+       credentials:
+         username: ${{ github.actor }}
+         password: ${{ secrets.GITHUB_TOKEN }}
+diff --git a/image.lock b/image.lock
+index fa99145..f876526 100644
+--- a/image.lock
++++ b/image.lock
+@@ -1 +1 @@
+-digest: sha256:008629d8b2f1bd9a12625ff3bff8305746f7b706de3c0c487ab06218fbf1044c
++digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { createGitHub, GitHubError, readToken } from '../lib/github.js'
 import { failure, success } from '../lib/json.js'
+import { checkBody, parseSections, SECTION_TITLES, sectionProblem, setSection } from '../lib/pr-body.js'
 import { createScope, describeFinding, PrivacyError, scanHistory, scanText } from '../lib/privacy.js'
 
 const exec = promisify(execFile)
@@ -45,8 +46,8 @@ async function git(args, ctx) {
 /** @param {string[]} args */
 function parse(args) {
   const [action, ...rest] = args
-  if (!['open', 'shepherd'].includes(action)) throw new UsageError('Usage: sdlc pr open --ticket JAM-123 --reqs REQ-... [--proof file ...] [--base branch] [--title text] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]')
-  const options = { action, number: 0, ticket: '', reqs: /** @type {string[]} */ ([]), proofs: /** @type {string[]} */ ([]), base: '', title: '', wait: false, timeout: 600, interval: 10 }
+  if (!['open', 'shepherd'].includes(action)) throw new UsageError('Usage: sdlc pr open --ticket JAM-123 --reqs REQ-... (--summary text --verification text --risks text | --body-file file) [--proof file ...] [--base branch] [--title text] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]')
+  const options = { action, number: 0, ticket: '', reqs: /** @type {string[]} */ ([]), proofs: /** @type {string[]} */ ([]), base: '', title: '', summary: '', verification: '', risks: '', bodyFile: '', wait: false, timeout: 600, interval: 10 }
   if (action === 'shepherd') {
     const number = rest.shift()
     if (!/^[1-9]\d*$/.test(number ?? '') || !Number.isSafeInteger(Number(number))) throw new UsageError('PR number must be a positive integer')
@@ -56,7 +57,7 @@ function parse(args) {
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i]
     if (flag === '--wait' && action === 'open' && !seen.has(flag)) { options.wait = true; seen.add(flag); continue }
-    const allowed = action === 'open' ? ['--ticket', '--reqs', '--proof', '--base', '--title', '--timeout', '--interval'] : ['--timeout', '--interval']
+    const allowed = action === 'open' ? ['--ticket', '--reqs', '--proof', '--base', '--title', '--summary', '--verification', '--risks', '--body-file', '--timeout', '--interval'] : ['--timeout', '--interval']
     if (!allowed.includes(flag) || (seen.has(flag) && !['--proof', '--reqs'].includes(flag))) throw new UsageError('Unknown or repeated PR option')
     seen.add(flag)
     const values = []
@@ -68,6 +69,10 @@ function parse(args) {
     else if (flag === '--ticket') options.ticket = value
     else if (flag === '--base') options.base = value
     else if (flag === '--title') options.title = value
+    else if (flag === '--summary') options.summary = value
+    else if (flag === '--verification') options.verification = value
+    else if (flag === '--risks') options.risks = value
+    else if (flag === '--body-file') options.bodyFile = value
     else {
       if (!/^\d+(\.\d+)?$/.test(value) || !Number.isFinite(Number(value)) || Number(value) > 86400 || (flag === '--interval' && Number(value) === 0)) throw new UsageError('Polling seconds must be bounded non-negative numbers; interval must be positive')
       options[flag === '--timeout' ? 'timeout' : 'interval'] = Number(value)
@@ -78,9 +83,17 @@ function parse(args) {
 }
 
 /** Retain all repository-authored headings/text outside one managed section.
+ * Summary, Verification and Risks text, when given, replaces those sections' content.
  * @param {string} template @param {string} ticket @param {string[]} reqs @param {string[]} proofs
+ * @param {{summary?: string, verification?: string, risks?: string}} [sections]
  */
-export function renderBody(template, ticket, reqs, proofs) {
+export function renderBody(template, ticket, reqs, proofs, sections = {}) {
+  const body = renderManaged(template, ticket, reqs, proofs)
+  return /** @type {const} */ (['summary', 'verification', 'risks']).reduce((text, key) => sections[key] ? setSection(text, key, sections[key]) : text, body)
+}
+
+/** @param {string} template @param {string} ticket @param {string[]} reqs @param {string[]} proofs */
+function renderManaged(template, ticket, reqs, proofs) {
   const starts = template.split(MARKER).length - 1
   const ends = template.split(END).length - 1
   if (starts > 1 || ends > 1 || ends > starts || (ends && template.indexOf(END) < template.indexOf(MARKER))) throw new UsageError('Malformed or duplicate SDLC template markers')
@@ -91,6 +104,30 @@ export function renderBody(template, ticket, reqs, proofs) {
   // headings as human prose outside the newly bounded managed section.
   if (!ends) return template.slice(0, start) + section + template.slice(start + MARKER.length)
   return template.slice(0, start) + section + template.slice(template.indexOf(END) + END.length)
+}
+
+/**
+ * Real Summary, Verification and Risks text is mandatory, from flags and/or
+ * --body-file (its "## Summary" etc. sections; flags win). Same rules as the gate.
+ * @param {ReturnType<typeof parse>} options @param {import('../cli.js').CommandContext} ctx
+ */
+async function resolveSections(options, ctx) {
+  /** @type {{summary: string, verification: string, risks: string}} */
+  const sections = { summary: options.summary, verification: options.verification, risks: options.risks }
+  if (options.bodyFile) {
+    let text
+    try { text = await readFile(resolve(ctx.cwd, options.bodyFile), 'utf8') }
+    catch { throw new UsageError('Cannot read --body-file') }
+    const parsed = parseSections(text)
+    for (const key of /** @type {const} */ (['summary', 'verification', 'risks'])) if (!sections[key]) sections[key] = (parsed[key] ?? '').trim()
+  }
+  const problems = /** @type {const} */ (['summary', 'verification', 'risks']).flatMap(key => {
+    // Compare as the gate will see it: under its own heading.
+    const problem = sectionProblem(key, sections[key] || undefined)
+    return problem ? [problem.replace(/section is missing; add a "## \w+" heading with real text/, `not provided; pass --${key} text or --body-file with a "## ${SECTION_TITLES[key]}" section`)] : []
+  })
+  if (problems.length) throw new UsageError(`open needs real PR body text: ${problems.join('; ')}`)
+  return sections
 }
 
 /** @param {string} remote */
@@ -229,6 +266,8 @@ export async function run(args, ctx, dependencies = {}) {
   let opened = null
   try {
     const options = parse(args)
+    // Refuse empty body text before any git, token or network work.
+    const sections = options.action === 'open' ? await resolveSections(options, ctx) : {}
     const runGit = dependencies.git ?? git
     const repo = repository(await runGit(['remote', 'get-url', 'origin'], ctx))
     const api = createGitHub({ token: await readToken(ctx.env, dependencies.readTokenFile), fetchImpl: dependencies.fetchImpl })
@@ -243,7 +282,7 @@ export async function run(args, ctx, dependencies = {}) {
       let template
       try { template = await readFile(resolve(ctx.cwd, '.github/pull_request_template.md'), 'utf8') }
       catch { throw new UsageError('Repository .github/pull_request_template.md is required') }
-      const body = renderBody(template, options.ticket, options.reqs, [])
+      const body = renderBody(template, options.ticket, options.reqs, [], sections)
       const proofs = []
       const names = new Set()
       for (const path of options.proofs) {
@@ -279,7 +318,9 @@ export async function run(args, ctx, dependencies = {}) {
       const source = existing.length ? pr.body : template
       if (typeof source !== 'string') throw new GitHubError('Incomplete GitHub pull request body')
       const links = await uploadProofs(api, repo.repo, pr.number, proofs)
-      const filled = renderBody(source, options.ticket, options.reqs, links)
+      const filled = renderBody(source, options.ticket, options.reqs, links, sections)
+      const verdict = checkBody(filled)
+      if (!verdict.ok) throw new UsageError(`PR body would fail the gate: ${verdict.problems.join('; ')}`)
       if (filled !== pr.body) await gate(ctx, { body: filled })
       if (filled !== pr.body) await api.request('PATCH', `/repos/${repo.repo}/pulls/${pr.number}`, { body: filled })
       if (!options.wait) return success({ ...opened, proofs: links })

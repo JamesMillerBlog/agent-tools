@@ -7,6 +7,7 @@ import { denylistPath } from '../src/lib/privacy.js'
 import { renderBody } from '../src/commands/pr.js'
 
 const id = 'b'.repeat(64)
+const BODY = ['--summary', 'Adds a real change description for the publish helper tests.', '--verification', 'Ran `npm test`, exit 0, 12 files passed.', '--risks', 'None: test fixture text only']
 function fixture(fail) {
   const execute = vi.fn(async (_command, args, _input) => {
     if (args[0] === 'bundle') await writeFile(args[2], Buffer.from([0, 255, 1, 128]))
@@ -35,7 +36,7 @@ describe('CP1 container publication', () => {
   })
   it('transfers binary bundle over stdin, opens via container CLI and destroys', async () => {
     const execute = fixture()
-    expect(await publish(['topic', '--title', 'CP1'], { execute, env: {} })).toBe('https://github.com/JamesMillerBlog/agent-tools/pull/123')
+    expect(await publish(['topic', ...BODY, '--title', 'CP1'], { execute, env: {} })).toBe('https://github.com/JamesMillerBlog/agent-tools/pull/123')
     const calls = execute.mock.calls
     const transfer = calls.find(([, args]) => args.includes('umask 077; cat > /tmp/sdlc-publish.bundle'))
     expect(transfer[0]).toBe('docker')
@@ -51,7 +52,7 @@ describe('CP1 container publication', () => {
       const proof = join(dir, 'proof.md')
       await writeFile(proof, 'Mechanics only; model unproven.\n')
       const execute = fixture()
-      await publish(['topic', '--proof', proof, '--proof', proof], { execute, env: {} })
+      await publish(['topic', ...BODY, '--proof', proof, '--proof', proof], { execute, env: {} })
       const transfers = execute.mock.calls.filter(([, args]) => args.includes('write-proof'))
       expect(transfers).toHaveLength(2)
       expect(transfers[0][2].toString()).toBe('Mechanics only; model unproven.\n')
@@ -61,9 +62,30 @@ describe('CP1 container publication', () => {
       expect(JSON.stringify(open[1])).not.toContain(proof)
     } finally { await rm(dir, { recursive: true, force: true }) }
   })
+  it('forwards the PR body sections to pr open and refuses empty ones before any work', async () => {
+    const execute = fixture()
+    await publish(['topic', ...BODY], { execute, env: {} })
+    const open = execute.mock.calls.find(([, args]) => args.includes('pr') && args.includes('open'))
+    expect(open[1]).toEqual(expect.arrayContaining(['--summary', BODY[1], '--verification', BODY[3], '--risks', BODY[5]]))
+    const empty = fixture()
+    await expect(publish(['topic', '--summary', 'TBD', '--verification', 'None', '--risks', ' '], { execute: empty, env: {} })).rejects.toThrow(/Summary.*placeholder.*Verification/s)
+    await expect(publish(['topic'], { execute: empty, env: {} })).rejects.toThrow(/Summary: not provided/)
+    expect(empty).not.toHaveBeenCalled()
+  })
+  it('reads sections from --body-file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sdlc-bodyfile-'))
+    try {
+      const file = join(dir, 'body.md')
+      await writeFile(file, `## Summary\n\n${BODY[1]}\n\n## Verification\n\n${BODY[3]}\n\n## Risks\n\n${BODY[5]}\n`)
+      const execute = fixture()
+      await publish(['topic', '--body-file', file], { execute, env: {} })
+      const open = execute.mock.calls.find(([, args]) => args.includes('pr') && args.includes('open'))
+      expect(open[1]).toEqual(expect.arrayContaining(['--summary', BODY[1], '--risks', BODY[5]]))
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
   it('rejects missing proof files before recipe or git work', async () => {
     const execute = fixture()
-    await expect(publish(['topic', '--proof', '/missing/sdlc-proof'], { execute, env: {} })).rejects.toThrow()
+    await expect(publish(['topic', ...BODY, '--proof', '/missing/sdlc-proof'], { execute, env: {} })).rejects.toThrow()
     expect(execute).not.toHaveBeenCalled()
   })
   it('accepts explicit digest lock override and rejects malformed locks before creating', async () => {
@@ -71,20 +93,20 @@ describe('CP1 container publication', () => {
     const lock = join(dir, 'image.lock')
     try {
       await writeFile(lock, `digest: sha256:${'a'.repeat(64)}\n`)
-      expect(await publish(['topic', '--image-lock', lock], { execute: fixture(), env: {} })).toContain('/pull/123')
+      expect(await publish(['topic', ...BODY, '--image-lock', lock], { execute: fixture(), env: {} })).toContain('/pull/123')
       await writeFile(lock, 'digest: latest\n')
       const execute = fixture()
-      await expect(publish(['topic', '--image-lock', lock], { execute, env: {} })).rejects.toThrow('published sha256')
+      await expect(publish(['topic', ...BODY, '--image-lock', lock], { execute, env: {} })).rejects.toThrow('published sha256')
       expect(execute).not.toHaveBeenCalled()
     } finally { await rm(dir, { recursive: true, force: true }) }
   })
   it('fails if container cleanup fails, never reporting success', async () => {
     const execute = fixture('destroy')
-    await expect(publish(['topic'], { execute, env: {} })).rejects.toThrow('synthetic failure')
+    await expect(publish(['topic', ...BODY], { execute, env: {} })).rejects.toThrow('synthetic failure')
   })
   it('requires unambiguous ticket before creating a container', async () => {
     const execute = fixture()
-    await expect(publish(['JAM-347-change'], { execute, env: {} })).rejects.toThrow('exactly one JAM ticket')
+    await expect(publish(['JAM-347-change', ...BODY], { execute, env: {} })).rejects.toThrow('exactly one JAM ticket')
     expect(execute.mock.calls.some(([, args]) => args.includes('recipe'))).toBe(false)
   })
   it.each(['fetch', 'checkout', 'open', 'create'])('destroys instance when %s fails', async fail => {
@@ -97,7 +119,7 @@ describe('CP1 container publication', () => {
       if (args.includes('recipe') && args.includes('create')) throw new Error('synthetic failure')
       return ''
     })
-    await expect(publish(['topic'], { execute, env: {} })).rejects.toThrow('synthetic failure')
+    await expect(publish(['topic', ...BODY], { execute, env: {} })).rejects.toThrow('synthetic failure')
     expect(execute.mock.calls.at(-1)[1]).toContain('destroy')
   })
   it.each([[], ['main'], ['topic', '--bogus', 'x']])('rejects invalid input without recipe creation: %j', async (...args) => {

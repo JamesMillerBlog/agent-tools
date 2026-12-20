@@ -1,10 +1,14 @@
 // @ts-check
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { run as runPr, renderBody } from '../src/commands/pr.js'
+import { checkBody } from '../src/lib/pr-body.js'
 import { createGitHub, readToken } from '../src/lib/github.js'
 import { runCli } from '../src/cli.js'
+import { goodBody, goodSections, sectionArgs } from './fixtures/pr-body.js'
 
 // Existing suites exercise PR flow only; privacy has its own suite (privacy.test.js)
 // plus the pr integration cases at the end of this file.
@@ -84,7 +88,7 @@ function invoke(args, fetchImpl, extra = {}) {
   return run(args, ctx, { fetchImpl, git, readTokenFile: missingToken, ...extra })
 }
 
-const openArgs = ['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-02', 'REQ-SDLC-07']
+const openArgs = ['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-02', 'REQ-SDLC-07', ...sectionArgs]
 /** @param {Overrides} [overrides] */
 function openNetwork(overrides = {}) {
   return network(request => {
@@ -165,7 +169,8 @@ describe('REQ-TOOLS-02 AC-1 PR open and proofs', () => {
     expect(api.mock.calls.some(([url, options]) => url.endsWith('/pulls') && options.method === 'POST')).toBe(false)
     const body = JSON.parse(required(api.mock.calls.find(([, options]) => options.method === 'PATCH'))[1].body).body
     expect(body.startsWith('Human summary')).toBe(true)
-    expect(body.endsWith('Human footer')).toBe(true)
+    expect(body).toContain('\nHuman footer')
+    expect(body.endsWith(`${sectionArgs[5]}\n`)).toBe(true)
     expect(body).not.toContain('old')
   })
 
@@ -373,6 +378,50 @@ describe('REQ-TOOLS-03 AC-1 fail-closed shepherd', () => {
 })
 
 describe('REQ-SDLC-07 AC-2 PR contract, credentials and errors', () => {
+  const bare = ['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-02']
+  it.each([
+    [[], /Summary: not provided.*Verification: not provided.*Risks: not provided/s],
+    [['--summary', 'TBD', '--verification', 'None', '--risks', 'N/A'], /Summary: "TBD" is a placeholder.*Verification: "None" is a placeholder.*Risks: "None" needs a reason/s],
+    [['--summary', '<!-- x -->', '--verification', sectionArgs[3], '--risks', sectionArgs[5]], /Summary: section is empty/],
+    [['--summary', sectionArgs[1], '--verification', sectionArgs[3]], /Risks: not provided/],
+  ])('refuses to open with empty or placeholder body text %j', async (flags, message) => {
+    const api = network(() => { throw new Error('must not request') })
+    const result = await invoke([...bare, ...flags], api)
+    expect(result.exitCode).toBe(2)
+    expect([result.errors].flat().join()).toMatch(message)
+    expect(api).not.toHaveBeenCalled()
+  })
+  it('writes --summary/--verification/--risks into the created PR body, which passes the gate rules', async () => {
+    const api = openNetwork()
+    expect((await invoke(openArgs, api)).exitCode).toBe(0)
+    const created = JSON.parse(required(api.mock.calls.find(([url, options]) => url.endsWith('/pulls') && options.method === 'POST'))[1].body).body
+    expect(checkBody(created)).toEqual({ ok: true, problems: [] })
+    expect(created).toContain(sectionArgs[1])
+    expect(created).toContain(sectionArgs[3])
+  })
+  it('reads sections from --body-file and lets flags win', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sdlc-bodyfile-'))
+    try {
+      const file = join(dir, 'body.md')
+      await writeFile(file, `## Summary\n\nSummary written only in the body file.\n\n## Verification\n\n${sectionArgs[3]}\n\n## Risks\n\n${sectionArgs[5]}\n`)
+      const api = openNetwork()
+      expect((await invoke([...bare, '--body-file', file, '--risks', 'Rollout needs a restart of the worker.'], api)).exitCode).toBe(0)
+      const created = JSON.parse(required(api.mock.calls.find(([url, options]) => url.endsWith('/pulls') && options.method === 'POST'))[1].body).body
+      expect(created).toContain('Summary written only in the body file.')
+      expect(created).toContain('Rollout needs a restart of the worker.')
+      expect(created).not.toContain(sectionArgs[5])
+      await writeFile(file, '## Summary\n\n## Verification\n\n## Risks\n')
+      expect((await invoke([...bare, '--body-file', file], network(() => { throw new Error('must not request') }))).exitCode).toBe(2)
+      expect((await invoke([...bare, '--body-file', join(dir, 'missing.md')], network(() => { throw new Error('must not request') }))).exitCode).toBe(2)
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+  it('repairs the sections of an existing PR whose body is empty (PR 52 shape)', async () => {
+    const empty = '<!-- sdlc:pr v1 -->\n### SDLC\n<!-- /sdlc:pr -->\n\n## Summary\n\n## Verification\n\n## Risks and follow-up\n\n'
+    const api = openNetwork({ request: ({ path, method }) => path.endsWith('/pulls') && method === 'GET' ? reply([{ number: 7, body: empty }]) : undefined })
+    expect((await invoke(openArgs, api)).exitCode).toBe(0)
+    const patched = JSON.parse(required(api.mock.calls.find(([, options]) => options.method === 'PATCH'))[1].body).body
+    expect(checkBody(patched)).toEqual({ ok: true, problems: [] })
+  })
   it.each([[], ['merge'], ['shepherd'], ['shepherd', '0'], ['shepherd', '7', '--timeout', '-1'], ['shepherd', '7', '--interval', '0'], ['open'], [...openArgs, '--wat'], [...openArgs, '--base'], [...openArgs, '--ticket', 'JAM-1']])('rejects usage %j before I/O', async (...args) => {
     const api = network(() => { throw new Error('must not request') })
     expect((await invoke(args, api)).exitCode).toBe(2)

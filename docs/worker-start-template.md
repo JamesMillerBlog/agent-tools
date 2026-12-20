@@ -18,6 +18,10 @@ malformed or ambiguous configuration means stop and ask the coordinator.
 Never edit locked paths or .github/workflows/**, including generated edits,
 renames and deletions. Never change repository settings or bypass protections.
 Never push to main, the default branch or any protected branch.
+PR body text is mandatory: pass --summary (what changed and why), --verification
+(commands run with exit codes, or the proof file; never "None") and --risks (the
+risks, or "None: <reason>") to sdlc pr open. The gate fails empty, placeholder or
+comment-only sections.
 Open PRs only with sdlc pr. Never merge or enable auto-merge, even if asked.
 Use only the assigned worker credential; never use James's host token in a
 container or expose secrets in logs, commits or proof artifacts.

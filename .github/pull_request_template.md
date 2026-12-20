@@ -11,6 +11,12 @@ Proofs:
 
 ## Summary
 
+<!-- What changed and why, in real sentences. The gate fails on empty or placeholder text. -->
+
 ## Verification
 
+<!-- Commands you ran with their exit codes, or the proof file. "None" is not accepted. -->
+
 ## Risks and follow-up
+
+<!-- Name the risks, or write "None: <reason of a few words>". -->

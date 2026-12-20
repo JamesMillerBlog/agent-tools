@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseSections, SECTION_TITLES, sectionProblem } from '../lib/pr-body.js'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 
@@ -49,20 +50,34 @@ export async function publish(args, dependencies = {}) {
   delete env.ORCA_REPO_REF
   const run = dependencies.execute ?? ((command, argv, input) => execute(command, argv, input, env))
   const branch = args.shift()
-  if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--image-lock path] [--proof file ...]')
+  if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--image-lock path] [--proof file ...] (--summary text --verification text --risks text | --body-file file)')
   let title
   let imageLock
   const proofPaths = []
+  /** @type {{summary: string, verification: string, risks: string}} */
+  const sections = { summary: '', verification: '', risks: '' }
+  let bodyFile = ''
   const seen = new Set()
   while (args.length) {
     const flag = args.shift()
     const value = args.shift()
-    if (!flag || !['--title', '--image-lock', '--proof'].includes(flag) || (seen.has(flag) && flag !== '--proof') || !value) throw new Error('Invalid or repeated publish option')
+    if (!flag || !['--title', '--image-lock', '--proof', '--summary', '--verification', '--risks', '--body-file'].includes(flag) || (seen.has(flag) && flag !== '--proof') || !value) throw new Error('Invalid or repeated publish option')
     seen.add(flag)
     if (flag === '--title') title = value
     else if (flag === '--proof') proofPaths.push(value)
+    else if (flag === '--summary') sections.summary = value
+    else if (flag === '--verification') sections.verification = value
+    else if (flag === '--risks') sections.risks = value
+    else if (flag === '--body-file') bodyFile = value
     else imageLock = value
   }
+  // Real PR body text is mandatory (same rules as the gate). Check before any container work.
+  if (bodyFile) {
+    const parsed = parseSections(await readFile(resolve(bodyFile), 'utf8'))
+    for (const key of /** @type {const} */ (['summary', 'verification', 'risks'])) if (!sections[key]) sections[key] = (parsed[key] ?? '').trim()
+  }
+  const problems = /** @type {const} */ (['summary', 'verification', 'risks']).flatMap(key => sectionProblem(key, sections[key] || undefined)?.replace(/section is missing; add .*$/, `not provided; pass --${key} text or --body-file with a "## ${SECTION_TITLES[key]}" section`) ?? [])
+  if (problems.length) throw new Error(`PR body needs real text: ${problems.join('; ')}`)
   if (imageLock) {
     const lock = await readFile(resolve(imageLock), 'utf8')
     const digest = lock.match(/^digest:\s*(sha256:[a-f0-9]{64})\s*$/m)?.[1]
@@ -107,7 +122,7 @@ export async function publish(args, dependencies = {}) {
     }
     // Run checked-out CLI so bootstrapping does not depend on stale image tools.
     // Its privacy gate scans proofs before any remote publication.
-    const result = JSON.parse(await inside(['node', 'bin/sdlc', 'pr', 'open', '--ticket', tickets[0], '--reqs', 'REQ-CONT-01', ...(title ? ['--title', title] : []), ...proofArgs, '--json']))
+    const result = JSON.parse(await inside(['node', 'bin/sdlc', 'pr', 'open', '--ticket', tickets[0], '--reqs', 'REQ-CONT-01', '--summary', sections.summary, '--verification', sections.verification, '--risks', sections.risks, ...(title ? ['--title', title] : []), ...proofArgs, '--json']))
     if (!result.ok || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(result.data?.url ?? '')) throw new Error('PR command did not return a PR URL')
     return result.data.url
   } finally {

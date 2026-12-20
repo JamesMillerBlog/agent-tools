@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli.js'
 import { run as runPr } from '../src/commands/pr.js'
 import { parseDenylist } from '../src/lib/privacy.js'
+import { goodBody, goodSections, sectionArgs } from './fixtures/pr-body.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const bin = join(root, 'bin/sdlc')
@@ -293,7 +294,7 @@ describe.skipIf(!hasGitleaks)('sdlc pr refuses before anything is pushed or sent
       calls.push(`${options.method} ${new URL(url).pathname}`)
       return new Response(JSON.stringify(new URL(url).pathname === '/repos/owner/repo' ? { default_branch: 'main' } : []), { status: 200 })
     })
-    const result = await runPr(['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-05', ...(input.title ? ['--title', input.title] : [])],
+    const result = await runPr(['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-05', ...sectionArgs, ...(input.title ? ['--title', input.title] : [])],
       { cwd: repo, env: { ...env, GH_TOKEN: 'stub-token' }, json: true, stdout: () => {}, stderr: () => {} }, { git: gitStub, fetchImpl })
     return { result, calls }
   }
@@ -307,7 +308,7 @@ describe.skipIf(!hasGitleaks)('sdlc pr refuses before anything is pushed or sent
     expect(JSON.stringify(result).toLowerCase()).not.toContain(terms[0])
   })
   it('refuses a private term in the PR body template', async () => {
-    const { result, calls } = await openPr({ body: `## Summary\n${terms[1]}\n` })
+    const { result, calls } = await openPr({ body: `## Notes\n${terms[1]}\n` })
     expect(result.exitCode).toBe(1)
     expect(result.data).toMatchObject({ findings: [{ where: 'body', denylistLine: 4 }] })
     expect(calls).not.toContain('push')
@@ -318,7 +319,7 @@ describe.skipIf(!hasGitleaks)('sdlc pr refuses before anything is pushed or sent
     expect(result.exitCode).toBe(1)
     expect(calls).not.toContain('push')
     await commit({ 's.txt': `k=${secret}\n` }, 'feat: more')
-    const again = await runPr(['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-05', '--title', 'feat: clean'],
+    const again = await runPr(['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-05', ...sectionArgs, '--title', 'feat: clean'],
       { cwd: repo, env: { ...env, GH_TOKEN: 'stub-token' }, json: true, stdout: () => {}, stderr: () => {} },
       { git: async args => args[0] === 'remote' ? 'git@github.com:owner/repo.git' : args[0] === 'symbolic-ref' ? 'feature/x' : args[0] === 'rev-parse' ? (args[1] === 'HEAD' ? 'a'.repeat(40) : (() => { throw new Error('x') })()) : '',
         fetchImpl: async () => new Response(JSON.stringify({ default_branch: 'main' })) })

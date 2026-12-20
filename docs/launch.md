@@ -187,7 +187,7 @@ widening or image change was needed, so no egress patch is required.
 Live execution details, exact image digest, model responses, containment probes,
 real command exits and cleanup evidence are recorded in `/tmp/proof-cp3c.md`
 and the default-image follow-up `/tmp/proof-cp3d.md`. App publication uses
-`bin/push-from-container.sh <branch> --proof /tmp/proof-cp3d.md`; repeat
+`bin/push-from-container.sh <branch> --summary '<text>' --verification '<text>' --risks '<text>' --proof /tmp/proof-cp3d.md` (or `--body-file`; see `docs/pr-body.md`); repeat
 `--proof` for additional artifacts. Proof bytes travel through Docker stdin,
 are scanned by the container PR CLI privacy gate, and are attached through
 `sdlc pr open`, never host GitHub credentials.

@@ -18,11 +18,12 @@ function attest(head, options = {}) {
 /** Event fields the gate trusts, defaulting to a valid container-made App PR.
  * @param {any} base @param {Record<string, unknown>} [extra] */
 function prEvent(base, extra = {}) {
-  const body = `Summary\n<!-- sdlc:pr v1 -->\n${attest(base.head.sha)}\n`
+  const body = `<!-- sdlc:pr v1 -->\n${attest(base.head.sha)}\n<!-- /sdlc:pr -->\n\n${goodSections}`
   return JSON.stringify({ pull_request: { ...base, body, user: { login: APP_LOGIN }, updated_at: new Date().toISOString(), base: { ...base.base, repo: { full_name: 'owner/repo' } }, ...extra } })
 }
 import { runCli } from '../src/cli.js'
 import { parseProtectedPaths, renderSummary } from '../src/commands/ci.js'
+import { goodBody, goodSections, RISKS, SUMMARY, sectionArgs } from './fixtures/pr-body.js'
 
 /** @type {string} */
 let cwd
@@ -79,7 +80,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.exitCode).toBe(0)
     expect(Object.keys(result.json)).toEqual(['ok', 'command', 'data', 'errors'])
     expect(result.json).toMatchObject({ ok: true, command: 'ci', errors: [] })
-    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'pass', 'pass', 'skip', 'skip'])
+    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'pass', 'pass', 'skip', 'pass', 'skip'])
     expect(result.json.data.checks.find((/** @type {{name: string}} */ check) => check.name === 'requires')).toMatchObject({ status: 'skip' })
     expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('| pr-marker | pass |')
   })
@@ -92,8 +93,40 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('&lt;!-- sdlc:pr v1 --&gt;')
   })
 
+  it('fails PR 52 (marker plus three empty sections) naming each section', async () => {
+    const body = '<!-- sdlc:pr v1 -->\n### SDLC\n\nTicket: [JAM-358](https://linear.app/issue/JAM-358)\n<!-- /sdlc:pr -->\n\n## Summary\n\n## Verification\n\n## Risks and follow-up\n\n  '
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body } }))
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors.filter((/** @type {string} */ error) => error.startsWith('pr-body'))).toHaveLength(1)
+    expect(result.json.errors.find((/** @type {string} */ error) => error.startsWith('pr-body'))).toMatch(/^pr-body: Summary: section is empty; .*Verification: section is empty; .*Risks: section is empty/)
+    expect(result.json.data.checks.find((/** @type {any} */ check) => check.name === 'pr-body').status).toBe('fail')
+  })
+  it('passes a good body and reports pr-body pass', async () => {
+    const result = await invoke()
+    expect(result.json.data.checks.find((/** @type {any} */ check) => check.name === 'pr-body')).toMatchObject({ status: 'pass' })
+  })
+  it.each([
+    ['marker only', '<!-- sdlc:pr v1 -->'],
+    ['placeholders', `<!-- sdlc:pr v1 -->\n## Summary\nTBD\n## Verification\nNone\n## Risks\nN/A\n`],
+    ['no Verification', `<!-- sdlc:pr v1 -->\n## Summary\n${SUMMARY}\n## Risks\n${RISKS}\n`],
+    ['CRLF empty', '<!-- sdlc:pr v1 -->\r\n## Summary\r\n\r\n## Verification\r\n\r\n## Risks\r\n\r\n'],
+  ])('fails %s', async (_name, body) => {
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body } }))
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors.join()).toMatch(/pr-body: /)
+  })
+  it('skips tests when the body check fails', async () => {
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body: '<!-- sdlc:pr v1 -->' } }))
+    env.SDLC_TEST_COMMAND = 'touch must-not-exist'
+    const result = await invoke()
+    expect(result.json.data.checks.at(-1)).toMatchObject({ name: 'tests', status: 'skip' })
+    await expect(readFile(join(cwd, 'must-not-exist'))).rejects.toThrow()
+  })
+
   it('accepts duplicate exact markers without interpreting shell data in body', async () => {
-    await writeFile(env.GITHUB_EVENT_PATH, prEvent(eventBase, { body: `<!-- sdlc:pr v1 --> $(exit 7) <!-- sdlc:pr v1 -->\n${attest(eventBase.head.sha)}` }))
+    await writeFile(env.GITHUB_EVENT_PATH, prEvent(eventBase, { body: `<!-- sdlc:pr v1 --> $(exit 7) <!-- sdlc:pr v1 -->\n${attest(eventBase.head.sha)}\n\n${goodSections}` }))
     expect((await invoke()).exitCode).toBe(0)
   })
 
@@ -245,7 +278,7 @@ describe('REQ-CI-05 protected-paths portable syntax and summary', () => {
 describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
   /** Fake secret generated at test time; never a literal in the repo. */
   const fakeSecret = () => `gh${'p'}_${[...Array(36)].map(() => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join('')}`
-  const body = '<!-- sdlc:pr v1 -->'
+  const body = goodBody
   const set = (/** @type {any} */ patch) => writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body, ...patch } }))
 
   it('passes a clean PR without any denylist configured', async () => {

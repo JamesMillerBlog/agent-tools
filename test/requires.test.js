@@ -8,6 +8,7 @@ import { runCli } from '../src/cli.js'
 import { parseRequires, evaluateRequires } from '../src/lib/requires.js'
 import { APP_LOGIN, createAttestation, generateKeyPair, issueCert } from '../src/lib/attest.js'
 import { validateContainmentProof, verifyContainment } from '../src/lib/proof.js'
+import { goodBody, goodSections, sectionArgs } from './fixtures/pr-body.js'
 
 const digest = `sha256:${'a'.repeat(64)}`
 const layer = { status: 'pass', evidence: 'ok' }
@@ -181,26 +182,26 @@ describe('gate requires check', () => {
 
   it('skips when no marker and never touches the network', async () => {
     const fetchMock = fakeFetch({}); vi.stubGlobal('fetch', fetchMock)
-    const { exitCode, json } = await gate('x\n<!-- sdlc:pr v1 -->')
+    const { exitCode, json } = await gate(goodBody)
     expect(exitCode).toBe(0)
     expect(find(json, 'requires').status).toBe('skip')
     expect(fetchMock).not.toHaveBeenCalled()
   })
   it('fails while the dependency is unmet, naming it', async () => {
     vi.stubGlobal('fetch', fakeFetch({ ...okRoutes(), [PROOF_URL]: { status: 404 } }))
-    const { exitCode, json } = await gate('<!-- sdlc:pr v1 -->\n<!-- sdlc:requires containment-proof -->')
+    const { exitCode, json } = await gate(`${goodBody}\n<!-- sdlc:requires containment-proof -->`)
     expect(exitCode).toBe(1)
     expect(json.errors.join()).toContain('requires:containment-proof')
   })
   it('passes once the proof is met', async () => {
     vi.stubGlobal('fetch', fakeFetch(okRoutes()))
-    const { exitCode, json } = await gate('<!-- sdlc:pr v1 -->\n<!-- sdlc:requires containment-proof -->')
+    const { exitCode, json } = await gate(`${goodBody}\n<!-- sdlc:requires containment-proof -->`)
     expect(exitCode).toBe(0)
     expect(find(json, 'requires:containment-proof').status).toBe('pass')
   })
   it('fails closed on unknown dependency', async () => {
     vi.stubGlobal('fetch', fakeFetch({}))
-    const { exitCode } = await gate('<!-- sdlc:pr v1 -->\n<!-- sdlc:requires nonsense -->')
+    const { exitCode } = await gate(`${goodBody}\n<!-- sdlc:requires nonsense -->`)
     expect(exitCode).toBe(1)
   })
 })

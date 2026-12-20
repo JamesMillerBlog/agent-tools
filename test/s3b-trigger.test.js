@@ -50,6 +50,13 @@ describe('s3b workflow patch', () => {
     expect(active).toContain('workflow_dispatch:');
     expect(active).toContain("cron: '*/5 * * * *'");
   });
+  it('non-grant comments get a private concurrency group so they cannot cancel pending refreshes', () => {
+    expect(after).toContain("format('sdlc-grant-valid-skip-{0}', github.run_id)");
+    expect(after).toContain("'sdlc-grant-valid-refresh'");
+    expect(after).toMatch(/cancel-in-progress: false/);
+    const group = after.match(/group: >-\n([\s\S]*?)\n  cancel-in-progress/)[1];
+    expect(group).toContain("startsWith(github.event.comment.body, 'sdlc-grant-v2 ')");
+  });
   it('keeps the trusted checkout and the minimal permissions', () => {
     expect(after).toContain('ref: ${{ github.event.repository.default_branch }}');
     expect(after).toContain('persist-credentials: false');
@@ -60,14 +67,14 @@ describe('s3b workflow patch', () => {
   it('never interpolates comment content into a script or env', () => {
     const run = after.split('\n').filter(l => /^\s+(run|env):|^\s+[A-Z_]+: \$\{\{/.test(l) || /^\s+run:/.test(l)).join('\n');
     expect(run).not.toMatch(/github\.event\.(comment|issue)/);
-    const afterIf = after.replace(/if: >-[\s\S]*?\n    runs-on/, 'runs-on');
+    const afterIf = after.replace(/if: >-[\s\S]*?\n    runs-on/, 'runs-on').replace(/group: >-[\s\S]*?\n  cancel-in-progress/, 'cancel-in-progress');
     expect(afterIf).not.toMatch(/github\.event\.comment/);
   });
-  it('is the only change: diff against the base is the trigger plus the if', () => {
+  it('only changes the trigger, the job if and the concurrency group line', () => {
     if (landed) return;
     expect(before).toBeTruthy();
     const removed = before.split('\n').filter(l => !after.split('\n').includes(l));
-    expect(removed).toEqual([]); // nothing from the base was removed or changed
+    expect(removed).toEqual(['  group: sdlc-grant-valid-refresh']); // nothing else from the base was removed or changed
   });
   const actionlint = process.env.ACTIONLINT || (existsSync('/tmp/al/actionlint') ? '/tmp/al/actionlint' : null);
   it.skipIf(!actionlint)('actionlint is clean on the patched workflow', () => {

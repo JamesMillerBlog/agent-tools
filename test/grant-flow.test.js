@@ -5,6 +5,7 @@ import { mkdtempSync, statSync, existsSync, readdirSync, readFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import vm from 'node:vm';
 import { createReceiver } from '../bin/lib/grant-receiver.mjs';
 import { main as requestMain, saveGrant } from '../bin/grant-request.mjs';
 import { main as postMain } from '../bin/grant-post.mjs';
@@ -144,6 +145,40 @@ describe('receiver', () => {
     expect(js.status).toBe(200);
     expect(js.text).not.toMatch(/https?:\/\/|innerHTML/);
     expect((await http(t.info.port, { path: '/favicon.ico' })).status).toBe(404);
+  });
+});
+
+describe('receiver page as a browser runs it', () => {
+  it('page script src resolves to the served script, and the script posts the fragment grant to its own /post', async () => {
+    const t = await startReceiver();
+    const pageUrl = t.info.returnUrl;
+    const page = await http(t.info.port, { path: new URL(pageUrl).pathname });
+    const src = /<script src="([^"]+)"/.exec(page.text)[1];
+    const scriptUrl = new URL(src, pageUrl);
+    expect(scriptUrl.origin).toBe(`http://127.0.0.1:${t.info.port}`);
+    const js = await http(t.info.port, { path: scriptUrl.pathname });
+    expect(js.status).toBe(200);
+    const line = lineFor();
+    const status = { textContent: '' };
+    const location = { href: `${pageUrl}#${encodeURIComponent(line)}`, hash: `#${encodeURIComponent(line)}`, pathname: new URL(pageUrl).pathname };
+    let replaced;
+    const sandbox = {
+      location, document: { getElementById: () => status }, history: { replaceState: (...a) => { replaced = a; } },
+      fetch: async (u, init) => {
+        const target = new URL(u, pageUrl);
+        const r = await http(t.info.port, { method: init.method, path: target.pathname, headers: { Origin: `http://127.0.0.1:${t.info.port}`, ...init.headers }, body: init.body });
+        return { ok: r.status === 200, text: async () => r.text };
+      },
+      decodeURIComponent, URL,
+    };
+    vm.createContext(sandbox);
+    await vm.runInContext(js.text, sandbox);
+    expect(status.textContent).toMatch(/accepted/);
+    expect(replaced[2]).toBe(location.pathname); // fragment cleared from the address bar
+    const out = await t.r.result;
+    expect(out.ok).toBe(true);
+    expect(statSync(out.path).mode & 0o777).toBe(0o600);
+    expect(readFileSync(out.path, 'utf8').trim()).toBe(line);
   });
 });
 

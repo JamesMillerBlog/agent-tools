@@ -8,11 +8,11 @@ import { newReturnUrl, newNonce } from '../../src/lib/grant-flow.js';
 export const MAX_BODY = 16 * 1024;
 export const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 
-const PAGE = `<!doctype html>
+const pageFor = nonce => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Grant receiver</title>
 <meta name="referrer" content="no-referrer"></head>
 <body><main><h1>Grant receiver</h1><p id="status" role="status">Receiving…</p></main>
-<script src="receive.js"></script></body></html>
+<script src="/r/${nonce}/receive.js"></script></body></html>
 `;
 const SCRIPT = `(async () => {
   const status = document.getElementById('status');
@@ -22,7 +22,7 @@ const SCRIPT = `(async () => {
   let line;
   try { line = decodeURIComponent(frag); } catch { status.textContent = 'Grant could not be decoded.'; return; }
   try {
-    const res = await fetch('post', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: line, credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const res = await fetch(location.pathname + '/post', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: line, credentials: 'omit', referrerPolicy: 'no-referrer' });
     const text = await res.text();
     status.textContent = res.ok ? 'Grant accepted. You can close this tab.' : 'Grant rejected: ' + text.slice(0, 300);
   } catch { status.textContent = 'Could not reach the receiver (it may have timed out). Nothing was saved.'; }
@@ -87,7 +87,7 @@ export function createReceiver({ check, save, timeoutMs = DEFAULT_TIMEOUT_MS, no
     const base = `/r/${nonce}`;
     const url = req.url ?? '';
     if (spent) return send(res, 410, 'gone');
-    if (req.method === 'GET' && url === base) return send(res, 200, PAGE, 'text/html; charset=utf-8');
+    if (req.method === 'GET' && url === base) return send(res, 200, pageFor(nonce), 'text/html; charset=utf-8');
     if (req.method === 'GET' && url === `${base}/receive.js`) return send(res, 200, SCRIPT, 'text/javascript; charset=utf-8');
     if (req.method === 'POST' && url === `${base}/post`) {
       return handlePost(req, res).catch(() => { try { send(res, 500, 'error'); } catch { /* socket gone */ } finish({ ok: false, reason: 'receiver error' }); });

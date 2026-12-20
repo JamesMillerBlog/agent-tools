@@ -1,0 +1,48 @@
+# JAM-351 host model fallback proof (container worker, 2026-12-20)
+
+All commands run in this recipe container worktree on branch `sunstar`
+(base `origin/main`), no secrets, no merge.
+
+## Commands and exit codes
+
+1. Targeted launcher tests: `npx vitest run test/start-agent.test.js`
+   exit 0 (27 passed, 27 total).
+
+2. Full suite: `npm test` exit 1.
+   Result: 1 failed, 1060 passed, 20 skipped (38 files).
+   The single failure is `test/computer.test.js > packaged target ripgrep >
+   preserves journal helper execute permissions from the deployment contract`
+   (expected 0o111/73, received 0o100/64). It is pre-existing and unrelated:
+   the same test fails identically on the clean tree with this change stashed
+   (`git stash` then `npx vitest run test/computer.test.js`: 1 failed,
+   29 passed), so it is an environment/umask artifact of this container
+   checkout, not a regression of this change.
+
+3. Live launcher behavior demo (ORCA_CLI_COMMAND=/bin/true, spec file present,
+   no real worker started):
+
+   - `--host-model-state` file containing `sonnet`:
+     prints `host model: claude claude-sonnet-5-5 --effort medium (state file: sonnet)`
+     and plans `--agent claude --model claude-sonnet-5-5 --effort medium`; exit 0.
+   - state file containing `codex`:
+     prints `host model: pi openai-codex/gpt-6.1-sol --effort medium (state file: codex)`
+     and plans `--agent pi --model openai-codex/gpt-6.1-sol --effort medium`; exit 0.
+   - state file containing `gpt-4-turbo` (garbled):
+     fails to primary, prints
+     `host model: pi openai-codex/gpt-6.1-sol --effort medium (state file: host model state file value was not codex or sonnet; using primary)`; exit 0.
+   - env `START_AGENT_HOST_MODEL_STATE` pointing at a missing file:
+     fails to primary, prints
+     `host model: pi openai-codex/gpt-6.1-sol --effort medium (state file: host model state file missing or unreadable; using primary)`; exit 0.
+   - caller `--model claude-sonnet-5-5` override:
+     refused with `Agent, model and effort overrides forbidden; placement
+     determines Pi model`; exit 1.
+
+## Covered behaviors
+
+host+state codex => pi openai-codex/gpt-6.1-sol; host+state sonnet =>
+claude claude-sonnet-5-5 medium; missing/unreadable/garbled state => primary
+codex with note; caller model/agent/effort overrides refused (including
+forcing the fallback model); claude with any other model refused; claude
+without the fallback state refused; GLM on host refused; computer target
+unchanged (glm only with proof marker, refused without, ignores host state);
+state path from option, from env, option wins over env.

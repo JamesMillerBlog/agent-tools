@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { unlayerLater } from './fixtures/unlayer.js';
 import { makeAuthenticator } from './fixtures/soft-authenticator.js';
 import { encodeGrant } from '../src/lib/grant.js';
 
@@ -30,6 +31,7 @@ function scratchWithBase() {
   const dir = mkdtempSync(join(tmpdir(), 's3-'));
   mkdirSync(join(dir, 'bin')); mkdirSync(join(dir, 'src/lib'), { recursive: true });
   copyFileSync(join(repoDir, 'bin/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
+  unlayerLater(dir, repoDir);
   copyFileSync(join(repoDir, 'src/lib/grant.js'), join(dir, 'src/lib/grant.js'));
   return dir;
 }

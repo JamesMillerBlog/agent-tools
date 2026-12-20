@@ -358,7 +358,9 @@ describe('protected-path globs', () => {
 describe('admin protected-paths patch (JAM-355)', () => {
   it('applies cleanly to the current list and yields a valid list', async () => {
     const root = new URL('../', import.meta.url).pathname
-    execFileSync('git', ['apply', '--check', 'patches/cp5/protected-paths.patch'], { cwd: root })
+    // Before the admin landing the patch applies forward; once landed it is already in the list (reverse applies).
+    const applies = (/** @type {string[]} */ flags) => { try { execFileSync('git', ['apply', '--check', ...flags, 'patches/cp5/protected-paths.patch'], { cwd: root, stdio: 'ignore' }); return true } catch { return false } }
+    expect(applies([]) || applies(['-R'])).toBe(true)
     const lines = (await readFile(join(root, 'patches/cp5/protected-paths.patch'), 'utf8')).split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1))
     expect(parseProtectedPaths(`${await readFile(join(root, '.sdlc/protected-paths'), 'utf8')}${lines.join('\n')}\n`).length).toBeGreaterThan(10)
   })

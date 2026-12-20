@@ -36,11 +36,14 @@ describe('human SHA-bound grant', () => {
     const writes = [];
     const api = async (path, method, body) => {
       if (method) { writes.push({ path, method, body }); return { id: 42 }; }
+      if (path.includes('/check-runs?')) return { check_runs: [] };
       if (path.includes('/pulls?')) return [pr];
       return path.includes('/reviews?') ? (grant ? [review] : []) : pr;
     };
     expect((await checkPullRequest(api, 'JamesMillerBlog/agent-tools', 1)).valid).toBe(grant);
-    expect(writes[0].body).toMatchObject({ name: CONTEXT, head_sha: sha, status: 'in_progress' });
+    // Completed-only (PR 56): no in_progress run is ever written.
+    expect(writes.every(w => w.body.status === 'completed')).toBe(true);
+    expect(writes[0].body).toMatchObject({ name: CONTEXT, head_sha: sha, status: 'completed' });
     expect(writes.at(-1).body.conclusion).toBe(grant ? 'success' : 'failure');
   });
   it('API error publishes failure, never success', async () => {
@@ -99,6 +102,7 @@ describe('admin bypass visibility and patch contract', () => {
   it('blog install patch plus cp2b fix reproduces the verifier byte-for-byte', () => {
     const dir = mkdtempSync(join(tmpdir(), 'blog-verifier-'));
     try {
+      // The s3d extract and mergefix completed-only patches may or may not have landed yet: layer what is missing.
       for (const name of ['blog.install.patch', '../cp2b/blog.grant-valid.patch']) {
         execFileSync('git', ['apply', '--include=bin/*', new URL(`../patches/cp2/${name}`, import.meta.url).pathname], { cwd: dir });
       }
@@ -107,6 +111,13 @@ describe('admin bypass visibility and patch contract', () => {
       if (live.includes('evaluatePasskeyGrant')) {
         execFileSync('git', ['apply', '--include=bin/grant-valid.mjs', new URL('../patches/s3/blog.grant-valid.patch', import.meta.url).pathname], { cwd: dir });
         live = live.replace("'../src/lib/grant.js'", "'./lib/grant.mjs'");
+      }
+      if (live.includes('extractGrantLines')) {
+        execFileSync('git', ['apply', '--include=bin/*', new URL('../patches/s3d/blog.grant-valid-extract.patch', import.meta.url).pathname], { cwd: dir });
+        live = live.replace("'../src/lib/grant-comment.js'", "'./lib/grant-comment.mjs'");
+      }
+      if (live.includes('newestRun')) {
+        execFileSync('git', ['apply', '--include=bin/grant-valid.mjs', new URL('../patches/mergefix/blog.grant-valid-completed-only.patch', import.meta.url).pathname], { cwd: dir });
       }
       expect(readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8')).toBe(live);
     } finally { rmSync(dir, { recursive: true, force: true }); }

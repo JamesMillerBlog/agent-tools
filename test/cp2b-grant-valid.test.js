@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { unlayerLater } from './fixtures/unlayer.js';
 import { mkdtempSync, mkdirSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,7 @@ beforeAll(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cp2b-'));
   mkdirSync(join(dir, 'bin'));
   copyFileSync(join(repo, 'bin/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
+  unlayerLater(dir, repo);
   // Once S3.2 has landed, the live file is CP2b plus passkey grants: undo S3.2 to recover the CP2b form.
   if (readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8').includes('evaluatePasskeyGrant')) {
     git(dir, 'apply', '--reverse', '--include=bin/*', join(repo, 'patches/s3/agent-tools.grant-valid.patch'));
@@ -89,6 +91,7 @@ describe('cp2b grant-valid fixes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cp2b-blog-'));
     mkdirSync(join(dir, 'bin'));
     copyFileSync(join(repo, 'bin/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
+    unlayerLater(dir, repo);
     if (readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8').includes('evaluatePasskeyGrant')) {
       git(dir, 'apply', '--reverse', '--include=bin/*', join(repo, 'patches/s3/agent-tools.grant-valid.patch'));
     }

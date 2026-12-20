@@ -96,6 +96,7 @@ describe('verifier behind the comment trigger', () => {
       if (method) { writes.push(body); return { id: 1 }; }
       if (path === `/repos/${REPO}`) return { default_branch: 'main' };
       if (path.startsWith(`/repos/${REPO}/contents/rules/grant-credential.json`)) return { encoding: 'base64', content: Buffer.from(JSON.stringify(auth.credential)).toString('base64') };
+      if (path.includes('/check-runs?')) return { check_runs: [] };
       if (path.includes('/pulls?')) return [];
       if (/pulls\/1\/reviews\?/.test(path)) return [];
       if (/issues\/1\/comments\?/.test(path)) return /page=1/.test(path) ? comments : [];

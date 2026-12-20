@@ -9,6 +9,7 @@ Shipped in S0:
   attest       Manage the container attestation CA (host)
   ci           Run the CI gate
   privacy      Scan for secrets and private terms
+  proof        Verify dependency proofs (containment)
   status       Show version, config and image digest
   skills       Link agent skills from skills/manifest.yaml
 

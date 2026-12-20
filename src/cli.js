@@ -23,6 +23,7 @@ export const commands = [
   { name: 'attest', slice: 'S0', description: 'Manage the container attestation CA (host)' },
   { name: 'ci', slice: 'S0', description: 'Run the CI gate' },
   { name: 'privacy', slice: 'S0', description: 'Scan for secrets and private terms' },
+  { name: 'proof', slice: 'S0', description: 'Verify dependency proofs (containment)' },
   { name: 'status', slice: 'S0', description: 'Show version, config and image digest' },
   { name: 'skills', slice: 'S0', description: 'Link agent skills from skills/manifest.yaml' },
   { name: 'new', slice: 'S2', description: 'Start an SDLC project' },

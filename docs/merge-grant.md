@@ -154,3 +154,17 @@ Tests exercise spoofed actors, author exclusion, stale SHA, dismissed reviews,
 pagination, API failure, head races, check success/failure publication and
 append-only ruleset transformation. `/tmp/proof-cp2.md` records actual commands
 and exits; live steps explicitly remain pending, never fabricated.
+
+## CP2b verifier fixes (patch, protected path)
+
+`patches/cp2b/agent-tools.grant-valid.patch` (verifier + its test updates) and
+`patches/cp2b/blog.grant-valid.patch` (verifier only, on top of blog PR 142) fix:
+exact review-body compare (no `trim()`); fail when more than one open PR shares a
+head SHA (check runs are per SHA); per-PR error isolation in the refresh loop.
+Patricia lands them with `git apply` in each repo. `test/cp2b-grant-valid.test.js`
+tests the patched verifier before and after landing.
+
+CP2b also replaces the workflow trigger: public repos refuse `pull_request_target` by
+default (startup_failure, see `docs/proofs/cp2b-workflow-fix.md`), so the patch uses
+`workflow_run` after `sdlc` plus the 5-minute schedule. Land both patches in one admin PR
+per repo, then run `node bin/cp2b-verify-run.mjs <owner/repo>` in a recipe container.

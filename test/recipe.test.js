@@ -87,13 +87,16 @@ async function fixture(publicClone = true) {
     token_expires_at: "2099-01-01T00:00:00Z",
     repo: env.SDLC_REPO,
   }));
+  const spawnWatcher = vi.fn();
   return {
     home,
     env,
     info,
     processRunner,
+    spawnWatcher,
     dependencies: {
       processRunner,
+      spawnWatcher,
       mint,
       platform: "darwin",
       delay: async () => {},
@@ -488,5 +491,40 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
       data: { schemaVersion: 1 },
     });
     expect(stdout.trim().split("\n")).toHaveLength(1);
+  });
+
+  it("create starts a detached host watcher for the container, without host GitHub credentials", async () => {
+    const f = await fixture(false);
+    f.env.GH_TOKEN = "TOKEN_SENTINEL";
+    await run(["create", "mac-docker"], context(f), f.dependencies);
+    expect(f.spawnWatcher).toHaveBeenCalledTimes(1);
+    const [name, childEnv] = f.spawnWatcher.mock.calls[0];
+    expect(name).toBe("orca-mac-docker-test-123");
+    expect(childEnv.GH_TOKEN).toBeUndefined();
+  });
+
+  it("refresh-token --watch re-mints on the host, replaces the tmpfs token, and stops when the container is gone", async () => {
+    const f = await fixture(false);
+    await run(["create", "mac-docker"], context(f), f.dependencies);
+    f.processRunner.mockClear();
+    let clock = Date.now();
+    let sleeps = 0;
+    const deps = {
+      ...f.dependencies,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+        // Advance past the first refresh, then remove the container state.
+        if (++sleeps === 200) await run(["destroy", "mac-docker"], context(f), f.dependencies);
+      },
+      watchTiming: { firstDueMs: 1000, pollMs: 1000 },
+    };
+    const result = await run(["refresh-token", "orca-mac-docker-test-123", "--watch"], context(f), deps);
+    expect(result.exitCode).toBe(0);
+    expect(result.data.stopped).toBe("container gone");
+    expect(result.data.refreshes).toBeGreaterThanOrEqual(1);
+    expect(f.processRunner).toHaveBeenCalledWith("docker",
+      ["exec", "-i", ID, "sh", "-c", SECRET_WRITE, "write-secret", "token"], "TOKEN_SENTINEL");
+    expect(JSON.stringify(result)).not.toContain("TOKEN_SENTINEL");
   });
 });

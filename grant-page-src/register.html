@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Register grant passkey</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<h1>Register grant passkey</h1>
+<p>Creates the passkey used to approve merges. The output is public data.</p>
+<p id="status" role="status"></p>
+<button id="register" type="button">Create passkey</button>
+<section id="output" hidden>
+<h2>rules/grant-credential.json</h2>
+<textarea id="out" readonly rows="14" aria-label="Credential JSON"></textarea>
+<button id="copy" type="button">Copy</button>
+</section>
+</main>
+<script type="module" src="register.js"></script>
+</body>
+</html>

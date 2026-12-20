@@ -1,0 +1,16 @@
+{
+  "sdlc-host-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh \"$HOME/.local/share/sdlc-host-guard/antigravity.sh\" node \"$HOME/.local/share/sdlc-host-guard/hook.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

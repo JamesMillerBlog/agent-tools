@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendRun, run, streamDocker } from "../src/commands/worker.js";
+import { PI_WRAPPER, appendRun, run, streamDocker } from "../src/commands/worker.js";
 import { runCli } from "../src/cli.js";
 
 const homes = [];
@@ -424,4 +424,10 @@ it("stops only recorded worker instance and is idempotent", async () => {
   expect(stopped.exitCode).toBe(0);
   expect(f.recipe.mock.calls.at(-1)[1].env.ORCA_VM_INSTANCE_ID).toBe(r.data.id);
   expect((await run(["stop", r.data.id], f.context, f.deps)).exitCode).toBe(0);
+});
+
+it("feeds the task to Pi on stdin without the unsupported -- separator", () => {
+  expect(PI_WRAPPER).toContain("< /run/sdlc/worker-task");
+  expect(PI_WRAPPER).not.toMatch(/ -- /);
+  expect(PI_WRAPPER).not.toContain('"$(cat /run/sdlc/worker-task)"');
 });

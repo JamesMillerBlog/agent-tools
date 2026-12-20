@@ -113,7 +113,7 @@ function namesCommandOrProof(text) {
     || /\b(?:npm|pnpm|yarn|node|npx|vitest|sdlc|gh|git|docker|make|pytest|bash|sh|curl|python3?)\s+[\w./-]/i.test(text)
     || /\b[\w./-]+\.(?:md|txt|log|json)\b/i.test(text)
     || /https?:\/\/\S*proof/i.test(text)
-    || /\bexit(?:ed)?\b|\bproof\b|\b(?:tests?|suite|lint|build|ci)\b[^.]*\b(?:pass(?:es|ed)?|green)\b/i.test(text)
+    || /\bexit(?:ed)?(?: code| status)?s?\s*[:=]?\s*\d|\bexit codes?\b|\b(?:attached |the )?proof (?:file|artifact)s?\b/i.test(text)
 }
 
 /**

@@ -26,3 +26,14 @@ moves, `sdlc / gate` keeps the old behaviour and empty bodies still pass.
 After the bump, every open PR is re-checked on its next gate run (a push, or a body edit, which
 the `edited` trigger picks up) and fails until its sections hold real text. Fix a PR by
 rerunning `sdlc pr open` with `--summary/--verification/--risks`, or by editing the body.
+
+## Other pending pin bumps
+
+`patches/cp5/` is the other pending admin work near this pin (it adds `image.lock` to the
+protected paths and recheck workflows; it does not bump the digest). Whoever applies this
+patch should apply it after those. If any other pending patch moves the same `image:` line or
+`image.lock`, apply one bump to the post-merge main digest only: two bumps conflict. A single
+bump activates every gate change merged since the current pin, including this one.
+
+The blog repo calls `gate.yml` at a pinned commit, so its PRs only see this check once blog
+moves that `uses:` pin to an agent-tools commit whose `gate.yml` carries the new image digest.

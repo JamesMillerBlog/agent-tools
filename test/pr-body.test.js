@@ -54,6 +54,10 @@ describe('PR body sections (gate and pr open share these rules)', () => {
   it('accepts prose verification that cites exit codes, a proof or a passing suite', () => {
     expect(problems(make(SUMMARY, 'Full suite passes after the merge: 25 test files, 787 tests. Exit codes are in the attached proof file.', RISKS))).toEqual([])
   })
+  it('does not accept a bare claim that tests pass', () => {
+    expect(problems(make(SUMMARY, 'Made sure all the tests pass, looks good to me.', RISKS))[0]).toMatch(/^Verification: must name a command/)
+    expect(problems(make(SUMMARY, 'The full suite is green and the proof looks fine.', RISKS))[0]).toMatch(/^Verification: must name a command/)
+  })
   it('requires Summary and Verification to be real sentences', () => {
     expect(problems(make('Fix bug.', VERIFICATION, RISKS))[0]).toMatch(/^Summary: too short/)
     expect(problems(make(SUMMARY, 'It works.', RISKS))[0]).toMatch(/^Verification: too short/)

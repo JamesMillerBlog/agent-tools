@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { failure, success } from '../lib/json.js'
+import { loadAnchor, verifyAttestation } from '../lib/attest.js'
 import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
 import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
 
@@ -144,6 +145,28 @@ async function protectedPathChecks(context) {
 }
 
 /**
+ * Attestation: PR authored by the App and carrying a container attestation for the current head.
+ * Host-made PRs have neither. Reads only the event and the anchor baked into this image.
+ * @param {import('../cli.js').CommandContext} context
+ * @returns {Promise<{name: string, status: string, message: string}>}
+ */
+async function attestationCheck(context) {
+  const name = 'attestation'
+  try {
+    const pr = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request
+    const repo = pr?.base?.repo?.full_name
+    const at = Date.parse(pr?.updated_at)
+    if (typeof pr?.body !== 'string' || typeof repo !== 'string' || typeof pr?.head?.sha !== 'string' || !Number.isFinite(at)) {
+      return { name, status: 'fail', message: 'PR event lacks body, repository, head or updated_at; cannot verify attestation' }
+    }
+    const result = verifyAttestation({ body: pr.body, repo, head: pr.head.sha, author: String(pr.user?.login ?? ''), at, anchor: await loadAnchor() })
+    return { name, status: result.ok ? 'pass' : 'fail', message: result.message }
+  } catch {
+    return { name, status: 'fail', message: 'attestation could not be verified; failing closed' }
+  }
+}
+
+/**
  * Automatically registered by src/cli.js's ci -> commands/ci.js loader.
  * PR body comes only from the Actions event file, never shell interpolation.
  * S0 marker semantics: exact v1 literal anywhere in body; duplicates harmless.
@@ -167,6 +190,7 @@ export async function run(args, context) {
 
   checks.push(...await protectedPathChecks(context))
 
+  checks.push(await attestationCheck(context))
   checks.push(await secretsCheck(context))
 
   const command = context.env.SDLC_TEST_COMMAND || ''

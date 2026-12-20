@@ -6,6 +6,7 @@ Shipped in S0:
   recipe       Manage Mac Docker environments
   worker       Run Pi directly in a hardened recipe container
   token        Configure and mint worker tokens
+  attest       Manage the container attestation CA (host)
   ci           Run the CI gate
   privacy      Scan for secrets and private terms
   status       Show version, config and image digest

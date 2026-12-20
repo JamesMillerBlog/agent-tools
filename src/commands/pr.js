@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
+import { createAttestation, BLOCK as ATTEST_BLOCK } from '../lib/attest.js'
 import { createGitHub, GitHubError, readToken } from '../lib/github.js'
 import { failure, success } from '../lib/json.js'
 import { createScope, describeFinding, PrivacyError, scanHistory, scanText } from '../lib/privacy.js'
@@ -45,9 +46,9 @@ async function git(args, ctx) {
 /** @param {string[]} args */
 function parse(args) {
   const [action, ...rest] = args
-  if (!['open', 'shepherd'].includes(action)) throw new UsageError('Usage: sdlc pr open --ticket JAM-123 --reqs REQ-... [--proof file ...] [--base branch] [--title text] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]')
+  if (!['open', 'shepherd', 'attest'].includes(action)) throw new UsageError('Usage: sdlc pr attest <number> | sdlc pr open --ticket JAM-123 --reqs REQ-... [--proof file ...] [--base branch] [--title text] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]')
   const options = { action, number: 0, ticket: '', reqs: /** @type {string[]} */ ([]), proofs: /** @type {string[]} */ ([]), base: '', title: '', wait: false, timeout: 600, interval: 10 }
-  if (action === 'shepherd') {
+  if (action === 'shepherd' || action === 'attest') {
     const number = rest.shift()
     if (!/^[1-9]\d*$/.test(number ?? '') || !Number.isSafeInteger(Number(number))) throw new UsageError('PR number must be a positive integer')
     options.number = Number(number)
@@ -56,7 +57,7 @@ function parse(args) {
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i]
     if (flag === '--wait' && action === 'open' && !seen.has(flag)) { options.wait = true; seen.add(flag); continue }
-    const allowed = action === 'open' ? ['--ticket', '--reqs', '--proof', '--base', '--title', '--timeout', '--interval'] : ['--timeout', '--interval']
+    const allowed = action === 'open' ? ['--ticket', '--reqs', '--proof', '--base', '--title', '--timeout', '--interval'] : action === 'attest' ? [] : ['--timeout', '--interval']
     if (!allowed.includes(flag) || (seen.has(flag) && !['--proof', '--reqs'].includes(flag))) throw new UsageError('Unknown or repeated PR option')
     seen.add(flag)
     const values = []
@@ -78,19 +79,44 @@ function parse(args) {
 }
 
 /** Retain all repository-authored headings/text outside one managed section.
- * @param {string} template @param {string} ticket @param {string[]} reqs @param {string[]} proofs
+ * @param {string} template @param {string} ticket @param {string[]} reqs @param {string[]} proofs @param {string} [attestation] container attestation block
  */
-export function renderBody(template, ticket, reqs, proofs) {
+export function renderBody(template, ticket, reqs, proofs, attestation = '') {
   const starts = template.split(MARKER).length - 1
   const ends = template.split(END).length - 1
   if (starts > 1 || ends > 1 || ends > starts || (ends && template.indexOf(END) < template.indexOf(MARKER))) throw new UsageError('Malformed or duplicate SDLC template markers')
-  const section = `${MARKER}\n### SDLC\n\nTicket: [${ticket}](https://linear.app/issue/${ticket})\n\nREQs: ${[...new Set(reqs)].join(', ')}\n\nProofs:\n${proofs.length ? proofs.map(url => `- ${url}`).join('\n') : '- None supplied'}\n${END}`
+  const section = `${MARKER}\n### SDLC\n\nTicket: [${ticket}](https://linear.app/issue/${ticket})\n\nREQs: ${[...new Set(reqs)].join(', ')}\n\nProofs:\n${proofs.length ? proofs.map(url => `- ${url}`).join('\n') : '- None supplied'}\n${attestation ? `\n${attestation}\n` : ''}${END}`
   if (!starts) return `${template}${template.endsWith('\n') ? '\n' : '\n\n'}${section}\n`
   const start = template.indexOf(MARKER)
   // Adoption templates may have an unclosed marker. Preserve all following
   // headings as human prose outside the newly bounded managed section.
   if (!ends) return template.slice(0, start) + section + template.slice(start + MARKER.length)
   return template.slice(0, start) + section + template.slice(template.indexOf(END) + END.length)
+}
+
+
+const ATTEST_KEY = '/run/sdlc/attest.key'
+const ATTEST_CERT = '/run/sdlc/attest.cert'
+
+/**
+ * Sign `head` with the container's ephemeral key. Returns '' outside a container (no key or
+ * certificate in tmpfs): the gate then fails the PR, which is the intended outcome for host PRs.
+ * @param {string} repo @param {string} head @param {(path: string, encoding: 'utf8') => Promise<string>} read
+ */
+async function attestationBlock(repo, head, read) {
+  let keyPem
+  let cert
+  try { keyPem = await read(ATTEST_KEY, 'utf8'); cert = JSON.parse(await read(ATTEST_CERT, 'utf8')) } catch { return '' }
+  try { return createAttestation({ keyPem, cert, repo, head }) } catch { throw new GitHubError('Container attestation key or certificate is invalid; recreate the container') }
+}
+
+/** Replace any attestation blocks in a PR body with `block` (placed inside the managed section when present).
+ * @param {string} body @param {string} block */
+export function replaceAttestation(body, block) {
+  const stripped = body.replace(new RegExp(`\\n?${ATTEST_BLOCK.source}\\n?`, 'g'), '\n')
+  if (!block) return stripped
+  const end = stripped.lastIndexOf(END)
+  return end === -1 ? `${stripped.trimEnd()}\n\n${block}\n` : `${stripped.slice(0, end).trimEnd()}\n\n${block}\n${stripped.slice(end)}`
 }
 
 /** @param {string} remote */
@@ -222,7 +248,7 @@ async function shepherd(api, repo, options, clock) {
  * Test seams keep GitHub fully stubbed and clocks deterministic.
  * @param {string[]} args
  * @param {import('../cli.js').CommandContext} ctx
- * @param {{privacy?:typeof privacyScan, fetchImpl?:typeof fetch, readTokenFile?:(path:string,encoding:'utf8')=>Promise<string>, git?:(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>, now?:()=>number, sleep?:(ms:number)=>Promise<void>}} [dependencies]
+ * @param {{privacy?:typeof privacyScan, fetchImpl?:typeof fetch, readTokenFile?:(path:string,encoding:'utf8')=>Promise<string>, readAttestFile?:(path:string,encoding:'utf8')=>Promise<string>, git?:(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>, now?:()=>number, sleep?:(ms:number)=>Promise<void>}} [dependencies]
  * @returns {Promise<import('../lib/json.js').CommandResult>}
  */
 export async function run(args, ctx, dependencies = {}) {
@@ -232,6 +258,22 @@ export async function run(args, ctx, dependencies = {}) {
     const runGit = dependencies.git ?? git
     const repo = repository(await runGit(['remote', 'get-url', 'origin'], ctx))
     const api = createGitHub({ token: await readToken(ctx.env, dependencies.readTokenFile), fetchImpl: dependencies.fetchImpl })
+    const readAttest = dependencies.readAttestFile ?? readFile
+    if (options.action === 'attest') {
+      // Sign only a head this container itself holds and that is the PR's current head.
+      const pr = await api.request('GET', `/repos/${repo.repo}/pulls/${options.number}`)
+      const local = await runGit(['rev-parse', 'HEAD'], ctx)
+      if (pr?.state !== 'open' || typeof pr?.body !== 'string') throw new UsageError('PR is not open')
+      if (sha(pr?.head?.sha) !== local) throw new UsageError('Local HEAD is not the PR head; push this container\'s HEAD first (sdlc pr open) before attesting')
+      const block = await attestationBlock(repo.repo, local, readAttest)
+      if (!block) throw new UsageError('No container attestation key or certificate; run inside an sdlc recipe container')
+      const updated = replaceAttestation(pr.body, block)
+      if (updated !== pr.body) {
+        await (dependencies.privacy ?? privacyScan)(ctx, { body: updated })
+        await api.request('PATCH', `/repos/${repo.repo}/pulls/${options.number}`, { body: updated })
+      }
+      return success({ number: options.number, head: local, attested: true })
+    }
     if (options.action === 'open') {
       const branch = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], ctx)
       if (!branch || ['main', 'master', 'sdlc-proofs'].includes(branch)) throw new UsageError('Open PRs from a non-default feature branch, not detached HEAD')
@@ -243,7 +285,9 @@ export async function run(args, ctx, dependencies = {}) {
       let template
       try { template = await readFile(resolve(ctx.cwd, '.github/pull_request_template.md'), 'utf8') }
       catch { throw new UsageError('Repository .github/pull_request_template.md is required') }
-      const body = renderBody(template, options.ticket, options.reqs, [])
+      const headSha = await runGit(['rev-parse', 'HEAD'], ctx)
+      const attestation = await attestationBlock(repo.repo, headSha, readAttest)
+      const body = renderBody(template, options.ticket, options.reqs, [], attestation)
       const proofs = []
       const names = new Set()
       for (const path of options.proofs) {
@@ -279,10 +323,10 @@ export async function run(args, ctx, dependencies = {}) {
       const source = existing.length ? pr.body : template
       if (typeof source !== 'string') throw new GitHubError('Incomplete GitHub pull request body')
       const links = await uploadProofs(api, repo.repo, pr.number, proofs)
-      const filled = renderBody(source, options.ticket, options.reqs, links)
+      const filled = renderBody(source, options.ticket, options.reqs, links, attestation)
       if (filled !== pr.body) await gate(ctx, { body: filled })
       if (filled !== pr.body) await api.request('PATCH', `/repos/${repo.repo}/pulls/${pr.number}`, { body: filled })
-      if (!options.wait) return success({ ...opened, proofs: links })
+      if (!options.wait) return success({ ...opened, proofs: links, attested: Boolean(attestation) })
       options.number = pr.number
     }
     return await shepherd(api, repo, options, { now: dependencies.now ?? Date.now, sleep: dependencies.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))) })

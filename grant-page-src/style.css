@@ -1,0 +1,15 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; padding: 1rem; line-height: 1.4; }
+main { max-width: 40rem; margin: 0 auto; }
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.05rem; margin: 0 0 .25rem; overflow-wrap: anywhere; }
+.pr { border: 1px solid #8884; border-radius: .5rem; padding: .75rem; margin: .75rem 0; }
+.pr.refused { opacity: .7; border-color: #c33; }
+.sha { font-family: ui-monospace, monospace; font-size: .8rem; overflow-wrap: anywhere; margin: .25rem 0; }
+.ref, .state { margin: .25rem 0; }
+.checks { padding-left: 1.2rem; margin: .25rem 0 0; font-size: .9rem; overflow-wrap: anywhere; }
+.error { color: #c33; }
+button { font-size: 1.1rem; padding: .8rem 1rem; width: 100%; margin: .5rem 0; }
+textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: .75rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
+[hidden] { display: none !important; }

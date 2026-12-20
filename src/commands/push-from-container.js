@@ -49,16 +49,18 @@ export async function publish(args, dependencies = {}) {
   delete env.ORCA_REPO_REF
   const run = dependencies.execute ?? ((command, argv, input) => execute(command, argv, input, env))
   const branch = args.shift()
-  if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--image-lock path]')
+  if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--image-lock path] [--proof file ...]')
   let title
   let imageLock
+  const proofPaths = []
   const seen = new Set()
   while (args.length) {
     const flag = args.shift()
     const value = args.shift()
-    if (!flag || !['--title', '--image-lock'].includes(flag) || seen.has(flag) || !value) throw new Error('Invalid or repeated publish option')
+    if (!flag || !['--title', '--image-lock', '--proof'].includes(flag) || (seen.has(flag) && flag !== '--proof') || !value) throw new Error('Invalid or repeated publish option')
     seen.add(flag)
     if (flag === '--title') title = value
+    else if (flag === '--proof') proofPaths.push(value)
     else imageLock = value
   }
   if (imageLock) {
@@ -67,6 +69,8 @@ export async function publish(args, dependencies = {}) {
     if (!digest) throw new Error('Image lock override requires a published sha256 digest')
     env.SDLC_IMAGE = `ghcr.io/jamesmillerblog/agent-tools/sdlc@${digest}`
   }
+  // Read proof bytes before provisioning; transfer only through Docker stdin.
+  const proofs = await Promise.all(proofPaths.map(async path => ({ content: await readFile(resolve(path)) })))
   await run('git', ['check-ref-format', '--branch', branch])
   if (['main', 'master', 'sdlc-proofs'].includes(branch)) throw new Error('Feature branch required')
   const ref = `refs/heads/${branch}`
@@ -95,8 +99,15 @@ export async function publish(args, dependencies = {}) {
     await inside(['git', 'fetch', '/tmp/sdlc-publish.bundle', `${ref}:${ref}`])
     await inside(['git', 'checkout', branch])
     await inside(['rm', '-f', '/tmp/sdlc-publish.bundle'])
+    const proofArgs = []
+    for (const [index, proof] of proofs.entries()) {
+      const path = `/tmp/sdlc-proof-${index}.md`
+      await inside(['sh', '-c', 'umask 077; cat > "$1"', 'write-proof', path], proof.content)
+      proofArgs.push('--proof', path)
+    }
     // Run checked-out CLI so bootstrapping does not depend on stale image tools.
-    const result = JSON.parse(await inside(['node', 'bin/sdlc', 'pr', 'open', '--ticket', tickets[0], '--reqs', 'REQ-CONT-01', ...(title ? ['--title', title] : []), '--json']))
+    // Its privacy gate scans proofs before any remote publication.
+    const result = JSON.parse(await inside(['node', 'bin/sdlc', 'pr', 'open', '--ticket', tickets[0], '--reqs', 'REQ-CONT-01', ...(title ? ['--title', title] : []), ...proofArgs, '--json']))
     if (!result.ok || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(result.data?.url ?? '')) throw new Error('PR command did not return a PR URL')
     return result.data.url
   } finally {

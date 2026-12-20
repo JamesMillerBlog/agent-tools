@@ -45,6 +45,27 @@ describe('CP1 container publication', () => {
     expect(calls.some(([command, args]) => command === 'git' && args.includes('push'))).toBe(false)
     expect(JSON.stringify(calls)).not.toMatch(/--mount|--volume/)
   })
+  it('transfers repeated proofs through stdin and passes private paths to container PR CLI', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sdlc-publish-proof-'))
+    try {
+      const proof = join(dir, 'proof.md')
+      await writeFile(proof, 'Mechanics only; model unproven.\n')
+      const execute = fixture()
+      await publish(['topic', '--proof', proof, '--proof', proof], { execute, env: {} })
+      const transfers = execute.mock.calls.filter(([, args]) => args.includes('write-proof'))
+      expect(transfers).toHaveLength(2)
+      expect(transfers[0][2].toString()).toBe('Mechanics only; model unproven.\n')
+      expect(transfers[0][1]).toContain('/tmp/sdlc-proof-0.md')
+      const open = execute.mock.calls.find(([, args]) => args.includes('pr') && args.includes('open'))
+      expect(open[1]).toEqual(expect.arrayContaining(['--proof', '/tmp/sdlc-proof-0.md', '/tmp/sdlc-proof-1.md']))
+      expect(JSON.stringify(open[1])).not.toContain(proof)
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+  it('rejects missing proof files before recipe or git work', async () => {
+    const execute = fixture()
+    await expect(publish(['topic', '--proof', '/missing/sdlc-proof'], { execute, env: {} })).rejects.toThrow()
+    expect(execute).not.toHaveBeenCalled()
+  })
   it('accepts explicit digest lock override and rejects malformed locks before creating', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'sdlc-lock-test-'))
     const lock = join(dir, 'image.lock')

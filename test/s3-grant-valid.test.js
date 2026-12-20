@@ -211,9 +211,10 @@ describe('s3.2 passkey grants in grant-valid', () => {
     expect(fake.reads.some(p => p.includes('/contents/rules/grant-credential.json?ref=main'))).toBe(true);
   });
 
+  // main() uses the real clock, so this grant's exp must be relative to real now (a fixed exp expires).
   it('main refresh loop: one failing PR does not stop the others (CP2b rule kept)', async () => {
     const sha = shaOf('a');
-    const fake = fakeApi({ prs: { 1: prOf(1, shaOf('b')), 2: prOf(2, sha) }, comments: { 2: [comment(1, grantLine([entry(2, sha)], new Date(Date.now() + 3600_000).toISOString()))] }, failPr: 1 }); // main() uses the real clock, so exp is relative to it
+    const fake = fakeApi({ prs: { 1: prOf(1, shaOf('b')), 2: prOf(2, sha) }, comments: { 2: [comment(1, grantLine([entry(2, sha)], new Date(Date.now() + 3600_000).toISOString()))] }, failPr: 1 });
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (url, init = {}) => {
       const path = new URL(url).pathname + new URL(url).search;
@@ -224,8 +225,11 @@ describe('s3.2 passkey grants in grant-valid', () => {
     const code = process.exitCode;
     const errors = [];
     const origError = console.error; const origLog = console.log; console.error = m => errors.push(m); console.log = () => {};
+    // main() validates with the real clock (no injection point); pin it so the
+    // 1 h test grant is not expired by wall-clock time after it was written.
+    const realNow = Date.now; Date.now = () => NOW;
     try { await mod.main({ GITHUB_REPOSITORY: REPO, GITHUB_TOKEN: 't', GRANT_MODE: 'passkey' }); }
-    finally { globalThis.fetch = realFetch; console.error = origError; console.log = origLog; }
+    finally { globalThis.fetch = realFetch; console.error = origError; console.log = origLog; Date.now = realNow; }
     expect(process.exitCode).toBe(1);
     process.exitCode = code;
     expect(errors.join()).toMatch(/boom/);

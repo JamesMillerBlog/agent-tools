@@ -1,0 +1,147 @@
+diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
+index a013043..a63899d 100644
+--- a/bin/grant-valid.mjs
++++ b/bin/grant-valid.mjs
+@@ -1,4 +1,5 @@
+ import { pathToFileURL } from 'node:url';
++import { verify as verifyPasskeyGrant, GRANT_PREFIX, MAX_INPUT_BYTES } from '../src/lib/grant.js';
+ 
+ export const CONTEXT = 'sdlc / grant-valid';
+ export const HUMAN = 'JamesMillerBlog';
+@@ -23,6 +24,63 @@ export function evaluateGrant(pr, reviews) {
+   return { valid: true, reason: `Human grant recorded in review ${latest.id}`, reviewId: latest.id };
+ }
+ 
++export const CREDENTIAL_PATH = 'rules/grant-credential.json';
++export const GRANT_MODES = Object.freeze(['either', 'passkey']);
++// Bounds: a flood of junk comments must not turn into unbounded work.
++export const MAX_COMMENT_PAGES = 20;
++export const MAX_COMMENT_BODY = 4 * MAX_INPUT_BYTES;
++export const MAX_LINES_PER_COMMENT = 5;
++export const MAX_VERIFY_ATTEMPTS = 500;
++
++export function parseGrantMode(value) {
++  const mode = value === undefined || value === '' ? 'either' : value;
++  if (!GRANT_MODES.includes(mode)) throw new Error(`Invalid GRANT_MODE: expected ${GRANT_MODES.join('|')}`);
++  return mode;
++}
++
++// Trusted credential: read from the DEFAULT BRANCH through the API, never from the PR checkout.
++export async function loadCredential(api, repo) {
++  const root = `/repos/${repo}`;
++  let file;
++  try {
++    const info = await api(root);
++    const branch = typeof info?.default_branch === 'string' && info.default_branch ? info.default_branch : 'main';
++    file = await api(`${root}/contents/${CREDENTIAL_PATH}?ref=${encodeURIComponent(branch)}`);
++  } catch (error) {
++    if (/HTTP 404/.test(error.message)) return { reason: `passkey grants unavailable: ${CREDENTIAL_PATH} is missing on the default branch` };
++    throw error;
++  }
++  try {
++    if (file?.encoding !== 'base64' || typeof file.content !== 'string') throw new Error('bad encoding');
++    const credential = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
++    if (!credential || typeof credential !== 'object' || Array.isArray(credential)) throw new Error('not an object');
++    return { credential };
++  } catch {
++    return { reason: `passkey grants unavailable: ${CREDENTIAL_PATH} on the default branch is not valid JSON` };
++  }
++}
++
++// Comment author is deliberately ignored: the WebAuthn signature is the only authority.
++// Newest comments are examined first and only a bounded number of lines are verified.
++export function evaluatePasskeyGrant(pr, comments, credential, repo, now) {
++  const head = pr.head?.sha;
++  if (!/^[a-f0-9]{40}$/.test(head ?? '')) return { valid: false, reason: 'Invalid PR head SHA' };
++  if (pr.state !== 'open' || pr.base?.ref !== 'main') return { valid: false, reason: 'Open PR targeting main required' };
++  const ordered = [...comments].filter(c => typeof c?.body === 'string').sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0));
++  let attempts = 0;
++  for (const comment of ordered) {
++    const lines = comment.body.slice(0, MAX_COMMENT_BODY).split('\n').map(line => line.replace(/\r$/, ''))
++      .filter(line => line.startsWith(`${GRANT_PREFIX} `)).slice(0, MAX_LINES_PER_COMMENT);
++    for (const line of lines) {
++      if (attempts++ >= MAX_VERIFY_ATTEMPTS) return { valid: false, reason: 'no current-head grant (verification limit reached)' };
++      let result;
++      try { result = verifyPasskeyGrant(line, credential, { repo, pr: pr.number, head, now }); } catch { result = { valid: false }; }
++      if (result.valid) return { valid: true, reason: `Passkey grant verified from comment ${comment.id}`, commentId: comment.id };
++    }
++  }
++  return { valid: false, reason: 'no current-head grant' };
++}
++
+ export function githubClient(token, request = fetch) {
+   if (!token) throw new Error('GitHub token required');
+   return async (path, method = 'GET', body) => {
+@@ -37,26 +95,36 @@ export function githubClient(token, request = fetch) {
+   };
+ }
+ 
+-export async function paginated(api, path) {
++export async function paginated(api, path, maxPages = Infinity) {
+   const result = [];
+-  for (let page = 1; ; page++) {
++  for (let page = 1; page <= maxPages; page++) {
+     const items = await api(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+     if (!Array.isArray(items)) throw new Error('Invalid paginated API response');
+     result.push(...items);
+     if (items.length < 100) return result;
+   }
++  return result;
+ }
+ 
+-export async function checkPullRequest(api, repo, number) {
++export async function checkPullRequest(api, repo, number, { mode = 'either', now = () => Date.now(), credentialLoader = loadCredential } = {}) {
+   if (!new RegExp("^JamesMillerBlog/(agent-tools|blog)$").test(repo) || !Number.isSafeInteger(number) || number < 1) throw new Error('Unsupported repository or PR');
++  parseGrantMode(mode);
+   const root = `/repos/${repo}`;
+   const pr = await api(`${root}/pulls/${number}`);
+   const run = await api(`${root}/check-runs`, 'POST', { name: CONTEXT, head_sha: pr.head.sha,
+     status: 'in_progress', external_id: `grant-valid:${number}:${pr.head.sha}` });
+   let result;
+   try {
+-    const reviews = await paginated(api, `${root}/pulls/${number}/reviews`);
+-    result = evaluateGrant(pr, reviews);
++    result = { valid: false, reason: 'no current-head grant' };
++    if (mode === 'either') {
++      const reviews = await paginated(api, `${root}/pulls/${number}/reviews`);
++      result = evaluateGrant(pr, reviews);
++    }
++    if (!result.valid) {
++      const loaded = await credentialLoader(api, repo);
++      if (!loaded.credential) result = { valid: false, reason: loaded.reason };
++      else result = evaluatePasskeyGrant(pr, await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES), loaded.credential, repo, now());
++    }
+     // Check runs attach to a SHA, not a PR: a grant on one PR must not turn
+     // green a different open PR at the same head. Fail closed on any sharing.
+     const open = await paginated(api, `${root}/pulls?state=open`);
+@@ -77,10 +145,21 @@ export async function checkPullRequest(api, repo, number) {
+   return result;
+ }
+ 
++// One credential read per run, not per PR.
++function memoizeLoader(load) {
++  const cache = new Map();
++  return (api, repo) => {
++    if (!cache.has(repo)) cache.set(repo, load(api, repo).catch(error => { cache.delete(repo); throw error; }));
++    return cache.get(repo);
++  };
++}
++
+ export async function main(env = process.env) {
+   const repo = env.GITHUB_REPOSITORY;
+   if (!new RegExp("^JamesMillerBlog/(agent-tools|blog)$").test(repo ?? '')) throw new Error('Unsupported repository');
++  const mode = parseGrantMode(env.GRANT_MODE);
+   const api = githubClient(env.GITHUB_TOKEN);
++  const credentialLoader = memoizeLoader(loadCredential);
+   // Always enumerate open main PRs: schedule picks up reviews without running
+   // pull_request_review workflows from an untrusted PR merge ref.
+   const prs = await paginated(api, `/repos/${repo}/pulls?state=open&base=main`);
+@@ -88,7 +167,7 @@ export async function main(env = process.env) {
+   // One bad PR must not stop the refresh of the rest.
+   for (const pr of prs) {
+     try {
+-      const result = await checkPullRequest(api, repo, pr.number);
++      const result = await checkPullRequest(api, repo, pr.number, { mode, credentialLoader });
+       console.log(JSON.stringify({ pr: pr.number, ...result }));
+     } catch (error) {
+       failed = true;

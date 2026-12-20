@@ -1,16 +1,15 @@
-# Proof: tidy grant comment (JAM-358 item 70)
+# Proof: tidy grant comment, blog side (JAM-358)
 full suite: exit 0
+ Test Files  26 passed (26)
+      Tests  758 passed (758)
+   Start at  21:39:57
+   Duration  17.00s (transform 835ms, setup 0ms, collect 3.44s, tests 61.60s, environment 32ms, prepare 6.23s)
 
- Test Files  25 passed (25)
-      Tests  752 passed (752)
-   Start at  21:37:16
-   Duration  11.68s (transform 568ms, setup 0ms, collect 1.88s, tests 39.09s, environment 4ms, prepare 2.06s)
-
-apply-check grant-valid-extract.patch on main: exit 0
-new+relay tests: exit 0
-
- Test Files  3 passed (3)
-      Tests  47 passed (47)
-   Start at  21:37:29
-   Duration  357ms (transform 76ms, setup 0ms, collect 147ms, tests 123ms, environment 0ms, prepare 171ms)
+apply-check blog main (fresh clone): exit 0
+apply-check agent-tools patch: exit 0
+s3d tests: exit 0
+ Test Files  2 passed (2)
+      Tests  12 passed (12)
+   Start at  21:40:15
+   Duration  498ms (transform 74ms, setup 0ms, collect 86ms, tests 121ms, environment 1ms, prepare 149ms)
 

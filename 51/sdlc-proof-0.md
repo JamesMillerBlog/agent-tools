@@ -127,3 +127,16 @@ confirmed JAM-351 for build and remote-task branches and no Linear status change
 - Host reboot: transport (bridge) is a detached host process; rerun `create` (reuses pairing). Container restart alone needs no step.
 - James steps: none for create/restart/prove. Dockerfile/image change: none needed (nothing for Patricia to rebuild).
 - Full suite baseline: one pre-existing failure `test/s3-grant-valid.test.js:232` (also on pristine HEAD).
+
+## PR (build of this feature)
+- `bin/push-from-container.sh jam-351-container-computer --proof ...`: exit 0, PR https://github.com/JamesMillerBlog/agent-tools/pull/51 (opened as the app).
+- `gh pr checks 51`: grant-valid fail (expected, awaits James grant); GitGuardian pass; CodeRabbit skipping; Mergify skipping. No `sdlc / gate` check had appeared after ~3 minutes: unconfirmed, not claimed green.
+- Ready spec for Keith's real placement: /tmp/computer-real-task-spec.md. Command: `bin/start-agent --target sdlc-computer --repo JamesMillerBlog/agent-tools --item 66 --spec-file /tmp/computer-real-task-spec.md`.
+
+## Fix run (item, HOME)
+- Defect 1: planWorkerStart omits --item for computer targets (prints note), keeps for host; tests for both.
+- Defect 2: server HOME=/root persisted workspaceDir=/root/orca/workspaces. Supervisor/entrypoint now set HOME=/home/agent; supervisor moves a /root-created profile aside (backup kept), restart re-syncs scripts. Tests: 41 focused + wider run pass.
+- `container-computer.mjs restart`: exit 0; `create` (re-register repos): exit 0. New computer-local agent-tools id 50bd806c-df3c-4e12-80d6-2e0ed516a0a1.
+- Dry check `orca worktree create --environment sdlc-computer --repo id:50bd806c-... --name jam351-dry-check --setup skip --json`: ok, path /home/agent/orca/workspaces/agent-tools/jam351-dry-check. `orca worktree rm ... --force`: ok, listing shows none left.
+- `container-computer.mjs prove` re-run: exit 0 (restart, model, probes, manifest all 0, marker rewritten).
+- Return path: not live-proven here (cannot place --on from a dispatched worker). Help text: the Run stays on the Mac; worker_done omits --on and routes to the original coordinator over the pairing; terminal and chat workers use the same verbs.

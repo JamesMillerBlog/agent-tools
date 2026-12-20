@@ -112,8 +112,16 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
   parseGrantMode(mode);
   const root = `/repos/${repo}`;
   const pr = await api(`${root}/pulls/${number}`);
-  const run = await api(`${root}/check-runs`, 'POST', { name: CONTEXT, head_sha: pr.head.sha,
-    status: 'in_progress', external_id: `grant-valid:${number}:${pr.head.sha}` });
+  // Never create an in_progress run: a merge attempted while one exists sees the newest
+  // "sdlc / grant-valid" run as not completed and the ruleset reports it as expected.
+  // Compute first, then write one already-completed run, and only when it would change anything.
+  const publish = async (conclusion, title, summary) => {
+    const latest = await newestRun(api, root, pr.head.sha);
+    if (latest && latest.status === 'completed' && latest.conclusion === conclusion && latest.output?.summary === summary) return false;
+    await api(`${root}/check-runs`, 'POST', { name: CONTEXT, head_sha: pr.head.sha, status: 'completed', conclusion,
+      external_id: `grant-valid:${number}:${pr.head.sha}`, output: { title, summary } });
+    return true;
+  };
   let result;
   try {
     result = { valid: false, reason: 'no current-head grant' };
@@ -137,13 +145,19 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
       result = { valid: false, reason: 'PR changed during grant validation' };
     }
   } catch (error) {
-    await api(`${root}/check-runs/${run.id}`, 'PATCH', { status: 'completed', conclusion: 'failure',
-      output: { title: 'Grant validation failed closed', summary: 'Review API unavailable or invalid response; retry required.' } });
+    // Fail closed with a completed failure run; the original error stays the one reported.
+    try { await publish('failure', 'Grant validation failed closed', 'Review API unavailable or invalid response; retry required.'); } catch { /* keep original error */ }
     throw error;
   }
-  await api(`${root}/check-runs/${run.id}`, 'PATCH', { status: 'completed',
-    conclusion: result.valid ? 'success' : 'failure', output: { title: result.valid ? 'Human grant valid' : 'Human grant required', summary: result.reason } });
+  await publish(result.valid ? 'success' : 'failure', result.valid ? 'Human grant valid' : 'Human grant required', result.reason);
   return result;
+}
+
+// Newest grant-valid run on this head written by the Actions integration, or null.
+async function newestRun(api, root, sha) {
+  const data = await api(`${root}/commits/${sha}/check-runs?check_name=${encodeURIComponent(CONTEXT)}&filter=all&per_page=100`);
+  const runs = (data?.check_runs ?? []).filter(r => r.name === CONTEXT && r.app?.id === ACTIONS_APP_ID);
+  return runs.sort((a, b) => b.id - a.id)[0] ?? null;
 }
 
 // One credential read per run, not per PR.

@@ -1,0 +1,11 @@
+diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
+--- a/.sdlc/protected-paths
++++ b/.sdlc/protected-paths
+@@ -1,4 +1,7 @@
+ .github/workflows/**
+ .github/CODEOWNERS
+ .sdlc/**
+ orca.yaml
++bin/grant-valid.mjs
++patches/cp2/**
++.github/workflows/grant-valid.yml

@@ -58,6 +58,33 @@ from compromised workflows belonging to that same integration. Admins must
 audit this before installation in BOTH repos. Admin/bypass holders remain
 trusted humans; this change adds no bypass.
 
+## Grant protected-path configuration (admin-only patch)
+
+`patches/cp2/grant-valid.protected-paths.patch` adds these entries to
+`.sdlc/protected-paths`, preserving every existing lock:
+
+```text
+bin/grant-valid.mjs
+patches/cp2/**
+.github/workflows/grant-valid.yml
+```
+
+The workflow entry is explicit despite the existing broader workflow glob.
+The worker delivers patch text only: the locked config and workflow files are
+NOT edited. Patricia reviews and applies this patch in her authorized checkout:
+
+```sh
+git apply --check patches/cp2/grant-valid.protected-paths.patch
+git apply patches/cp2/grant-valid.protected-paths.patch
+```
+
+Regression coverage verifies the patch's target, all three additions, and no
+removed locks. **Current S0 gate validates protected-path syntax only; these
+entries do not yet enforce changed-path detection in CI.** Trusted-base change
+detection is deferred to CP5 gate/attestation work, per coordinator decision.
+Do not claim that a weakening PR is automatically flagged by this patch alone.
+The SHA-bound grant ruleset enforcement is separate and unchanged.
+
 ## Patricia installation (admin only)
 
 Workers MUST NOT apply these patches, modify workflow paths, use James's

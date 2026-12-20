@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli.js'
 import { parseRequires, evaluateRequires } from '../src/lib/requires.js'
+import { APP_LOGIN, createAttestation, generateKeyPair, issueCert } from '../src/lib/attest.js'
 import { validateContainmentProof, verifyContainment } from '../src/lib/proof.js'
 
 const digest = `sha256:${'a'.repeat(64)}`
@@ -142,6 +143,16 @@ describe('sdlc proof verify containment', () => {
   })
 })
 
+// Trust anchor is baked into the image in production; tests inject their own CA.
+const ca = generateKeyPair()
+const container = generateKeyPair()
+vi.mock('../src/lib/attest.js', async importOriginal => ({ ...await importOriginal(), loadAnchor: async () => ca.publicB64 }))
+/** @param {string} head */
+function attest(head) {
+  const cert = issueCert({ caPem: ca.privatePem, repo: 'owner/repo', cid: 'd'.repeat(64), pub: container.publicB64, now: Date.now() })
+  return createAttestation({ keyPem: container.privatePem, cert, repo: 'owner/repo', head })
+}
+
 describe('gate requires check', () => {
   /** @type {string} */ let cwd
   /** @type {NodeJS.ProcessEnv} */ let env
@@ -149,7 +160,8 @@ describe('gate requires check', () => {
   async function gate(body) {
     const git = (/** @type {string[]} */ ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...a], { cwd, encoding: 'utf8' }).trim()
     const base = git('rev-parse', 'HEAD~1')
-    await writeFile(env.GITHUB_EVENT_PATH ?? '', JSON.stringify({ pull_request: { title: 'feat: x', body, base: { sha: base }, head: { sha: git('rev-parse', 'HEAD') } } }))
+    const head = git('rev-parse', 'HEAD')
+    await writeFile(env.GITHUB_EVENT_PATH ?? '', JSON.stringify({ pull_request: { title: 'feat: x', body: `${body}\n${attest(head)}\n`, user: { login: APP_LOGIN }, updated_at: new Date().toISOString(), base: { sha: base, repo: { full_name: 'owner/repo' } }, head: { sha: head } } }))
     let stdout = ''
     const exitCode = await runCli(['ci', 'gate', '--json'], { cwd, env, stdout: t => { stdout += t }, stderr: () => {} })
     return { exitCode, json: JSON.parse(stdout) }

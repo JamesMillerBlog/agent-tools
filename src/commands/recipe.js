@@ -1,4 +1,5 @@
 // @ts-check
+import { provisionAttestation } from "../lib/attest-host.js";
 import { watchToken } from "../lib/refresh-watch.js";
 import { spawn } from "node:child_process";
 import {
@@ -518,6 +519,10 @@ async function create(env, dependencies, stderr) {
         "credential.helper",
         "!sh /run/sdlc/git-credential",
       ]);
+      // Container-made PRs carry an attestation: ephemeral key made in the container, certified by
+      // the host-held CA. No CA key: warn and continue; the gate fails this container's PRs.
+      const attestation = await provisionAttestation({ execute, id, repo, secretWrite: SECRET_WRITE });
+      if (!attestation.issued) stderr(`attestation: ${attestation.reason}\n`);
     }
     const clone = ["exec", "--user", "agent", "-e", "GIT_TERMINAL_PROMPT=0"];
     // A temporary executable wrapper outside noexec tmpfs contains no secrets.

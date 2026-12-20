@@ -3,7 +3,24 @@ import { mkdtemp, mkdir, readdir, readFile, rename, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { APP_LOGIN, createAttestation, generateKeyPair, issueCert } from '../src/lib/attest.js'
+
+// Trust anchor is baked into the image in production; tests inject their own CA.
+const ca = generateKeyPair()
+const container = generateKeyPair()
+vi.mock('../src/lib/attest.js', async importOriginal => ({ ...await importOriginal(), loadAnchor: async () => ca.publicB64 }))
+/** @param {string} head @param {{ca?: {privatePem: string}, now?: number, repo?: string}} [options] */
+function attest(head, options = {}) {
+  const cert = issueCert({ caPem: (options.ca ?? ca).privatePem, repo: options.repo ?? 'owner/repo', cid: 'd'.repeat(64), pub: container.publicB64, now: options.now ?? Date.now() })
+  return createAttestation({ keyPem: container.privatePem, cert, repo: options.repo ?? 'owner/repo', head })
+}
+/** Event fields the gate trusts, defaulting to a valid container-made App PR.
+ * @param {any} base @param {Record<string, unknown>} [extra] */
+function prEvent(base, extra = {}) {
+  const body = `Summary\n<!-- sdlc:pr v1 -->\n${attest(base.head.sha)}\n`
+  return JSON.stringify({ pull_request: { ...base, body, user: { login: APP_LOGIN }, updated_at: new Date().toISOString(), base: { ...base.base, repo: { full_name: 'owner/repo' } }, ...extra } })
+}
 import { runCli } from '../src/cli.js'
 import { parseProtectedPaths, renderSummary } from '../src/commands/ci.js'
 
@@ -39,7 +56,7 @@ async function buildHistory(list, change = { 'b.txt': 'b\n' }) {
   }
   git('add', '-A'); git('commit', '-qm', 'feat: change')
   eventBase = { title: 'feat: change', base: { sha: base }, head: { sha: git('rev-parse', 'HEAD') } }
-  await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body: 'Summary\n<!-- sdlc:pr v1 -->' } }))
+  await writeFile(env.GITHUB_EVENT_PATH, prEvent(eventBase))
 }
 
 beforeEach(async () => {
@@ -62,8 +79,8 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.exitCode).toBe(0)
     expect(Object.keys(result.json)).toEqual(['ok', 'command', 'data', 'errors'])
     expect(result.json).toMatchObject({ ok: true, command: 'ci', errors: [] })
-    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'pass', 'skip', 'skip'])
-    expect(result.json.data.checks[4]).toMatchObject({ name: 'requires', status: 'skip' })
+    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'pass', 'pass', 'skip', 'skip'])
+    expect(result.json.data.checks.find((/** @type {{name: string}} */ check) => check.name === 'requires')).toMatchObject({ status: 'skip' })
     expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('| pr-marker | pass |')
   })
 
@@ -76,7 +93,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
   })
 
   it('accepts duplicate exact markers without interpreting shell data in body', async () => {
-    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body: '<!-- sdlc:pr v1 --> $(exit 7) <!-- sdlc:pr v1 -->' } }))
+    await writeFile(env.GITHUB_EVENT_PATH, prEvent(eventBase, { body: `<!-- sdlc:pr v1 --> $(exit 7) <!-- sdlc:pr v1 -->\n${attest(eventBase.head.sha)}` }))
     expect((await invoke()).exitCode).toBe(0)
   })
 
@@ -131,7 +148,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.stdout.trim().split('\n')).toHaveLength(1)
     expect(result.stderr).toBe('test output')
     expect(await readFile(join(cwd, 'proof file'), 'utf8')).toBe('quoted value')
-    expect(result.json.data.checks[5].status).toBe('pass')
+    expect(result.json.data.checks[6].status).toBe('pass')
   })
 
   it.each([['exit 7', 'exited 7'], ['kill -TERM $$', 'terminated by SIGTERM']])('fails test command %s', async (command, message) => {
@@ -311,5 +328,67 @@ describe('admin protected-paths patch (JAM-355)', () => {
     execFileSync('git', ['apply', '--check', 'patches/cp5/protected-paths.patch'], { cwd: root })
     const lines = (await readFile(join(root, 'patches/cp5/protected-paths.patch'), 'utf8')).split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1))
     expect(parseProtectedPaths(`${await readFile(join(root, '.sdlc/protected-paths'), 'utf8')}${lines.join('\n')}\n`).length).toBeGreaterThan(10)
+  })
+})
+
+describe('JAM-355 attestation in the gate', () => {
+  const gateErrors = async () => (await invoke()).json.errors.filter((/** @type {string} */ e) => e.startsWith('attestation:'))
+  const set = (/** @type {Record<string, unknown>} */ patch) => writeFile(env.GITHUB_EVENT_PATH, prEvent(eventBase, patch))
+
+  it('passes a container-made App PR attested at the current head', async () => {
+    const result = await invoke()
+    expect(result.exitCode).toBe(0)
+    expect(result.json.data.checks.find((/** @type {any} */ c) => c.name === 'attestation')).toMatchObject({ status: 'pass' })
+  })
+
+  it('host-made PR (author is the human, no attestation) fails the gate', async () => {
+    await set({ body: 'Summary\n<!-- sdlc:pr v1 -->', user: { login: 'JamesMillerBlog' } })
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(await gateErrors()).toEqual([`attestation: PR author must be ${APP_LOGIN}; host-made PRs fail`])
+  })
+
+  it('app-authored PR with only the literal marker (forgeable v1) fails', async () => {
+    await set({ body: 'Summary\n<!-- sdlc:pr v1 -->' })
+    expect((await invoke()).exitCode).toBe(1)
+    expect((await gateErrors())[0]).toMatch(/no container attestation block/)
+  })
+
+  it('attestation for another head fails (replay after a new push)', async () => {
+    await set({ body: `<!-- sdlc:pr v1 -->\n${attest('9'.repeat(40))}` })
+    expect((await gateErrors())[0]).toMatch(/different head commit/)
+  })
+
+  it('certificate from an untrusted CA fails', async () => {
+    await set({ body: `<!-- sdlc:pr v1 -->\n${attest(eventBase.head.sha, { ca: generateKeyPair() })}` })
+    expect((await gateErrors())[0]).toMatch(/not signed by the trust anchor/)
+  })
+
+  it('certificate for another repository fails', async () => {
+    await set({ body: `<!-- sdlc:pr v1 -->\n${attest(eventBase.head.sha, { repo: 'other/repo' })}` })
+    expect((await gateErrors())[0]).toMatch(/repository mismatch/)
+  })
+
+  it('expired certificate fails against the trusted PR update time', async () => {
+    await set({ body: `<!-- sdlc:pr v1 -->\n${attest(eventBase.head.sha, { now: Date.now() - 13 * 3600 * 1000 })}` })
+    expect((await gateErrors())[0]).toMatch(/not valid at the PR update time/)
+  })
+
+  it('tampered signature and garbage blocks fail without echoing input', async () => {
+    const good = attest(eventBase.head.sha)
+    const payload = JSON.parse(Buffer.from(/ v1 ([\w-]+) -->/.exec(good)?.[1] ?? '', 'base64url').toString())
+    payload.sig = Buffer.alloc(64, 1).toString('base64')
+    const forged = `<!-- sdlc:attest v1 ${Buffer.from(JSON.stringify(payload)).toString('base64url')} -->`
+    await set({ body: `<!-- sdlc:pr v1 -->\n${forged}` })
+    expect((await gateErrors())[0]).toMatch(/head signature invalid/)
+    await set({ body: '<!-- sdlc:pr v1 -->\n<!-- sdlc:attest v1 bm90LWpzb24 -->' })
+    expect((await gateErrors())[0]).toBe('attestation: attestation malformed')
+  })
+
+  it('missing anchor fails closed', async () => {
+    const attestModule = await import('../src/lib/attest.js')
+    const original = ca.publicB64
+    expect(attestModule.verifyAttestation({ body: attest(eventBase.head.sha), repo: 'owner/repo', head: eventBase.head.sha, author: APP_LOGIN, at: Date.now(), anchor: '' }).message).toMatch(/trust anchor .* missing/)
+    expect(original).toBeTruthy()
   })
 })

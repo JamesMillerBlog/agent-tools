@@ -8,7 +8,7 @@
  * so a replaced file takes effect immediately.
  *
  * @param {{
- *   refreshOnce: () => Promise<{token_expires_at: string}>,
+ *   refreshOnce: () => Promise<{token_expires_at: string, attestation?: {renewed: boolean, error?: string}}>,
  *   alive: () => Promise<boolean>,
  *   sleep: (ms: number) => Promise<void>,
  *   now: () => number,
@@ -29,7 +29,7 @@ export async function watchToken({ refreshOnce, alive, sleep, now, log, firstDue
         due = Number.isFinite(expires) && expires > now() ? Math.max(now() + 60_000, expires - leadMs) : now() + firstDueMs
         failures = 0
         refreshes++
-        log(`refreshed; next at ${new Date(due).toISOString()}`)
+        log(`refreshed; attestation ${result.attestation?.error ? 'renewal failed' : result.attestation?.renewed ? 'renewed' : 'current'}; next at ${new Date(due).toISOString()}`)
       } catch {
         failures++
         log(`refresh failed (${failures}/${maxFailures})`)

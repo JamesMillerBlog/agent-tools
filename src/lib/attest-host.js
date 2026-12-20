@@ -1,9 +1,12 @@
 // @ts-check
-import { issueCert, generateKeyPair } from './attest.js'
+import { issueCert, generateKeyPair, CERT_TTL_SECONDS } from './attest.js'
 
 export const CA_SERVICE = 'sdlc-attest-ca'
 export const CA_ACCOUNT = 'JamesMillerBlog'
 const SECURITY = '/usr/bin/security'
+/** Renew automatically (watcher, restart) once less than this much validity remains; explicit refresh-token always renews. */
+export const RENEW_MARGIN_SECONDS = 4 * 60 * 60
+if (RENEW_MARGIN_SECONDS >= CERT_TTL_SECONDS) throw new Error('renewal margin must be shorter than the cert lifetime')
 
 /**
  * Runs inside the container as `agent` (docker exec ... node -e). Writes the ephemeral private key
@@ -74,4 +77,49 @@ export async function provisionAttestation({ execute, id, repo, now = Date.now()
   } catch {
     return { issued: false, reason: 'could not provision container attestation; PRs from this container will fail the gate' }
   }
+}
+
+/**
+ * Pure renewal decision from the cert currently in the container (public data).
+ * Renews when absent, malformed, for another container or repo, not yet valid, expired, or when
+ * remaining validity is below the margin (remaining === margin does not renew; one second less does).
+ * @param {unknown} cert @param {{id: string, repo: string, now: number, margin?: number}} subject
+ * @returns {{renew: boolean, reason: string}}
+ */
+export function renewalDecision(cert, { id, repo, now, margin = RENEW_MARGIN_SECONDS }) {
+  const c = /** @type {Record<string, unknown> | null} */ (cert && typeof cert === 'object' ? cert : null)
+  if (!c || !Number.isSafeInteger(c.nbf) || !Number.isSafeInteger(c.exp)) return { renew: true, reason: 'no readable certificate' }
+  if (c.cid !== id || c.repo !== repo) return { renew: true, reason: 'certificate is for another container or repository' }
+  const nowSeconds = Math.floor(now / 1000)
+  const nbf = /** @type {number} */ (c.nbf)
+  const exp = /** @type {number} */ (c.exp)
+  if (nowSeconds < nbf) return { renew: true, reason: 'certificate not yet valid' }
+  if (nowSeconds >= exp) return { renew: true, reason: 'certificate expired' }
+  if (exp - nowSeconds < margin) return { renew: true, reason: 'certificate near expiry' }
+  return { renew: false, reason: 'certificate valid' }
+}
+
+/**
+ * Renew the container certificate for the container's EXISTING key (public half only crosses; the
+ * private key stays in /run/sdlc). If the key is gone (container restart clears tmpfs) a new key is
+ * made inside the container first. The CA is read only when a renewal is due. The new cert replaces
+ * the old one through `secretWrite` (tmp file + mv, mode 0600), so a failure never leaves a partial cert.
+ * Never throws: failures come back as {error} with a fixed, non-secret message.
+ * @param {{execute: Execute, id: string, repo: string, now?: number, secretWrite: string, force?: boolean, margin?: number}} input
+ * @returns {Promise<{renewed: boolean, reason: string, exp?: number, error?: string}>}
+ */
+export async function renewAttestation({ execute, id, repo, now = Date.now(), secretWrite, force = false, margin = RENEW_MARGIN_SECONDS }) {
+  let hasKey = true
+  try { await execute('docker', ['exec', '--user', 'agent', id, 'test', '-s', '/run/sdlc/attest.key']) } catch { hasKey = false }
+  let reason = 'explicit refresh'
+  if (!force && hasKey) {
+    let cert = null
+    try { cert = JSON.parse(await execute('docker', ['exec', '--user', 'agent', id, 'cat', '/run/sdlc/attest.cert'])) } catch { cert = null }
+    const decision = renewalDecision(cert, { id, repo, now, margin })
+    if (!decision.renew) return { renewed: false, reason: decision.reason }
+    reason = decision.reason
+  }
+  if (!hasKey) reason = 'attestation key missing; generated a new one'
+  const result = await provisionAttestation({ execute, id, repo, now, secretWrite, generate: !hasKey })
+  return result.issued ? { renewed: true, reason, exp: result.exp } : { renewed: false, reason, error: result.reason ?? 'attestation renewal failed' }
 }

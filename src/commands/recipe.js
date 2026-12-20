@@ -1,5 +1,5 @@
 // @ts-check
-import { provisionAttestation } from "../lib/attest-host.js";
+import { provisionAttestation, renewAttestation } from "../lib/attest-host.js";
 import { watchToken } from "../lib/refresh-watch.js";
 import { spawn } from "node:child_process";
 import {
@@ -703,7 +703,7 @@ async function destroy(env, dependencies) {
   return { destroyed: config.name, removed: ids.length };
 }
 
-async function refresh(container, env, dependencies) {
+async function refresh(container, env, dependencies, { force = false } = {}) {
   if (
     !/^orca-mac-docker-[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$/.test(container || "")
   )
@@ -726,7 +726,9 @@ async function refresh(container, env, dependencies) {
     ["exec", "-i", state.id, "sh", "-c", SECRET_WRITE, "write-secret", "token"],
     result.token,
   );
-  return { container, repo, token_expires_at: result.token_expires_at };
+  // Token is already replaced. Attestation renewal never undoes or blocks it; a failure is reported.
+  const attestation = await renewAttestation({ execute, id: state.id, repo, secretWrite: SECRET_WRITE, force, now: (dependencies.certNow || Date.now)() });
+  return { container, repo, token_expires_at: result.token_expires_at, attestation };
 }
 
 /** Restore volatile non-token recipe inputs after a computer restart.
@@ -796,7 +798,7 @@ async function watch(container, env, dependencies) {
     } catch {}
   };
   const result = await watchToken({
-    refreshOnce: () => refresh(container, env, dependencies),
+    refreshOnce: () => refresh(container, env, dependencies, { force: false }),
     alive: async () => {
       try { await readFile(config.statePath, "utf8"); return true; } catch { return false; }
     },
@@ -846,10 +848,13 @@ export async function run(args, context = {}, dependencies = {}) {
           ? await destroy(env, dependencies)
           : watching
             ? await watch(target, env, dependencies)
-            : await refresh(target, env, dependencies);
+            : await refresh(target, env, dependencies, { force: true });
     // Orca expects the raw SSH result, not the CLI envelope, in human mode.
     if (operation === "create" && !context.json)
       context.stdout?.(`${JSON.stringify(data)}\n`);
+    // Explicit refresh: the token is already replaced, but a failed attestation renewal is a failure.
+    if (operation === "refresh-token" && !watching && data.attestation?.error)
+      return { data, errors: [`Token refreshed; attestation not renewed: ${data.attestation.error}`], exitCode: 1 };
     return { data, errors: [], exitCode: 0 };
   } catch (error) {
     return {

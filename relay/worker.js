@@ -137,21 +137,44 @@ export async function buildAppJwt(appId, jwk, nowMs, subtle = globalThis.crypto?
   return `${unsigned}.${b64u(sig)}`;
 }
 
+// GitHub rejects requests without a User-Agent (403), so EVERY GitHub call goes through
+// apiHeaders, and every outgoing call gets a timeout (ghClient below).
+export const USER_AGENT = 'sdlc-grant-relay';
+export const GITHUB_TIMEOUT_MS = 8000;
+
 function apiHeaders(extra) {
-  return { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...extra };
+  return { 'User-Agent': USER_AGENT, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...extra };
 }
 
+// Wraps fetch: User-Agent on every call plus an AbortSignal timeout. Never throws:
+// returns { res } or { fail: 'timeout' | 'network' }. Only status codes ever leave
+// this layer, never bodies, tokens or keys.
+function ghClient(fetchFn, timeoutMs) {
+  return async (url, init = {}) => {
+    try {
+      const res = await fetchFn(url, { ...init, headers: apiHeaders(init.headers), signal: AbortSignal.timeout(timeoutMs) });
+      return { res };
+    } catch (e) {
+      return { fail: e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'network' };
+    }
+  };
+}
+const statusTag = r => r.fail ?? String(r.res.status);
+
 // Token lives in memory for the request only. Never logged, never in a response.
-async function installationToken(fetchFn, appId, privateKey, installationId, nowMs) {
-  const jwt = await buildAppJwt(appId, pemToRsaPrivateJwk(privateKey), nowMs);
-  const res = await fetchFn('https://api.github.com/app/installations/' + installationId + '/access_tokens', {
+// Returns { token } or { reason } (reason carries the HTTP status code only).
+async function installationToken(gh, appId, privateKey, installationId, nowMs) {
+  let jwt;
+  try { jwt = await buildAppJwt(appId, pemToRsaPrivateJwk(privateKey), nowMs); } catch { return { reason: 'relay_error' }; }
+  const r = await gh('https://api.github.com/app/installations/' + installationId + '/access_tokens', {
     method: 'POST',
-    headers: apiHeaders({ Authorization: `Bearer ${jwt}` }),
+    headers: { Authorization: `Bearer ${jwt}` },
   });
-  if (!res.ok) throw new Error('installation token request failed');
-  const data = await res.json();
-  if (typeof data?.token !== 'string' || !data.token) throw new Error('installation token missing');
-  return data.token;
+  if (r.fail || !r.res.ok) return { reason: `token_failed:${statusTag(r)}` };
+  let data;
+  try { data = await r.res.json(); } catch { return { reason: 'token_failed:invalid' }; }
+  if (typeof data?.token !== 'string' || !data.token) return { reason: 'token_failed:invalid' };
+  return { token: data.token };
 }
 
 // ---- Grant comment (fixed template). ----
@@ -177,28 +200,32 @@ function entryList(grant) {
   return grant.entries.map(e => `${e.repo}#${e.pr}`);
 }
 
-async function checkEntry(fetchFn, entry) {
-  // Public, unauthenticated: both repos are public. The token is not spent on this.
-  const res = await fetchFn(`https://api.github.com/repos/${entry.repo}/pulls/${entry.pr}`, {
+async function checkEntry(gh, token, entry) {
+  // Authenticated with the installation token: unauthenticated calls from shared
+  // Cloudflare IPs hit GitHub's 60/h limit.
+  const r = await gh(`https://api.github.com/repos/${entry.repo}/pulls/${entry.pr}`, {
     method: 'GET',
-    headers: apiHeaders({}),
+    headers: { Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) return { reason: res.status === 404 ? 'pr_not_found' : 'github_unavailable' };
-  const pr = await res.json();
+  if (r.fail) return { reason: `github_unavailable:${r.fail}` };
+  if (!r.res.ok) return { reason: r.res.status === 404 ? 'pr_not_found' : `github_unavailable:${r.res.status}` };
+  let pr;
+  try { pr = await r.res.json(); } catch { return { reason: 'github_unavailable:invalid' }; }
   if (pr?.state !== 'open') return { reason: 'closed_pr' };
   if (pr?.head?.sha !== entry.sha) return { reason: 'stale_head' };
   return {};
 }
 
 // Idempotent by the hidden signed line, whatever the surrounding text or format.
-async function commentAlreadyPosted(fetchFn, token, entry, line) {
+async function commentAlreadyPosted(gh, token, entry, line) {
   for (let page = 1; page <= MAX_IDEMPOTENCY_PAGES; page++) {
-    const res = await fetchFn(
+    const r = await gh(
       `https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments?per_page=100&page=${page}`,
-      { method: 'GET', headers: apiHeaders({ Authorization: `Bearer ${token}` }) },
+      { method: 'GET', headers: { Authorization: `Bearer ${token}` } },
     );
-    if (!res.ok) return { error: 'comment_scan_failed' };
-    const comments = await res.json();
+    if (r.fail || !r.res.ok) return { error: `comment_scan_failed:${statusTag(r)}` };
+    let comments;
+    try { comments = await r.res.json(); } catch { return { error: 'comment_scan_failed:invalid' }; }
     if (!Array.isArray(comments)) return { error: 'comment_scan_failed' };
     if (comments.some(c => extractGrantLine(c?.body) === line)) return { exists: true };
     if (comments.length < 100) return { exists: false };
@@ -206,19 +233,21 @@ async function commentAlreadyPosted(fetchFn, token, entry, line) {
   return { error: 'comment_scan_failed' };
 }
 
-async function postComment(fetchFn, token, entry, body) {
-  const res = await fetchFn(`https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments`, {
+async function postComment(gh, token, entry, body) {
+  const r = await gh(`https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments`, {
     method: 'POST',
-    headers: apiHeaders({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }),
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ body }),
   });
-  if (!res.ok) return { error: 'comment_post_failed' };
-  const created = await res.json();
+  if (r.fail || !r.res.ok) return { error: `comment_post_failed:${statusTag(r)}` };
+  let created;
+  try { created = await r.res.json(); } catch { return { commentId: undefined }; }
   return { commentId: created?.id };
 }
 
 export async function handleRequest(request, env, deps = {}) {
   const fetchFn = deps.fetch ?? ((u, i) => fetch(u, i));
+  const gh = ghClient(fetchFn, deps.githubTimeoutMs ?? GITHUB_TIMEOUT_MS);
   const nowMs = deps.now ? deps.now() : Date.now();
   const allowedOrigin = typeof env?.ALLOWED_ORIGIN === 'string' ? env.ALLOWED_ORIGIN : '';
   const origin = request.headers.get('Origin') ?? '';
@@ -305,10 +334,33 @@ export async function handleRequest(request, env, deps = {}) {
   }
   const grant = verdict.grant;
 
+  let installations;
+  try {
+    installations = JSON.parse(env.INSTALLATIONS_JSON);
+  } catch {
+    return jsonResponse(500, { ok: false, error: 'relay_misconfigured' }, cors);
+  }
+
+  // Installation tokens first (one per installation, request-scoped): the PR read below
+  // is authenticated with them.
+  const tokens = new Map(); // installationId -> { token } | { reason }
+  const tokenFor = async installationId => {
+    if (!tokens.has(installationId)) {
+      tokens.set(installationId, await installationToken(gh, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, installationId, nowMs));
+    }
+    return tokens.get(installationId);
+  };
+
   // All-or-nothing: check EVERY entry first; one bad entry means no comment at all.
   const checks = [];
   for (const entry of grant.entries) {
-    checks.push({ entry, outcome: await checkEntry(fetchFn, entry) });
+    const installationId = installations[entry.repo];
+    if (!Number.isSafeInteger(Number(installationId)) || Number(installationId) < 1) {
+      checks.push({ entry, outcome: { reason: 'relay_misconfigured' } });
+      continue;
+    }
+    const t = await tokenFor(installationId);
+    checks.push({ entry, outcome: t.token ? await checkEntry(gh, t.token, entry) : { reason: t.reason } });
   }
   const refused = checks.filter(c => c.outcome.reason);
   if (refused.length) {
@@ -325,38 +377,21 @@ export async function handleRequest(request, env, deps = {}) {
     }, cors);
   }
 
-  let installations;
-  try {
-    installations = JSON.parse(env.INSTALLATIONS_JSON);
-  } catch {
-    return jsonResponse(500, { ok: false, error: 'relay_misconfigured' }, cors);
-  }
-
-  const tokens = new Map(); // installationId -> token, per request only
   const results = [];
   let failed = false;
   for (const { entry } of checks) {
-    const installationId = installations[entry.repo];
-    if (!Number.isSafeInteger(Number(installationId)) || Number(installationId) < 1) {
-      failed = true;
-      results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason: 'relay_misconfigured' });
-      continue;
-    }
+    const { token } = await tokenFor(installations[entry.repo]);
+    const body = grantCommentBody(line, grant.entries, grant.exp);
+    const fail = reason => { failed = true; results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason }); };
     try {
-      if (!tokens.has(installationId)) {
-        tokens.set(installationId, await installationToken(fetchFn, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, installationId, nowMs));
-      }
-      const token = tokens.get(installationId);
-      const body = grantCommentBody(line, grant.entries, grant.exp);
-      const existing = await commentAlreadyPosted(fetchFn, token, entry, line);
-      if (existing.error) { failed = true; results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason: existing.error }); continue; }
+      const existing = await commentAlreadyPosted(gh, token, entry, line);
+      if (existing.error) { fail(existing.error); continue; }
       if (existing.exists) { results.push({ repo: entry.repo, pr: entry.pr, status: 'skipped' }); continue; }
-      const posted = await postComment(fetchFn, token, entry, body);
-      if (posted.error) { failed = true; results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason: posted.error }); continue; }
+      const posted = await postComment(gh, token, entry, body);
+      if (posted.error) { fail(posted.error); continue; }
       results.push({ repo: entry.repo, pr: entry.pr, status: 'posted', commentId: posted.commentId });
     } catch {
-      failed = true;
-      results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason: 'relay_error' });
+      fail('relay_error');
     }
   }
 

@@ -1,0 +1,28 @@
+name: SDLC human merge grant
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+concurrency:
+  group: sdlc-grant-valid-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Trusted DEFAULT branch only. Never execute the PR head with this token.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Refresh SHA-bound human grant checks
+        run: node bin/grant-valid.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

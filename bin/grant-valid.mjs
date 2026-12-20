@@ -17,7 +17,7 @@ export function evaluateGrant(pr, reviews) {
   // Latest submitted human review at this SHA supersedes earlier decisions.
   const latest = human.sort((a, b) => b.id - a.id)[0];
   if (!latest || !['APPROVED', 'COMMENTED'].includes(latest.state)
-      || latest.body?.trim() !== `sdlc-grant:${sha}`) {
+      || latest.body !== `sdlc-grant:${sha}`) {
     return { valid: false, reason: 'No current-head human merge grant' };
   }
   return { valid: true, reason: `Human grant recorded in review ${latest.id}`, reviewId: latest.id };
@@ -57,6 +57,12 @@ export async function checkPullRequest(api, repo, number) {
   try {
     const reviews = await paginated(api, `${root}/pulls/${number}/reviews`);
     result = evaluateGrant(pr, reviews);
+    // Check runs attach to a SHA, not a PR: a grant on one PR must not turn
+    // green a different open PR at the same head. Fail closed on any sharing.
+    const open = await paginated(api, `${root}/pulls?state=open`);
+    if (open.filter(item => item.head?.sha === pr.head.sha).length > 1) {
+      result = { valid: false, reason: 'Multiple open PRs share this head SHA; grant is ambiguous' };
+    }
     const current = await api(`${root}/pulls/${number}`);
     if (current.head.sha !== pr.head.sha || current.state !== 'open' || current.base.ref !== 'main') {
       result = { valid: false, reason: 'PR changed during grant validation' };
@@ -78,10 +84,18 @@ export async function main(env = process.env) {
   // Always enumerate open main PRs: schedule picks up reviews without running
   // pull_request_review workflows from an untrusted PR merge ref.
   const prs = await paginated(api, `/repos/${repo}/pulls?state=open&base=main`);
+  let failed = false;
+  // One bad PR must not stop the refresh of the rest.
   for (const pr of prs) {
-    const result = await checkPullRequest(api, repo, pr.number);
-    console.log(JSON.stringify({ pr: pr.number, ...result }));
+    try {
+      const result = await checkPullRequest(api, repo, pr.number);
+      console.log(JSON.stringify({ pr: pr.number, ...result }));
+    } catch (error) {
+      failed = true;
+      console.error(JSON.stringify({ pr: pr.number, error: error.message }));
+    }
   }
+  if (failed) process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

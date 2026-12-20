@@ -29,7 +29,7 @@ trivial model answer never succeeded. The original model-probe container was
 destroyed through the recipe and absence independently checked. A subsequent
 explicitly test-only worker run passed: container hostname matched Docker ID,
 user `agent`/UID 1001, dockerenv present, task SHA-256 matched stdin payload,
-external IP HTTPS and Docker-host SSH blocked, OpenCode 443 reachable, and
+external IP TCP443 and Docker-host SSH blocked, OpenCode TCP443 reachable, and
 empty-directory git status returned 128. Result and both journal lines were
 saved outside Git. `worker stop` returned zero and independent Docker lookup
 found no remaining container. This is mechanics evidence only, not model proof.
@@ -128,12 +128,14 @@ image has no curl, so approved network checks use Node `net.connect` with a
 five-second timeout (no image changes). A missing curl executable (127) is
 never accepted as evidence of blocked egress.
 
-The repeated proof uses explicit `--container-image-override` with image
-`ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:008629d8b2f1bd9a12625ff3bff8305746f7b706de3c0c487ab06218fbf1044c`
-(the same image as the original probes). The default `image.lock` digest
+The original repeated proof used explicit `--container-image-override` with
+`ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:008629d8b2f1bd9a12625ff3bff8305746f7b706de3c0c487ab06218fbf1044c`.
+The old `image.lock` digest
 `sha256:73d4275a31dc62fbf239aa2f79d7b8a7b2fc25004accfe5d3229dcfb3102af58`
 failed closed with `Egress policy not enforced; image too old`; no fallback or
-policy bypass was used. Default-image readiness is not proven by the override.
+policy bypass was used. Main now pins the same hardened `008629d8` digest;
+CP3d repeats the mechanics proof using this default, without an image override.
+TCP controls do not establish TLS/HTTPS transaction success.
 
 Successful bot mail records `notificationExitCode: 0`, target and parsed Orca
 message ID; failure records `notification: failed` and no fabricated exit code.
@@ -155,7 +157,12 @@ Pi's outgoing HTTPS calls independently traced `opencode.ai:443`.
 widening or image change was needed, so no egress patch is required.
 
 Live execution details, exact image digest, model responses, containment probes,
-real command exits and cleanup evidence are recorded in `/tmp/proof-cp3c.md`.
+real command exits and cleanup evidence are recorded in `/tmp/proof-cp3c.md`
+and the default-image follow-up `/tmp/proof-cp3d.md`. App publication uses
+`bin/push-from-container.sh <branch> --proof /tmp/proof-cp3d.md`; repeat
+`--proof` for additional artifacts. Proof bytes travel through Docker stdin,
+are scanned by the container PR CLI privacy gate, and are attached through
+`sdlc pr open`, never host GitHub credentials.
 No tokens, credentials, private project content, pushes or settings changes belong in
 that proof. Model tool output is agent-generated data, not hardware attestation;
 independent Docker inspection and containment probes remain required.

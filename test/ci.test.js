@@ -1,5 +1,5 @@
 // @ts-check
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -13,21 +13,39 @@ let cwd
 let env
 /** @type {any} */
 let eventBase
-beforeEach(async () => {
-  cwd = await mkdtemp(join(tmpdir(), 'sdlc-ci-'))
-  await mkdir(join(cwd, '.sdlc'))
-  await writeFile(join(cwd, '.sdlc/protected-paths'), '# locked later in S2\nweb/e2e/**\n.github/workflows/**\n.sdlc/**\n')
-  env = { PATH: process.env.PATH, GITHUB_EVENT_PATH: join(cwd, 'event.json'), GITHUB_STEP_SUMMARY: join(cwd, 'summary.md') }
-  // Real git history so the secrets check reads base..head commit messages.
-  const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' }).trim()
+const DEFAULT_LIST = '# locked later in S2\nweb/e2e/**\n.github/workflows/**\n.sdlc/**\n'
+const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' }).trim()
+
+/**
+ * Fresh real history: base commit holds the trusted protected-paths list (null = absent),
+ * head commit applies `change` (path -> content). The checkout copy of the list stays
+ * whatever the head commit leaves, so tests can prove the gate trusts the base copy.
+ * @param {string | null} list @param {Record<string, string>} [change]
+ */
+async function buildHistory(list, change = { 'b.txt': 'b\n' }) {
+  for (const entry of await readdir(cwd)) if (!['event.json', 'summary.md'].includes(entry)) await rm(join(cwd, entry), { recursive: true, force: true })
   git('init', '-q')
+  await writeFile(join(cwd, '.git/info/exclude'), 'event.json\nsummary.md\n')
   await writeFile(join(cwd, 'a.txt'), 'a\n')
-  git('add', 'a.txt'); git('commit', '-qm', 'base')
+  if (list !== null) {
+    await mkdir(join(cwd, '.sdlc'))
+    await writeFile(join(cwd, '.sdlc/protected-paths'), list)
+  }
+  git('add', '-A'); git('commit', '-qm', 'base')
   const base = git('rev-parse', 'HEAD')
-  await writeFile(join(cwd, 'b.txt'), 'b\n')
-  git('add', 'b.txt'); git('commit', '-qm', 'feat: change')
+  for (const [path, content] of Object.entries(change)) {
+    await mkdir(join(cwd, path, '..'), { recursive: true })
+    await writeFile(join(cwd, path), content)
+  }
+  git('add', '-A'); git('commit', '-qm', 'feat: change')
   eventBase = { title: 'feat: change', base: { sha: base }, head: { sha: git('rev-parse', 'HEAD') } }
   await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, body: 'Summary\n<!-- sdlc:pr v1 -->' } }))
+}
+
+beforeEach(async () => {
+  cwd = await mkdtemp(join(tmpdir(), 'sdlc-ci-'))
+  env = { PATH: process.env.PATH, GITHUB_EVENT_PATH: join(cwd, 'event.json'), GITHUB_STEP_SUMMARY: join(cwd, 'summary.md') }
+  await buildHistory(DEFAULT_LIST)
 })
 afterEach(async () => { await rm(cwd, { recursive: true, force: true }) })
 
@@ -44,7 +62,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.exitCode).toBe(0)
     expect(Object.keys(result.json)).toEqual(['ok', 'command', 'data', 'errors'])
     expect(result.json).toMatchObject({ ok: true, command: 'ci', errors: [] })
-    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'skip'])
+    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'pass', 'skip'])
     expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('| pr-marker | pass |')
   })
 
@@ -68,14 +86,41 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect((await invoke()).exitCode).toBe(1)
   })
 
-  it.each(['missing', 'empty', 'invalid'])('fails %s protected paths', async state => {
-    const path = join(cwd, '.sdlc/protected-paths')
-    if (state === 'missing') await rm(path)
-    if (state === 'empty') await writeFile(path, '# only comments\n')
-    if (state === 'invalid') await writeFile(path, '../outside/**\n')
+  it.each(['missing', 'empty', 'invalid'])('fails %s protected paths at the base commit', async state => {
+    await buildHistory(state === 'missing' ? null : state === 'empty' ? '# only comments\n' : '../outside/**\n')
     const result = await invoke()
     expect(result.exitCode).toBe(1)
     expect(result.json.errors[0]).toMatch(/^protected-paths:/)
+  })
+
+  it('flags a PR that changes a protected path', async () => {
+    await buildHistory(DEFAULT_LIST, { '.github/workflows/x.yml': 'on: push\n' })
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.json.errors).toEqual([expect.stringMatching(/^protected-changes: PR changes 1 protected path\(s\).*\.github\/workflows\/x\.yml/)])
+  })
+
+  it('trusts the base list: a PR cannot unprotect itself by editing the list or deleting entries', async () => {
+    await buildHistory(DEFAULT_LIST, { '.sdlc/protected-paths': 'nothing/**\n', 'web/e2e/t.js': 'x\n' })
+    const result = await invoke()
+    expect(result.exitCode).toBe(1)
+    const message = result.json.errors[0]
+    expect(message).toContain('.sdlc/protected-paths')
+    expect(message).toContain('web/e2e/t.js')
+  })
+
+  it('treats a rename away from a protected path as a protected change', async () => {
+    // protected file exists in base, then is renamed away in head
+    await buildHistory(DEFAULT_LIST + 'docs/locked.md\n')
+    await mkdir(join(cwd, 'docs'), { recursive: true })
+    await writeFile(join(cwd, 'docs/locked.md'), 'L\n')
+    git('add', '-A'); git('commit', '-qm', 'add locked')
+    const base = git('rev-parse', 'HEAD')
+    await rename(join(cwd, 'docs/locked.md'), join(cwd, 'docs/open.md'))
+    git('add', '-A'); git('commit', '-qm', 'move')
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { ...eventBase, base: { sha: base }, head: { sha: git('rev-parse', 'HEAD') }, body: '<!-- sdlc:pr v1 -->' } }))
+    const result = await invoke()
+    expect(result.json.errors[0]).toMatch(/docs\/locked\.md/)
   })
 
   it('runs trusted shell syntax/quoting with caller cwd and keeps stdout JSON-only', async () => {
@@ -85,7 +130,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.stdout.trim().split('\n')).toHaveLength(1)
     expect(result.stderr).toBe('test output')
     expect(await readFile(join(cwd, 'proof file'), 'utf8')).toBe('quoted value')
-    expect(result.json.data.checks[3].status).toBe('pass')
+    expect(result.json.data.checks[4].status).toBe('pass')
   })
 
   it.each([['exit 7', 'exited 7'], ['kill -TERM $$', 'terminated by SIGTERM']])('fails test command %s', async (command, message) => {
@@ -99,7 +144,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     await writeFile(env.GITHUB_EVENT_PATH, '{}')
     env.SDLC_TEST_COMMAND = 'touch must-not-exist'
     const result = await invoke()
-    expect(result.json.data.checks[3]).toMatchObject({ status: 'skip', message: 'prerequisite checks failed' })
+    expect(result.json.data.checks.find((/** @type {{name: string}} */ check) => check.name === 'tests')).toMatchObject({ status: 'skip', message: 'prerequisite checks failed' })
     await expect(readFile(join(cwd, 'must-not-exist'))).rejects.toThrow()
   })
 
@@ -236,5 +281,34 @@ describe('REQ-TOOLS-05 secrets-only privacy check in the gate', () => {
     const result = await invoke()
     expect(result.exitCode).toBe(1)
     expect(result.json.errors.join()).toContain('cannot read commit messages')
+  })
+})
+
+describe('protected-path globs', () => {
+  it.each([
+    ['.sdlc/**', '.sdlc/protected-paths', true],
+    ['.sdlc/**', '.sdlc', false],
+    ['patches/cp2/**', 'patches/cp2/deep/x.json', true],
+    ['patches/cp2/**', 'patches/cp25/x.json', false],
+    ['orca.yaml', 'orca.yaml', true],
+    ['orca.yaml', 'sub/orca.yaml', false],
+    ['bin/*.mjs', 'bin/grant-valid.mjs', true],
+    ['bin/*.mjs', 'bin/lib/x.mjs', false],
+    ['a?c', 'abc', true],
+    ['a?c', 'a/c', false],
+    ['src/c+d.js', 'src/c+d.js', true],
+    ['src/c+d.js', 'src/ccd.js', false],
+  ])('%s vs %s -> %s', async (glob, file, expected) => {
+    const { globToRegExp } = await import('../src/lib/protected.js')
+    expect(globToRegExp(glob).test(file)).toBe(expected)
+  })
+})
+
+describe('admin protected-paths patch (JAM-355)', () => {
+  it('applies cleanly to the current list and yields a valid list', async () => {
+    const root = new URL('../', import.meta.url).pathname
+    execFileSync('git', ['apply', '--check', 'patches/cp5/protected-paths.patch'], { cwd: root })
+    const lines = (await readFile(join(root, 'patches/cp5/protected-paths.patch'), 'utf8')).split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1))
+    expect(parseProtectedPaths(`${await readFile(join(root, '.sdlc/protected-paths'), 'utf8')}${lines.join('\n')}\n`).length).toBeGreaterThan(10)
   })
 })

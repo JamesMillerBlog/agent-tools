@@ -10,9 +10,9 @@ Files: `index.html` + `grant.js` (approve), `register.html` + `register.js` (cre
 
 1. Edit `config.js` in the copy: `origin` (for example `https://<org>.github.io`), `rpId` (its hostname),
    `credentialId` (from registration, or `null` to let the passkey be discovered), `allowedRepos`.
-   `apiBase` must stay `https://api.github.com` (it is the only host the CSP allows). `relayUrl` stays `null`
-   until the relay exists; when it does, the relay URL goes into `config.js` and into `connect-src` in both HTML
-   files as one exact host, nothing else.
+   `apiBase` must stay `https://api.github.com` (it is the only host the CSP allows). `relayUrl` is
+   `https://grant.jamesmiller.blog`; that one exact host is also in `connect-src` of `index.html` (`register.html`
+   keeps `https://api.github.com` only), nothing else.
    Config is a JS module (`export default {...}`), not JSON: a JSON module import is checked against `connect-src`
    and would be blocked by the CSP.
 2. Copy the whole directory (all files, flat) to the root of the Pages repo. Enable Pages from branch `/`.
@@ -46,10 +46,11 @@ A passkey is bound to the rpId and origin it was created under. Moving the page 
 - One tap signs ONE challenge over all displayed entries (canonical order) with `userVerification: required`.
   Right before signing the heads are fetched again; any change aborts with nothing signed and the list refreshes.
 - `exp` is now + 23 h (the verifier caps at 24 h; the 1 h margin absorbs clock skew). It is shown on the page.
-- Output is the `sdlc-grant-v2 ...` line in a read-only box with Copy. `window.GRANT_SUBMIT` is left unset; if a
-  relay script defines it, the page calls `GRANT_SUBMIT(line, entries)` after signing.
-- Only network host: `api.github.com`. Meta CSP: `default-src 'none'; script-src 'self'; style-src 'self';
-  connect-src https://api.github.com; base-uri 'none'; form-action 'none'`. A meta CSP cannot set
+- Output is the `sdlc-grant-v2 ...` line in a read-only box with Copy. After signing the page POSTs `{line}` as
+  JSON to `relayUrl + "/grant"` and shows a tick per PR from the relay's results; on refusal or network failure the
+  line stays in the box for Copy. `window.GRANT_SUBMIT` stays unset; if defined, the page still calls it.
+- Network hosts: `api.github.com` and the relay (`index.html` only). Meta CSP of `index.html`: `default-src 'none';
+  script-src 'self'; style-src 'self'; connect-src https://api.github.com https://grant.jamesmiller.blog; base-uri 'none'; form-action 'none'`. A meta CSP cannot set
   `frame-ancestors`; the host cannot add headers on GitHub Pages.
 
 ## Vendored challenge function

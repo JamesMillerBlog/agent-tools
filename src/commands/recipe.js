@@ -1,4 +1,5 @@
 // @ts-check
+import { provisionAttestation } from "../lib/attest-host.js";
 import { watchToken } from "../lib/refresh-watch.js";
 import { spawn } from "node:child_process";
 import {
@@ -180,7 +181,10 @@ export async function updateKnownHosts(path, endpoint, key, remove = false) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
-  if (!acquired) throw new RecipeError("known_hosts recipe lock busy; verify no recipe runs before removing stale lock");
+  if (!acquired)
+    throw new RecipeError(
+      "known_hosts recipe lock busy; verify no recipe runs before removing stale lock",
+    );
   try {
     await rewriteKnownHosts(path, endpoint, key, remove);
   } finally {
@@ -216,7 +220,10 @@ async function rewriteKnownHosts(path, endpoint, key, remove) {
   // Atomic replacement prevents partial trust files if a writer is interrupted.
   const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
   try {
-    await writeFile(temporary, `${result.join("\n")}\n`, { mode: 0o600, flag: "wx" });
+    await writeFile(temporary, `${result.join("\n")}\n`, {
+      mode: 0o600,
+      flag: "wx",
+    });
     await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true });
@@ -271,6 +278,21 @@ async function inspectOwned(id, config, execute) {
   )
     throw new RecipeError("Refusing container outside this recipe instance");
   return info;
+}
+
+/** Install credential-command config, never a credential or environment value. */
+export async function configureAgentProvider(id, execute = runProcess) {
+  if (!/^[a-f0-9]{64}$/.test(id))
+    throw new RecipeError("Invalid provider container identity");
+  const script = await readFile(
+    new URL("bin/lib/computer-provider.mjs", ROOT),
+    "utf8",
+  );
+  await execute(
+    "docker",
+    ["exec", "-i", "--user", "agent", id, "node", "--input-type=module"],
+    `${script}\nawait configureProvider('/home/agent/.pi/agent/models.json');\nawait removeLegacyShellExport('/home/agent/.bashrc');\n`,
+  );
 }
 
 async function create(env, dependencies, stderr) {
@@ -371,9 +393,13 @@ async function create(env, dependencies, stderr) {
     const info = await inspectOwned(id, config, execute);
     if (
       info.Mounts.some((mount) => mount.Type === "bind") ||
-      !(info.HostConfig?.Tmpfs?.["/run/sdlc"] || info.Mounts.some(
-        (mount) => mount.Type === "tmpfs" && mount.Destination === "/run/sdlc",
-      ))
+      !(
+        info.HostConfig?.Tmpfs?.["/run/sdlc"] ||
+        info.Mounts.some(
+          (mount) =>
+            mount.Type === "tmpfs" && mount.Destination === "/run/sdlc",
+        )
+      )
     )
       throw new RecipeError("Expected tmpfs and zero host bind mounts");
     const host = info.HostConfig || {};
@@ -417,7 +443,13 @@ async function create(env, dependencies, stderr) {
     state = { id, repo, port, hostKey, endpoint: `[127.0.0.1]:${port}` };
     // Fail closed: image must have applied the egress policy (needs image
     // built from this repo; an older image.lock digest lacks it).
-    await execute("docker", ["exec", id, "test", "-f", "/run/sdlc-egress-enforced"]).catch(() => {
+    await execute("docker", [
+      "exec",
+      id,
+      "test",
+      "-f",
+      "/run/sdlc-egress-enforced",
+    ]).catch(() => {
       throw new RecipeError("Egress policy not enforced; image too old");
     });
     await atomicJson(config.statePath, state);
@@ -430,8 +462,18 @@ async function create(env, dependencies, stderr) {
       'set -eu; test "$(stat -f -c %T /run/sdlc)" = tmpfs; chown agent:agent /run/sdlc; chmod 700 /run/sdlc',
     ]);
     if (token) {
-      await execute("docker",
-        ["exec", "-i", id, "sh", "-c", SECRET_WRITE, "write-secret", "private-terms"],
+      await execute(
+        "docker",
+        [
+          "exec",
+          "-i",
+          id,
+          "sh",
+          "-c",
+          SECRET_WRITE,
+          "write-secret",
+          "private-terms",
+        ],
         privateTerms,
       );
       await execute(
@@ -518,6 +560,10 @@ async function create(env, dependencies, stderr) {
         "credential.helper",
         "!sh /run/sdlc/git-credential",
       ]);
+      // Container-made PRs carry an attestation: ephemeral key made in the container, certified by
+      // the host-held CA. No CA key: warn and continue; the gate fails this container's PRs.
+      const attestation = await provisionAttestation({ execute, id, repo, secretWrite: SECRET_WRITE });
+      if (!attestation.issued) stderr(`attestation: ${attestation.reason}\n`);
     }
     const clone = ["exec", "--user", "agent", "-e", "GIT_TERMINAL_PROMPT=0"];
     // A temporary executable wrapper outside noexec tmpfs contains no secrets.
@@ -552,16 +598,21 @@ async function create(env, dependencies, stderr) {
       "-c",
       "rm -f /run/sdlc/askpass /home/agent/.sdlc-askpass",
     ]);
-    if (token) {
-      // Only the path is persistent; the key stays in tmpfs and shell memory.
-      await execute("docker", ["exec", "-i", "--user", "agent", id, "sh", "-c",
-        'set -eu; t=$(mktemp /home/agent/.bashrc.XXXXXX); cat > "$t"; cat /home/agent/.bashrc >> "$t"; chmod 600 "$t"; mv "$t" /home/agent/.bashrc',
-      ], 'if [ -r /run/sdlc/opencode-api-key ]; then\n  export OPENCODE_API_KEY="$(cat /run/sdlc/opencode-api-key)"\nfi\n');
-    }
+    if (token) await configureAgentProvider(id, execute);
     await execute("ssh", [
-      "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-      "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10",
-      "-i", config.identity, "-p", String(port), "agent@127.0.0.1",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=yes",
+      "-o",
+      "IdentitiesOnly=yes",
+      "-o",
+      "ConnectTimeout=10",
+      "-i",
+      config.identity,
+      "-p",
+      String(port),
+      "agent@127.0.0.1",
       `test -d '${projectRoot}/.git' && command -v pi >/dev/null`,
     ]);
     if (token) startWatcher(config.name, env, dependencies);
@@ -676,6 +727,55 @@ async function refresh(container, env, dependencies) {
     result.token,
   );
   return { container, repo, token_expires_at: result.token_expires_at };
+}
+
+/** Restore volatile non-token recipe inputs after a computer restart.
+ * Token minting remains exclusively in recipe refresh-token. Never print inputs.
+ */
+export async function restoreRuntimeSecrets(
+  container,
+  repo,
+  env = process.env,
+  dependencies = {},
+) {
+  const execute = dependencies.processRunner || runProcess;
+  const config = settings({
+    ...env,
+    ORCA_VM_INSTANCE_ID: container.replace(/^orca-mac-docker-/, ""),
+  });
+  const state = parseDockerJson(await readFile(config.statePath, "utf8"));
+  const info = await inspectOwned(state.id, config, execute);
+  if (
+    repository(repo) !== state.repo ||
+    info.Config.Labels["dev.sdlc.repo"] !== repo
+  )
+    throw new RecipeError("Repository does not match computer recipe state");
+  await (dependencies.loadDenylist || loadDenylist)(env);
+  const terms = await (dependencies.readTerms || readFile)(
+    denylistPath(env),
+    "utf8",
+  );
+  const key = (
+    await execute("/usr/bin/security", [
+      "find-generic-password",
+      "-s",
+      "sdlc-opencode-api-key",
+      "-w",
+    ])
+  ).trim();
+  if (!key) throw new RecipeError("OpenCode key missing from Keychain");
+  for (const [name, value] of [
+    ["private-terms", terms],
+    ["opencode-api-key", key],
+    ["repo", repo],
+    ["git-credential", HELPER],
+  ]) {
+    await execute(
+      "docker",
+      ["exec", "-i", state.id, "sh", "-c", SECRET_WRITE, "write-secret", name],
+      value,
+    );
+  }
 }
 
 const WATCH_LOG_LIMIT = 64 * 1024;

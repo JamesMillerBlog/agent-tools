@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
+import { APP_LOGIN, createAttestation, generateKeyPair, issueCert, verifyAttestation } from '../src/lib/attest.js'
 import { run as runPr, renderBody } from '../src/commands/pr.js'
 import { checkBody } from '../src/lib/pr-body.js'
 import { createGitHub, readToken } from '../src/lib/github.js'
@@ -28,6 +29,7 @@ const git = vi.fn(async (/** @type {string[]} */ args, /** @type {import('../src
   if (args[0] === 'symbolic-ref') return 'feature/demo'
   if (args[0] === 'log') return 'feat: example'
   if (args[0] === 'push') return ''
+  if (args[0] === 'rev-parse' && args[1] === 'HEAD') return head
   throw new Error(`Unexpected git ${args}`)
 })
 /** @param {unknown} data @param {number} [status] */
@@ -85,7 +87,7 @@ function waitNetwork(state, overrides = {}) {
 
 /** @param {string[]} args @param {typeof fetch} fetchImpl @param {Parameters<typeof run>[2]} [extra] */
 function invoke(args, fetchImpl, extra = {}) {
-  return run(args, ctx, { fetchImpl, git, readTokenFile: missingToken, ...extra })
+  return run(args, ctx, { fetchImpl, git, readTokenFile: missingToken, readAttestFile: missingToken, ...extra })
 }
 
 const openArgs = ['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-02', 'REQ-SDLC-07', ...sectionArgs]
@@ -471,5 +473,69 @@ describe('REQ-SDLC-07 AC-2 PR contract, credentials and errors', () => {
     const api = createGitHub({ token: 'stub-token', fetchImpl })
     await expect(api.request('GET', '//evil.invalid')).rejects.toThrow('Invalid GitHub API path')
     expect(fetchImpl).not.toHaveBeenCalled()
+  })
+})
+
+describe('JAM-355 container attestation in sdlc pr', () => {
+  const ca = generateKeyPair()
+  const container = generateKeyPair()
+  const cid = 'c'.repeat(64)
+  const cert = issueCert({ caPem: ca.privatePem, repo: 'owner/repo', cid, pub: container.publicB64, now: Date.now() })
+  /** @param {string} path */
+  const readAttestFile = async path => path.endsWith('attest.key') ? container.privatePem : JSON.stringify(cert)
+  const verify = (/** @type {string} */ body, headSha = head) => verifyAttestation({ body, repo: 'owner/repo', head: headSha, author: APP_LOGIN, at: Date.now(), anchor: ca.publicB64 })
+
+  it('open embeds an attestation bound to the pushed HEAD inside the managed section', async () => {
+    const api = openNetwork()
+    const result = await invoke(openArgs, api, { readAttestFile })
+    expect(result.exitCode).toBe(0)
+    expect(result.data).toMatchObject({ attested: true })
+    const created = api.mock.calls.map(([, options]) => options).find(options => options.method === 'POST' && options.body.includes('"head":"feature/demo"'))
+    const body = JSON.parse(created.body).body
+    expect(verify(body)).toMatchObject({ ok: true })
+    expect(body.indexOf('sdlc:attest')).toBeLessThan(body.indexOf('<!-- /sdlc:pr -->'))
+  })
+
+  it('open outside a container has no attestation (gate will fail it)', async () => {
+    const result = await invoke(openArgs, openNetwork())
+    expect(result.data).toMatchObject({ attested: false })
+  })
+
+  it('attest re-signs the new head and replaces the stale block', async () => {
+    const old = createAttestation({ keyPem: container.privatePem, cert, repo: 'owner/repo', head: 'f'.repeat(40) })
+    const api = network(({ path, method, body }) => {
+      if (path === '/repos/owner/repo/pulls/7' && method === 'GET') return reply(openPr({ body: `x\n<!-- sdlc:pr v1 -->\n${old}\n<!-- /sdlc:pr -->\n` }))
+      if (path === '/repos/owner/repo/pulls/7' && method === 'PATCH') return reply({ body: body.body })
+      throw new Error(`Unexpected ${method} ${path}`)
+    })
+    const result = await invoke(['attest', '7'], api, { readAttestFile })
+    expect(result.exitCode).toBe(0)
+    const sent = JSON.parse(api.mock.calls.find(([, options]) => options.method === 'PATCH')[1].body).body
+    expect(sent.match(/sdlc:attest/g)).toHaveLength(1)
+    expect(verify(sent)).toMatchObject({ ok: true })
+    expect(verify(sent, 'f'.repeat(40)).ok).toBe(false)
+  })
+
+  it('attest refuses when local HEAD is not the PR head (no laundering host commits)', async () => {
+    const api = network(({ path, method }) => {
+      if (path === '/repos/owner/repo/pulls/7' && method === 'GET') return reply(openPr({ head: { sha: 'e'.repeat(40) }, body: '<!-- sdlc:pr v1 -->\n<!-- /sdlc:pr -->' }))
+      throw new Error(`Unexpected ${method} ${path}`)
+    })
+    const result = await invoke(['attest', '7'], api, { readAttestFile })
+    expect(result.exitCode).toBe(2)
+    expect(result.errors.join()).toContain('Local HEAD is not the PR head')
+  })
+
+  it('attest without a container key fails', async () => {
+    const api = network(({ path, method }) => reply(openPr({ body: '<!-- sdlc:pr v1 -->\n<!-- /sdlc:pr -->' })))
+    expect((await invoke(['attest', '7'], api)).exitCode).toBe(2)
+  })
+
+  it('attestation block passes the real secrets scan (no gitleaks false positive)', async () => {
+    const block = createAttestation({ keyPem: container.privatePem, cert, repo: 'owner/repo', head })
+    const { privacyScan } = await import('../src/commands/pr.js')
+    const dir = await mkdtemp(join(tmpdir(), 'sdlc-terms-'))
+    await writeFile(join(dir, 'terms'), 'zzz-synthetic-term\n', { mode: 0o600 })
+    await expect(privacyScan({ ...ctx, env: { ...process.env, SDLC_PRIVATE_TERMS: join(dir, 'terms') } }, { body: `Ticket\n${block}\n` })).resolves.toBeUndefined()
   })
 })

@@ -97,15 +97,21 @@ export function pemToRsaPrivateJwk(pem) {
   const bin = atob(b64);
   const der = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) der[i] = bin.charCodeAt(i);
-  // PKCS#8: SEQ { INTEGER version, SEQ algId, OCTET STRING pkcs1 }
-  const outer = readDer(der, 0);
-  if (outer.tag !== 0x30) throw new Error('not a PKCS#8 structure');
-  const version = readDer(der, outer.start);
-  const algId = readDer(der, version.end);
-  const octet = readDer(der, algId.end);
-  if (octet.tag !== 0x04) throw new Error('unexpected PKCS#8 layout');
-  // PKCS#1: SEQ { version, n, e, d, p, q, dp, dq, qi }
-  const inner = readDer(der, octet.start);
+  // PKCS#1 ("BEGIN RSA PRIVATE KEY", what GitHub issues) is the RSAPrivateKey SEQ itself.
+  // PKCS#8 wraps it: SEQ { INTEGER version, SEQ algId, OCTET STRING pkcs1 }.
+  let inner;
+  if (/-----BEGIN RSA PRIVATE KEY-----/.test(pem)) {
+    inner = readDer(der, 0);
+  } else {
+    const outer = readDer(der, 0);
+    if (outer.tag !== 0x30) throw new Error('not a PKCS#8 structure');
+    const version = readDer(der, outer.start);
+    const algId = readDer(der, version.end);
+    const octet = readDer(der, algId.end);
+    if (octet.tag !== 0x04) throw new Error('unexpected PKCS#8 layout');
+    inner = readDer(der, octet.start);
+  }
+  // RSAPrivateKey: SEQ { version, n, e, d, p, q, dp, dq, qi }
   if (inner.tag !== 0x30) throw new Error('not a PKCS#1 RSA key');
   const ints = [];
   let off = inner.start;

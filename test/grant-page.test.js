@@ -244,10 +244,12 @@ describe('AC7 exp', () => {
 });
 
 describe('AC8 CSP and network', () => {
-  const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'";
+  const csp = hosts => `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${hosts}; base-uri 'none'; form-action 'none'`;
+  // index.html also talks to the relay; register.html never does.
+  const CSPS = { 'index.html': csp('https://api.github.com https://grant.jamesmiller.blog'), 'register.html': csp('https://api.github.com') };
   it.each(['index.html', 'register.html'])('%s has CSP meta, viewport, no inline script/style/handlers, no third-party URLs', f => {
     const h = read(f);
-    expect(h).toContain(`<meta http-equiv="Content-Security-Policy" content="${CSP}">`);
+    expect(h).toContain(`<meta http-equiv="Content-Security-Policy" content="${CSPS[f]}">`);
     expect(h).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
     for (const m of h.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) { expect(m[1]).toMatch(/\bsrc="[\w.-]+\.js"/); expect(m[2].trim()).toBe(''); }
     expect(h).not.toMatch(/<style\b/i);
@@ -259,7 +261,8 @@ describe('AC8 CSP and network', () => {
     const c = (await import('../grant-page-src/config.js')).default;
     expect(new URL(c.origin).hostname.endsWith('.invalid')).toBe(true);
     expect(c.apiBase).toBe('https://api.github.com');
-    expect(CSP).toContain(`connect-src ${c.apiBase};`);
+    expect(CSPS['index.html']).toContain(`connect-src ${c.apiBase} ${c.relayUrl};`);
+    expect(c.relayUrl).toBe('https://grant.jamesmiller.blog');
   });
   it('every fetch during load and sign goes to apiBase', async () => {
     const t = setup({ search: qs([`${TOOLS}#45`, `${BLOG}#143`, 'evil/repo#1']) });

@@ -3,7 +3,11 @@
 # RELAY_APP_PRIVATE_KEY (Cloudflare secret store, set by relay/deploy.sh):
 #   wrangler secret put RELAY_APP_PRIVATE_KEY --config relay/wrangler.toml
 name = "sdlc-grant-relay"
-main = "relay/worker.js"
+# Relative to THIS file (wrangler resolves main against the config dir), so
+# `wrangler deploy --config relay/wrangler.toml` works from the repo root.
+main = "worker.js"
+# Custom domain: Cloudflare creates the DNS record on deploy (zone jamesmiller.blog).
+routes = [{ pattern = "grant.jamesmiller.blog", custom_domain = true }]
 compatibility_date = "2026-12-01"
 # nodejs_compat: relay/worker.js imports src/lib/grant.js which uses node:crypto/Buffer.
 compatibility_flags = ["nodejs_compat"]
@@ -17,9 +21,8 @@ ALLOWED_ORIGIN = "https://james-miller-blog.github.io"
 # Public passkey credential, identical to rules/grant-credential.json in both repos.
 # If that file changes (new passkey), update this too — deploy.sh does not touch it.
 CREDENTIAL_JSON = '{"credentialId":"N0ZCMEJBQTktMEY0RS00QkQ0LThFMzMtQ0IxRTA0Q0VDNzVD","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"4syY74Nq1cTD9YrLrY2e_Em3kGfsiFKzkLQLJvJGHrY","y":"TDxdEBN7070lRi6oL39H8uobcfHmw0ust9Fh3reVvks","alg":"ES256"},"rpId":"james-miller-blog.github.io","origin":"https://james-miller-blog.github.io","registeredAt":"2026-12-20T14:10:13Z"}'
-# GitHub App id (the numeric App ID from the app's settings page). Replace 0 before deploying.
-APP_ID = "0"
-# installation id per repo (from the app install URL / GET /app/installations with a
-# JWT, see docs/relay-setup.md). One installation limited to both repos is the norm;
-# keep per-repo keys either way. Replace 0 before deploying.
-INSTALLATIONS_JSON = '{"JamesMillerBlog/agent-tools":0,"JamesMillerBlog/blog":0}'
+# GitHub App id of sdlc-grant-relay (public).
+APP_ID = "6317207"
+# Installation id per repo (public). One installation covers all JamesMillerBlog repos;
+# keep per-repo keys either way.
+INSTALLATIONS_JSON = '{"JamesMillerBlog/agent-tools":195383939,"JamesMillerBlog/blog":195383939}'

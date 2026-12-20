@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { failure, success } from '../lib/json.js'
+import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
 import { evaluateRequires, parseRequires } from '../lib/requires.js'
 import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
 
@@ -14,7 +15,7 @@ const marker = '<!-- sdlc:pr v1 -->'
 /**
  * S0 portable glob-list format: one repo-relative path/glob per line. Blank
  * lines and whole-line # comments are ignored. This only validates the list;
- * protected-file change enforcement belongs to S2 (REQ-CI-01).
+ * enforcement against the PR diff is protectedPathChecks (REQ-CI-01).
  * @param {string} text
  * @returns {string[]}
  */
@@ -102,6 +103,48 @@ async function secretsCheck(context) {
 }
 
 /**
+ * Trusted-base enforcement: the protected list is read from the PR base commit, never
+ * the PR checkout, so a PR cannot edit its own list. Any path changed between
+ * merge-base(base, head) and head that matches the list fails the gate; those
+ * changes land only through an admin (human) path. Fails closed on any error.
+ * @param {import('../cli.js').CommandContext} context
+ * @returns {Promise<{name: string, status: string, message: string}[]>}
+ */
+async function protectedPathChecks(context) {
+  const syntax = 'protected-paths'
+  const changes = 'protected-changes'
+  let base
+  let head
+  try {
+    const pr = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request
+    const hex = /^[0-9a-f]{40,64}$/
+    if (!hex.test(pr?.base?.sha ?? '') || !hex.test(pr?.head?.sha ?? '')) throw new Error()
+    base = pr.base.sha
+    head = pr.head.sha
+  } catch {
+    return [{ name: syntax, status: 'fail', message: 'PR event lacks base/head SHAs; cannot read trusted protected-paths' }]
+  }
+  /** @type {string[]} */
+  let paths
+  try {
+    paths = parseProtectedPaths(await readAtCommit(context.cwd, context.env, base, '.sdlc/protected-paths'))
+  } catch (error) {
+    const known = error instanceof Error && (error.message.startsWith('invalid protected-paths entry') || error.message === 'protected-paths must contain at least one path')
+    return [{ name: syntax, status: 'fail', message: known && error instanceof Error ? error.message : 'cannot read .sdlc/protected-paths at the PR base commit' }]
+  }
+  const results = [{ name: syntax, status: 'pass', message: `${paths.length} valid paths (read from base ${base.slice(0, 12)})` }]
+  try {
+    const hits = matchProtected(await changedPaths(context.cwd, context.env, base, head), paths)
+    results.push(hits.length
+      ? { name: changes, status: 'fail', message: `PR changes ${hits.length} protected path(s); admin-only: ${hits.slice(0, 10).map(hit => `${hit.file} (${hit.entry})`).join(', ')}` }
+      : { name: changes, status: 'pass', message: 'no protected paths changed' })
+  } catch {
+    results.push({ name: changes, status: 'fail', message: 'cannot list changed paths; checkout needs fetch-depth: 0' })
+  }
+  return results
+}
+
+/**
  * `<!-- sdlc:requires NAME -->` markers in the PR body block the gate until each
  * named dependency is met. No markers: skipped. Unreadable event: the pr-marker
  * check already fails, so this stays a skip rather than a duplicate failure.
@@ -141,15 +184,7 @@ export async function run(args, context) {
     checks.push({ name: 'pr-marker', status: 'fail', message: 'cannot read a valid PR event from GITHUB_EVENT_PATH' })
   }
 
-  try {
-    const paths = parseProtectedPaths(await readFile(join(context.cwd, '.sdlc/protected-paths'), 'utf8'))
-    checks.push({ name: 'protected-paths', status: 'pass', message: `${paths.length} valid paths (S0 syntax only)` })
-  } catch (error) {
-    const message = error instanceof Error && error.message.startsWith('invalid protected-paths entry')
-      ? error.message : error instanceof Error && error.message === 'protected-paths must contain at least one path'
-        ? error.message : 'cannot read .sdlc/protected-paths'
-    checks.push({ name: 'protected-paths', status: 'fail', message })
-  }
+  checks.push(...await protectedPathChecks(context))
 
   checks.push(await secretsCheck(context))
   checks.push(...await requiresChecks(context))

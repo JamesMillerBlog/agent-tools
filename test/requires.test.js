@@ -160,7 +160,7 @@ describe('gate requires check', () => {
     await writeFile(join(cwd, '.sdlc/protected-paths'), '.sdlc/**\n')
     env = { PATH: process.env.PATH, GITHUB_EVENT_PATH: join(cwd, 'event.json') }
     const git = (/** @type {string[]} */ ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...a], { cwd })
-    git('init', '-q'); await writeFile(join(cwd, 'a'), 'a'); git('add', 'a'); git('commit', '-qm', 'base')
+    git('init', '-q'); await writeFile(join(cwd, 'a'), 'a'); git('add', 'a', '.sdlc/protected-paths'); git('commit', '-qm', 'base')
     await writeFile(join(cwd, 'b'), 'b'); git('add', 'b'); git('commit', '-qm', 'feat: x')
   })
   afterEach(async () => { vi.unstubAllGlobals(); await rm(cwd, { recursive: true, force: true }) })

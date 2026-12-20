@@ -1,0 +1,20 @@
+# Merge-main integration proof (JAM-355)
+
+History-preserving merges of main into each PR branch; no force pushes. Publication via recipe-container app credentials. Exit codes recorded per step.
+
+## PR 40 (protected-path gate)
+- fetch origin main: exit 0
+- merge origin/main into branch: exit 1 (conflicts in ci gate source and its test); resolved by keeping both protected-path checks and requires checks
+- full test suite after resolution (npx vitest run): exit 0, 23 files, 750 tests passed
+- admin patch apply check (git apply --check patches/cp5/protected-paths.patch): exit 0
+- diff vs main limited to PR files: docs/protected-paths.md, patches/cp5/protected-paths.patch, src/commands/ci.js, src/lib/protected.js, test files
+- merge commit: exit 0
+- PR 40 publish (bin/push-from-container.sh with this proof): exit 0, existing PR updated
+- PR 40 pr-ready.sh: exit 1; only reason is the grant-valid check, which is expected
+
+## PR 41 (attestation, stacked on 40)
+- fetch origin: exit 0
+- merge protected-path-gate branch (includes main) into attestation branch: exit 1 (conflicts in ci gate source, recipe source, ci test); resolved keeping attestation, protected-path and requires checks plus both recipe imports
+- full test suite after resolution: exit 0, 24 files, 777 tests passed (fixtures updated for new check order and attestation requirement)
+- trust anchor file is added by this PR only; no protected file taken from the PR where main has one
+- merge commit: exit 0

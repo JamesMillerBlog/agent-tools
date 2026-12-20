@@ -1,0 +1,196 @@
+// Grant page logic (ES module, no build step, no third-party code).
+// All PR-provided strings go through textContent only. No HTML parsing APIs.
+import config from './config.js';
+import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './challenge.js';
+
+export const MAX_ENTRIES = 10;
+// Less than the verifier's 24h cap so a few minutes of clock skew cannot trip exp_too_far.
+export const EXP_MS = 23 * 60 * 60 * 1000;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const SHA40 = /^[0-9a-f]{40}$/;
+
+const compare = (a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.pr - b.pr);
+
+// "?pr=owner/name%23143&pr=..." -> {refs:[{repo,pr}], error}
+export function parseRefs(search) {
+  const values = new URLSearchParams(search).getAll('pr');
+  if (values.length === 0) return { refs: [], error: 'No pull requests given. Use ?pr=owner/repo%23number (1 to 10 times).' };
+  if (values.length > MAX_ENTRIES) return { refs: [], error: `Too many pull requests (${values.length}). At most ${MAX_ENTRIES}.` };
+  const refs = [];
+  const seen = new Set();
+  for (const v of values) {
+    const m = /^([^#]+)#([1-9]\d{0,8})$/.exec(v);
+    if (!m || !REPO_RE.test(m[1])) return { refs: [], error: 'Each pr must look like owner/repo#number.' };
+    const key = `${m[1]}#${m[2]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push({ repo: m[1], pr: Number(m[2]) });
+  }
+  return { refs, error: null };
+}
+
+export function canonicalEntries(items) {
+  return items.map(i => ({ repo: i.repo, pr: i.pr, sha: i.sha })).sort(compare);
+}
+
+export function encodeGrantLine(grant) {
+  const obj = { exp: grant.exp, entries: grant.entries, credId: grant.credId, authenticatorData: grant.authenticatorData, clientDataJSON: grant.clientDataJSON, signature: grant.signature };
+  return `sdlc-grant-v2 ${toBase64Url(new TextEncoder().encode(JSON.stringify(obj)))}`;
+}
+
+export const isoSeconds = ms => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+export function createApp({ document, fetch, credentials, config: cfg = config, now = () => Date.now(), location, win = {} }) {
+  const $ = id => document.getElementById(id);
+  const state = { items: [], exp: null, busy: false };
+
+  function el(tag, text, className) {
+    const e = document.createElement(tag);
+    if (text !== undefined) e.textContent = String(text);
+    if (className) e.className = className;
+    return e;
+  }
+
+  async function getJson(url) {
+    const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' }, credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function fetchHead(ref) {
+    const pull = await getJson(`${cfg.apiBase}/repos/${ref.repo}/pulls/${ref.pr}`);
+    return pull;
+  }
+
+  async function loadItem(ref) {
+    const item = { ...ref, title: '', sha: '', state: '', draft: false, checks: [], refused: null };
+    if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
+    let pull;
+    try { pull = await fetchHead(ref); } catch { item.refused = 'Could not load this pull request.'; return item; }
+    item.title = typeof pull?.title === 'string' ? pull.title : '';
+    item.sha = typeof pull?.head?.sha === 'string' ? pull.head.sha : '';
+    item.state = pull?.merged ? 'merged' : String(pull?.state ?? '');
+    item.draft = pull?.draft === true;
+    if (item.state !== 'open') item.refused = `Pull request is ${item.state || 'not open'}.`;
+    else if (item.draft) item.refused = 'Pull request is a draft.';
+    else if (!SHA40.test(item.sha)) item.refused = 'Head commit is not a valid sha.';
+    if (SHA40.test(item.sha)) {
+      try {
+        const runs = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${item.sha}/check-runs?per_page=100`);
+        item.checks = (Array.isArray(runs?.check_runs) ? runs.check_runs : []).map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion ?? r?.status ?? 'unknown') }));
+      } catch { item.checksError = true; }
+    }
+    return item;
+  }
+
+  function render() {
+    const list = $('list');
+    list.textContent = '';
+    for (const it of state.items) {
+      const card = el('section', undefined, it.refused ? 'pr refused' : 'pr');
+      card.append(el('h2', it.title || '(no title)'));
+      card.append(el('p', `${it.repo} #${it.pr}`, 'ref'));
+      if (it.sha) card.append(el('p', it.sha, 'sha'));
+      card.append(el('p', it.refused ? `REFUSED: ${it.refused}` : `State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
+      const ul = el('ul', undefined, 'checks');
+      if (it.checksError) ul.append(el('li', 'Checks could not be loaded.'));
+      else if (!it.checks.length && it.sha) ul.append(el('li', 'No checks reported.'));
+      for (const c of it.checks) ul.append(el('li', `${c.name}: ${c.result}`));
+      card.append(ul);
+      list.append(card);
+    }
+    const grantable = state.items.filter(i => !i.refused);
+    const btn = $('sign');
+    btn.hidden = grantable.length === 0 || !!state.fatal;
+    btn.disabled = state.busy;
+    $('exp').textContent = grantable.length ? `Grant expires ${isoSeconds(now() + EXP_MS)} (23 hours from now, at most 24 hours).` : '';
+  }
+
+  const status = (text, kind) => { const s = $('status'); s.textContent = text; s.className = kind ?? ''; };
+
+  async function load() {
+    state.fatal = null;
+    $('out').value = '';
+    $('output').hidden = true;
+    if (!cfg.origin || !cfg.rpId || /\.invalid$/.test(new URL(cfg.origin).hostname)) state.fatal = 'This page is not configured yet (origin and rpId are placeholders).';
+    else if (location.origin !== cfg.origin) state.fatal = 'This page is not running on its configured origin. Signing is disabled.';
+    const parsed = parseRefs(location.search);
+    if (parsed.error) state.fatal = parsed.error;
+    if (state.fatal) { state.items = []; render(); status(state.fatal, 'error'); return; }
+    status('Loading…');
+    state.items = await Promise.all(parsed.refs.map(loadItem));
+    render();
+    const n = state.items.filter(i => !i.refused).length;
+    status(n ? `${n} of ${state.items.length} pull request(s) can be approved.` : 'Nothing can be approved.', n ? '' : 'error');
+  }
+
+  async function sign() {
+    if (state.busy || state.fatal) return;
+    state.busy = true; render();
+    try {
+      const grantable = state.items.filter(i => !i.refused);
+      if (!grantable.length) return;
+      // Re-fetch heads right before signing. Any change aborts: nothing is signed.
+      let changed = false;
+      for (const it of grantable) {
+        let pull;
+        try { pull = await fetchHead(it); } catch { changed = true; continue; }
+        if (pull?.head?.sha !== it.sha || pull?.state !== 'open' || pull?.draft === true || pull?.merged === true) changed = true;
+      }
+      if (changed) {
+        state.busy = false;
+        await load();
+        status('A pull request changed since this page loaded. Nothing was signed. Review the refreshed list and try again.', 'error');
+        return;
+      }
+      const entries = canonicalEntries(grantable);
+      const exp = isoSeconds(now() + EXP_MS);
+      const challenge = await challengeBytes(entries, exp);
+      const options = { challenge, rpId: cfg.rpId, userVerification: 'required', timeout: 120000 };
+      if (cfg.credentialId) options.allowCredentials = [{ type: 'public-key', id: fromBase64Url(cfg.credentialId) }];
+      status('Waiting for your passkey…');
+      const cred = await credentials.get({ publicKey: options });
+      const r = cred?.response;
+      if (!r?.authenticatorData || !r?.clientDataJSON || !r?.signature) throw new Error('No assertion returned.');
+      const clientDataJSON = toBase64Url(new Uint8Array(r.clientDataJSON));
+      const cd = JSON.parse(new TextDecoder().decode(new Uint8Array(r.clientDataJSON)));
+      if (cd.type !== 'webauthn.get' || cd.challenge !== await buildChallenge(entries, exp) || cd.origin !== cfg.origin) throw new Error('Assertion does not match what was requested.');
+      const line = encodeGrantLine({
+        exp, entries,
+        credId: toBase64Url(new Uint8Array(cred.rawId)),
+        authenticatorData: toBase64Url(new Uint8Array(r.authenticatorData)),
+        clientDataJSON,
+        signature: toBase64Url(new Uint8Array(r.signature)),
+      });
+      $('out').value = line;
+      $('output').hidden = false;
+      $('signed').textContent = entries.map(e => `${e.repo}#${e.pr} @ ${e.sha.slice(0, 7)}`).join('\n') + `\nexpires ${exp}`;
+      status('Signed. Copy the grant line below.');
+      if (typeof win.GRANT_SUBMIT === 'function') {
+        try { await win.GRANT_SUBMIT(line, entries); } catch { status('Signed, but submit hook failed. Copy the line instead.', 'error'); }
+      }
+    } catch (e) {
+      status(`Not signed: ${e?.name === 'NotAllowedError' ? 'cancelled or timed out' : 'error'}.`, 'error');
+    } finally {
+      state.busy = false; render();
+    }
+  }
+
+  async function copy() {
+    const text = $('out').value;
+    try { await win.navigator.clipboard.writeText(text); status('Copied.'); }
+    catch { $('out').select?.(); status('Select the text and copy it manually.', 'error'); }
+  }
+
+  function start() {
+    $('sign').addEventListener('click', sign);
+    $('copy').addEventListener('click', copy);
+    return load();
+  }
+  return { start, load, sign, copy, state };
+}
+
+// Boot in a real browser only. Tests inject their own document.
+if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+  createApp({ document, fetch: window.fetch.bind(window), credentials: navigator.credentials, location: window.location, win: window }).start();
+}

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Approve merge grant</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<h1>Approve merge grant</h1>
+<p id="status" role="status">Loading…</p>
+<div id="list"></div>
+<p id="exp"></p>
+<button id="sign" type="button" hidden>Approve with passkey</button>
+<section id="output" hidden>
+<h2>Grant line</h2>
+<p>Signed for:</p>
+<pre id="signed"></pre>
+<textarea id="out" readonly rows="8" aria-label="Grant line"></textarea>
+<button id="copy" type="button">Copy</button>
+</section>
+</main>
+<script type="module" src="grant.js"></script>
+</body>
+</html>

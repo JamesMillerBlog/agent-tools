@@ -1,7 +1,12 @@
 name: SDLC human merge grant
+# pull_request_target is refused on public repos by default ("GitHub restricts
+# pull_request_target on public repositories by default"), which made every PR run
+# end in startup_failure. workflow_run is the trusted equivalent: the workflow file
+# always comes from the default branch and PR code is never checked out or run.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, edited]
+  workflow_run:
+    workflows: ['sdlc']
+    types: [completed]
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:

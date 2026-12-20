@@ -34,6 +34,27 @@ empty-directory git status returned 128. Result and both journal lines were
 saved outside Git. `worker stop` returned zero and independent Docker lookup
 found no remaining container. This is mechanics evidence only, not model proof.
 
+## OpenCode credential and model access (JAM-353 follow-up)
+
+- Container key: Keychain `sdlc-opencode-api-key` (OpenCode Zen key), piped over
+  `docker exec -i` stdin into `/run/sdlc/opencode-api-key` tmpfs by
+  `sdlc worker start` / `sdlc recipe create`. It is never an env var in
+  `docker inspect`, an image layer or a mounted file.
+- Host Pi: `~/.pi/agent/models.json` provider `opencode` reads the same Keychain
+  item at call time: its key field is a `!`-prefixed shell command that runs
+  `security find-generic-password` for that service name (see Pi custom-provider docs).
+  No key is copied into any file. The older `opencode-go` entry in Pi `auth.json`
+  is a different (Go plan) key and may be expired (HTTP 401 `api_key_expired`).
+- Orca's OpenCode agent holds no paid key: `~/.local/share/opencode/auth.json`
+  contains only an Anthropic OAuth entry, and its sessions use free
+  `opencode/big-pickle`. There is no hidden paid credential to reuse.
+- HTTP 403 "model access disabled" is a per-model workspace access setting and does not mean the credential is invalid.
+  `qwen3.5-plus`, `gpt-5.4-nano` and `minimax-m2.5` are disabled for this
+  workspace, while `opencode/glm-5.3` answers with the same key.
+  Enable models in the OpenCode console to use others.
+- The pinned image Pi (0.78.0) rejects the `--` argv separator, so the task is
+  fed to Pi on stdin, not argv.
+
 Route D runs Pi directly through `docker exec`, not Orca worker placement.
 No `orca`, OpenCode CLI, or Claude CLI is required in the image. No host-Pi
 fallback exists. Mac Docker recipe requirements and hardening remain unchanged:

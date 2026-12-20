@@ -3,11 +3,17 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile, rename, rm } from "node:fs/promises";
 import { writeSync } from "node:fs";
 import { safeStartupError } from "./computer-startup.mjs";
+import { migrateRootHomeProfile } from "./computer-home.mjs";
 const root = "/opt/sdlc-orca";
 await mkdir("/home/agent/.local/share/orca-computer", {
   recursive: true,
   mode: 0o700,
 });
+try {
+  await migrateRootHomeProfile("/home/agent/.local/share/orca-computer");
+} catch {
+  /* Unreadable profile: leave untouched, server startup reports its own error. */
+}
 await mkdir("/run/sdlc", { recursive: true, mode: 0o700 });
 for (;;) {
   await rm("/run/sdlc/computer-ready", { force: true });
@@ -27,6 +33,10 @@ for (;;) {
     {
       env: {
         ...process.env,
+        // Entrypoint runs as root: HOME would otherwise be /root, unreadable by agent.
+        HOME: "/home/agent",
+        USER: "agent",
+        LOGNAME: "agent",
         ORCA_USER_DATA: "/home/agent/.local/share/orca-computer",
       },
       stdio: ["ignore", "pipe", "pipe"],

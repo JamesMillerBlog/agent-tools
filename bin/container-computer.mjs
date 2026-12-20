@@ -245,10 +245,8 @@ async function install(state, resources, nodeBinary) {
       "computer-provider.mjs",
     ])
       await cp(join(root, "bin/lib", file), join(stage, file));
-    await cp(
-      join(root, "bin/lib/computer-supervisor.mjs"),
-      join(stage, "computer-supervisor.mjs"),
-    );
+    for (const file of ["computer-supervisor.mjs", "computer-home.mjs"])
+      await cp(join(root, "bin/lib", file), join(stage, file));
     await writeFile(
       join(stage, "bin/orca"),
       '#!/bin/sh\nexec /opt/sdlc-orca/bin/node /opt/sdlc-orca/out/cli/index.js "$@"\n',
@@ -434,8 +432,31 @@ async function startBridge(state) {
   }
   throw new Error("Computer bridge failed to start");
 }
+// Lifecycle-owned scripts are re-synced on every restart so fixes reach an
+// already-installed computer without a full runtime reinstall.
+export async function syncScripts() {
+  for (const file of ["computer-supervisor.mjs", "computer-home.mjs"])
+    await run("docker", [
+      "cp",
+      join(root, "bin/lib", file),
+      `${CONTAINER}:/opt/sdlc-orca/${file}`,
+    ]);
+  await run("docker", [
+    "cp",
+    join(root, "bin/lib/computer-entrypoint.sh"),
+    `${CONTAINER}:/usr/local/bin/sdlc-entrypoint`,
+  ]);
+  await run("docker", [
+    "exec",
+    CONTAINER,
+    "chmod",
+    "755",
+    "/usr/local/bin/sdlc-entrypoint",
+  ]);
+}
 async function restart(state) {
   await inspect(state);
+  await syncScripts();
   await run("docker", ["restart", CONTAINER]);
   await refresh(state);
   await ready();

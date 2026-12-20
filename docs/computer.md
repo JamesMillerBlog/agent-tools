@@ -135,6 +135,19 @@ original coordinator over the paired connection. Do not substitute an ordinary
 start and a matching worker reply; a successful repo read alone does not prove
 this channel or model readiness.
 
+## Computer placement notes
+
+- Orca rejects `--item` with `--on`; `bin/start-agent` omits it for computer
+  targets and prints a note. The caller comments results on the item itself.
+  Host targets keep `--item`.
+- The server runs as `agent` with `HOME=/home/agent`. Orca persists its
+  workspace root at first start, so a profile first created under `/root` is
+  moved aside (never deleted) by the supervisor and recreated; repos then need
+  `node bin/container-computer.mjs create` to re-register (computer-local repo
+  IDs change; `bin/start-agent` resolves them each time). Worktrees live under
+  `/home/agent/orca/workspaces`.
+- Restart re-syncs the supervisor and entrypoint scripts into the container.
+
 ## Publication and evidence boundaries
 
 Build changes publish only through `bin/push-from-container.sh`, as the App.

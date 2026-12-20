@@ -58,8 +58,8 @@ export function planWorkerStart(options, marker, remoteRepoId) {
     host ? "openai-codex/gpt-6.1-sol" : "opencode/glm-5.3",
     "--effort",
     "medium",
-    "--item",
-    options.item,
+    // Orca rejects --item with --on: the caller comments results on the item.
+    ...(host ? ["--item", options.item] : []),
     "--spec-file",
     resolve(options.spec),
     ...(options.name ? ["--name", options.name] : []),
@@ -155,6 +155,10 @@ export async function main(args) {
     repoId = rows[0].id;
   }
   const command = planWorkerStart(options, marker, repoId);
+  if (options.target !== "host")
+    console.log(
+      `note: --item is not accepted with --on; comment results on item ${options.item} yourself`,
+    );
   return new Promise((resolve, reject) => {
     const child = spawn(cli, command, { env: launcherEnv(), stdio: "inherit" });
     child.once("spawn", () =>

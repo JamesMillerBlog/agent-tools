@@ -10,7 +10,7 @@ if [ "${1-}" = sshd ]; then
   chmod 600 /var/log/sdlc-computer/server.stderr
   (
     until test -f /run/sdlc-egress-enforced; do sleep 1; done
-    exec setpriv --reuid=agent --regid=agent --init-groups --bounding-set=-all \
+    exec env HOME=/home/agent USER=agent LOGNAME=agent setpriv --reuid=agent --regid=agent --init-groups --bounding-set=-all \
       /opt/sdlc-orca/bin/node /opt/sdlc-orca/computer-supervisor.mjs
   ) 3>>/var/log/sdlc-computer/server.stderr >/dev/null 2>&1 &
 fi

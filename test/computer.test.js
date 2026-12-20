@@ -412,3 +412,49 @@ describe("restart secret delivery", () => {
     ).rejects.toThrow("Repository");
   });
 });
+
+describe("computer server HOME (JAM-351)", () => {
+  it("runs the server as agent with agent HOME, never /root", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const supervisor = await readFile(
+      new URL("../bin/lib/computer-supervisor.mjs", import.meta.url),
+      "utf8",
+    );
+    const entrypoint = await readFile(
+      new URL("../bin/lib/computer-entrypoint.sh", import.meta.url),
+      "utf8",
+    );
+    expect(supervisor).toContain('HOME: "/home/agent"');
+    expect(entrypoint).toContain("env HOME=/home/agent");
+    expect(supervisor).not.toMatch(/["']\/root/);
+  });
+});
+
+describe("root-home profile migration (JAM-351)", () => {
+  it("detects only /root workspace roots", async () => {
+    const { needsHomeMigration } = await import("../bin/lib/computer-home.mjs");
+    expect(needsHomeMigration('{"workspaceDir":"/root/orca/workspaces"}')).toBe(true);
+    expect(needsHomeMigration('{"workspaceDir":"/home/agent/orca/workspaces"}')).toBe(false);
+    expect(needsHomeMigration('{"workspaceDir":"/rootless/x"}')).toBe(false);
+    expect(needsHomeMigration("not json")).toBe(false);
+  });
+  it("moves a /root profile aside and leaves a good one", async () => {
+    const { migrateRootHomeProfile } = await import("../bin/lib/computer-home.mjs");
+    const { DatabaseSync } = await import("node:sqlite");
+    const { mkdtemp, mkdir, readdir } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    for (const [dir, moved] of [["/root/orca/workspaces", true], ["/home/agent/orca/workspaces", false]]) {
+      const base = await mkdtemp(join(tmpdir(), "home-mig-"));
+      await mkdir(join(base, "profiles/local-default"), { recursive: true });
+      const db = new DatabaseSync(join(base, "profiles/local-default/profile-state.db"));
+      db.exec("create table profile_state_documents(domain text, payload text)");
+      db.prepare("insert into profile_state_documents values(?,?)").run("settings", JSON.stringify({ workspaceDir: dir }));
+      db.close();
+      expect(await migrateRootHomeProfile(base, 1)).toBe(moved);
+      const names = await readdir(join(base, "profiles"));
+      expect(names.includes("local-default.root-home-1")).toBe(moved);
+      expect(names.includes("local-default")).toBe(!moved);
+    }
+  });
+});

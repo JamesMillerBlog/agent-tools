@@ -44,6 +44,7 @@ describe("deterministic worker placement", () => {
       "--environment",
       "local",
     ]);
+    expect(args[args.indexOf("--item") + 1]).toBe("66");
     expect(args[args.indexOf("--agent") + 1]).toBe("pi");
     expect(args[args.indexOf("--effort") + 1]).toBe("medium");
   });
@@ -56,6 +57,8 @@ describe("deterministic worker placement", () => {
     expect(model(args)).toBe("opencode/glm-5.3");
     expect(args.slice(2, 4)).toEqual(["--on", "sdlc-computer"]);
     expect(args).toContain("id:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    expect(args).not.toContain("--item");
+    expect(args).not.toContain("66");
   });
   it("refuses glm on host even through direct planner input", () =>
     expect(() =>

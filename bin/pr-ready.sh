@@ -20,6 +20,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ $# -ne 2 ] || ! [[ "$1" =~ ^[^/]+/[^/]+$ ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
   echo "usage: pr-ready.sh OWNER/REPO N" >&2; exit 2
 fi
+# Container app token is file-backed; gh shim intentionally denies GraphQL.
+# Node backend also avoids jq, which the pinned image does not install.
+# Explicit backend selection supports isolated tests without mounting secrets.
+if [ "${SDLC_PR_READY_BACKEND:-}" = app ] || [ -r /run/sdlc/token ]; then
+  exec node "$HERE/lib/pr-ready-app.mjs" "$1" "$2"
+fi
 st=$(cr_state "$1" "$2") || { echo "pr-ready: cannot read $1#$2" >&2; exit 2; }
 
 out=$(jq -c '

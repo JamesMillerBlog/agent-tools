@@ -210,10 +210,10 @@ describe('entry-level all-or-nothing', () => {
       { repo: TOOLS, pr: 7, status: 'refused', reason: 'stale_head' },
       { repo: BLOG, pr: 3, status: 'refused' },
     ]);
-    // Both PRs were checked, but nothing was ever posted and no token was minted.
+    // Both PRs were checked (with installation tokens, minted first), but nothing was ever posted.
     expect(pullCalls(mock).length).toBe(2);
     expect(commentPosts(mock).length).toBe(0);
-    expect(tokenMints(mock).length).toBe(0);
+    expect(tokenMints(mock).length).toBe(2);
   });
 
   it('closed PR refuses the whole batch', async () => {
@@ -295,7 +295,7 @@ describe('happy path and posting', () => {
     expect(res.status).toBe(502);
     const body = await res.json();
     expect(body.ok).toBe(false);
-    expect(body.results.every(r => r.status === 'failed' && r.reason === 'comment_post_failed')).toBe(true);
+    expect(body.results.every(r => r.status === 'failed' && r.reason === 'comment_post_failed:500')).toBe(true);
   });
 });
 

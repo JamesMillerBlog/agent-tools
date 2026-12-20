@@ -490,3 +490,23 @@ describe("computer refresh renews the attestation (JAM-355)", () => {
     expect(source.match(/await refresh\(state\)/g)?.length).toBeGreaterThanOrEqual(3);
   });
 });
+
+describe("gh identity probe (JAM-351)", () => {
+  const app =
+    "github.com\n  ✓ Logged in to github.com as agent-sdlc-tools[bot] (GH_TOKEN)\n  ✓ Token: SYNTHETIC\n";
+  it("accepts no login or exactly the App via GH_TOKEN", async () => {
+    const { ghIdentityIsAppOnly } = await import("../bin/lib/computer-probes.mjs");
+    expect(ghIdentityIsAppOnly(1, "You are not logged into any GitHub hosts")).toBe(true);
+    expect(ghIdentityIsAppOnly(0, app)).toBe(true);
+  });
+  it("rejects a human, keyring, extra or unknown login and other exits", async () => {
+    const { ghIdentityIsAppOnly } = await import("../bin/lib/computer-probes.mjs");
+    expect(ghIdentityIsAppOnly(0, "Logged in to github.com as someone (GH_TOKEN)")).toBe(false);
+    expect(ghIdentityIsAppOnly(0, "Logged in to github.com as agent-sdlc-tools[bot] (keyring)")).toBe(false);
+    expect(ghIdentityIsAppOnly(0, `${app}Logged in to github.com as someone (keyring)`)).toBe(false);
+    expect(ghIdentityIsAppOnly(0, "Logged in to github.com account agent-sdlc-tools[bot] (hosts.yml)")).toBe(false);
+    expect(ghIdentityIsAppOnly(0, "")).toBe(false);
+    expect(ghIdentityIsAppOnly(2, app)).toBe(false);
+  });
+});
+

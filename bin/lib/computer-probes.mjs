@@ -4,6 +4,23 @@ import os from "node:os";
 import net from "node:net";
 import dns from "node:dns/promises";
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+// The image's gh wrapper deliberately reads the 1 hour App token (written by the
+// lifecycle) on each call, so `gh auth status` succeeds as the App. Only exactly
+// that identity, sourced from GH_TOKEN, is acceptable: never a keyring/hosts.yml
+// login (James or anyone else). Exit 1 (no login at all) also passes.
+export function ghIdentityIsAppOnly(exitStatus, output) {
+  if (exitStatus === 1) return true;
+  if (exitStatus !== 0) return false;
+  const text = String(output);
+  const logins = text.match(/Logged in to /g) || [];
+  return (
+    logins.length === 1 &&
+    /Logged in to github\.com as agent-sdlc-tools\[bot\] \(GH_TOKEN\)/.test(text) &&
+    !/keyring|hosts\.yml|oauth_token/i.test(text)
+  );
+}
+async function main() {
 const status = fs.readFileSync("/proc/self/status", "utf8");
 const cap = (field) =>
   status.match(new RegExp(`^${field}:\\s*(\\S+)`, "m"))?.[1];
@@ -20,8 +37,10 @@ const checks = {
   noHostMount: !fs.existsSync("/mnt/host"),
   noKeychainExecutable: !fs.existsSync("/usr/bin/security"),
   noGhLoginFile: !fs.existsSync("/home/agent/.config/gh/hosts.yml"),
-  ghLoginUnavailable:
-    spawnSync("gh", ["auth", "status"], { encoding: "utf8" }).status === 1,
+  ghLoginAppOnly: (() => {
+    const gh = spawnSync("gh", ["auth", "status"], { encoding: "utf8" });
+    return ghIdentityIsAppOnly(gh.status, `${gh.stdout}\n${gh.stderr}`);
+  })(),
   egressMarker: fs.existsSync("/run/sdlc-egress-enforced"),
 };
 async function probe(host, port, allowed) {
@@ -72,3 +91,6 @@ process.exitCode =
   Object.values(checks).every(Boolean) && network.every((check) => check.pass)
     ? 0
     : 1;
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  await main();

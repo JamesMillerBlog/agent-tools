@@ -39,15 +39,20 @@ different PR or sha cannot change the verdict. Relay idempotency is by the hidde
 Code: `src/lib/grant-comment.js`. Tests: `test/grant-comment.test.js`, `test/relay.test.js`,
 `test/s3d-grant-valid-extract.test.js`.
 
-## Rollout order
+## Deploy order
 
-1. Merge this PR (adds `src/lib/grant-comment.js`, relay change).
-2. Patricia applies `patches/s3d/grant-valid-extract.patch` (`git apply`) to `bin/grant-valid.mjs` in
-   agent-tools so `grant-valid` accepts both formats. **Do this before redeploying the relay**, or
-   new-format comments are not recognised.
-3. The blog repo's `grant-valid` uses its own vendored `./lib/grant.mjs`; it needs the same change
-   with a vendored `grant-comment.mjs` before the relay posts new-format comments on blog PRs.
-   Not part of this PR.
+Land both verifier patches first, then redeploy the relay. A relay posting new-format comments before
+a repo's `grant-valid` understands them leaves grants unrecognised in that repo.
+
+1. Merge this PR (adds `src/lib/grant-comment.js` and the relay change; the relay is not redeployed yet).
+2. Patricia applies `patches/s3d/grant-valid-extract.patch` in agent-tools (`git apply`, touches
+   `bin/grant-valid.mjs`).
+3. Patricia applies `patches/s3d/blog.grant-valid-extract.patch` in JamesMillerBlog/blog (`git apply`,
+   touches `bin/grant-valid.mjs` and adds the vendored `bin/lib/grant-comment.mjs`; blog vendors
+   `grant.mjs` the same way). Apply-checked against blog main `bb89be2`.
+4. Only then run `relay/deploy.sh` to redeploy the relay.
+
+Both verifiers accept old and new formats, so steps 2 and 3 are safe on their own and in either order.
 
 ## Follow-up for `bin/grant-post.mjs` (PR 49, not touched here)
 

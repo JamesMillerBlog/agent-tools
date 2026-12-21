@@ -26,9 +26,10 @@ import {
 } from "../lib/proof-runtime.js";
 import { renderArtifacts } from "../lib/proof-summary.js";
 import { presentationProblems } from "../lib/proof-layout.js";
+import { replayRecords } from "../lib/proof-replay-runner.js";
 
 const USAGE =
-  "usage: sdlc proof run --req REQ-ID [--claim text] [--expect-exit 0] [--expect-stdout text] -- command [args] | verify --record file | summary --record file";
+  "usage: sdlc proof run --req REQ-ID [--claim text] [--expect-exit 0] [--expect-stdout text] -- command [args] | verify --record file | summary --record file | replay --record file --head-dir dir [--base-dir dir] [--out-dir dir] [--repo owner/repo] [--head sha] [--image digest] [--contract-hash hash] [--replay-url url] [--timeout-ms ms]";
 class UsageError extends Error {}
 /** @param {string[]} args */
 function parseRun(args) {
@@ -152,6 +153,75 @@ export async function run(args, context, dependencies = {}) {
         replay: "PENDING",
         demoOnly: identity.demoOnly === true,
       });
+    }
+    if (args[0] === "replay") {
+      const REPEAT = ["--record"];
+      const SINGLE = [
+        "--head-dir",
+        "--base-dir",
+        "--out-dir",
+        "--repo",
+        "--head",
+        "--image",
+        "--contract-hash",
+        "--replay-url",
+        "--workflow-run-id",
+        "--workflow-job-id",
+        "--timeout-ms",
+      ];
+      /** @type {Map<string,string[]>} */
+      const values = new Map();
+      for (let i = 1; i < args.length; i += 2) {
+        const flag = args[i];
+        if (
+          ![...SINGLE, ...REPEAT].includes(flag) ||
+          (!REPEAT.includes(flag) && values.has(flag)) ||
+          args[i + 1] === undefined
+        )
+          throw new UsageError(USAGE);
+        values.set(flag, [...(values.get(flag) ?? []), args[i + 1]]);
+      }
+      const one = (/** @type {string} */ flag) => values.get(flag)?.[0];
+      const recordPaths = values.get("--record") ?? [];
+      const headDir = one("--head-dir") ?? context.cwd;
+      if (!recordPaths.length) throw new UsageError(USAGE);
+      const timeoutRaw = one("--timeout-ms");
+      const timeoutMs = timeoutRaw !== undefined ? Number(timeoutRaw) : undefined;
+      if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1))
+        throw new UsageError("--timeout-ms must be a positive integer");
+      const records = await Promise.all(
+        recordPaths.map(async (p) =>
+          dependencies.readRecord
+            ? await dependencies.readRecord(p)
+            : parseRecord(await readFile(p)),
+        ),
+      );
+      const summary = await replayRecords(
+        records,
+        {
+          anchor: await anchor(),
+          at: now(),
+          repo: one("--repo"),
+          head: one("--head"),
+          image: one("--image"),
+          contractHash: one("--contract-hash"),
+          headDir,
+          baseDir: one("--base-dir"),
+          outDir: one("--out-dir"),
+          timeoutMs,
+          env: context.env,
+          replayUrl: one("--replay-url"),
+          workflowRunId: one("--workflow-run-id"),
+          workflowJobId: one("--workflow-job-id"),
+        },
+        {
+          runCommand: dependencies.runCommand,
+          now,
+        },
+      );
+      return summary.ok
+        ? success(summary)
+        : failure("proof replay failed", 1, summary);
     }
     if (args[0] !== "run") throw new UsageError(USAGE);
     const options = parseRun(args);

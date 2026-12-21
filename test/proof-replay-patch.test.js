@@ -1,0 +1,77 @@
+// @ts-check
+import { describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parse } from "yaml";
+
+const ROOT = process.cwd();
+const PATCH_DIR = join(ROOT, "patches/proof-replay");
+const LANDED_WORKFLOW = join(ROOT, ".github/workflows/proof-replay.yml");
+const LANDED_CONFIG = join(ROOT, "rules/proof-replay.json");
+
+function assertReplayWorkflowInvariants(text) {
+  const wf = parse(text);
+  expect(wf).toBeTruthy();
+  expect(wf.on).toHaveProperty("workflow_dispatch");
+  expect(wf.on).toHaveProperty("workflow_run");
+  expect(wf.on?.pull_request_target).toBeUndefined();
+  expect(wf.permissions?.contents).toBe("read");
+  expect(wf.permissions?.checks).toBe("read");
+  expect(wf.permissions?.["pull-requests"]).toBe("read");
+  expect(text).toContain("persist-credentials: false");
+  expect(text).toContain("--network none");
+  expect(text).toContain("--read-only");
+  expect(text).toContain("--tmpfs");
+  expect(text).toContain("SDLC_REPLAY_URL");
+  // Pinned action SHAs, never floating tags
+  expect(text).not.toMatch(/uses:\s+actions\/checkout@v\d+/);
+  // No write permissions
+  expect(text).not.toMatch(/contents:\s*write/);
+  expect(text).not.toMatch(/pull-requests:\s*write/);
+}
+
+describe("patches/proof-replay bundle", () => {
+  it("contains README, workflow template, runner, verifier, and default-off config template", async () => {
+    for (const file of [
+      "README.md",
+      "proof-replay.yml.txt",
+      "run-proof-replay.mjs.txt",
+      "gate-replay-verify.mjs.txt",
+      "proof-replay.config.json.template",
+    ]) {
+      expect(existsSync(join(PATCH_DIR, file)), `missing ${file}`).toBe(true);
+    }
+
+    const readme = await readFile(join(PATCH_DIR, "README.md"), "utf8");
+    expect(readme).toContain(".github/workflows/proof-replay.yml");
+    expect(readme).toContain("rules/proof-replay.json");
+    expect(readme).toContain("enabled");
+  });
+
+  it("workflow template meets trusted replay security invariants", async () => {
+    const text = await readFile(join(PATCH_DIR, "proof-replay.yml.txt"), "utf8");
+    assertReplayWorkflowInvariants(text);
+  });
+
+  it("config template defaults to enabled: false so landing does not break open PRs", async () => {
+    const cfg = JSON.parse(
+      await readFile(join(PATCH_DIR, "proof-replay.config.json.template"), "utf8"),
+    );
+    expect(cfg.v).toBe(1);
+    expect(cfg.enabled).toBe(false);
+    expect(cfg.workflowPath).toBe(".github/workflows/proof-replay.yml");
+  });
+
+  it("stays valid after landing: asserts landed workflow and config when present", async () => {
+    if (existsSync(LANDED_WORKFLOW)) {
+      assertReplayWorkflowInvariants(await readFile(LANDED_WORKFLOW, "utf8"));
+    }
+    if (existsSync(LANDED_CONFIG)) {
+      const cfg = JSON.parse(await readFile(LANDED_CONFIG, "utf8"));
+      expect(cfg.v).toBe(1);
+      expect(typeof cfg.enabled).toBe("boolean");
+      expect(cfg.workflowPath).toBe(".github/workflows/proof-replay.yml");
+    }
+  });
+});

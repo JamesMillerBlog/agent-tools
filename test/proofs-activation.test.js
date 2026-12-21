@@ -1,0 +1,89 @@
+import { describe, it, expect } from 'vitest'
+import { mkdtemp, cp, readFile, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { loadEnrollment, snapshotDigest } from '../src/lib/proof-transport.js'
+
+const ROOT = new URL('../', import.meta.url).pathname
+const BUNDLE = join(ROOT, 'patches/proofs-activation')
+const BASE = 'eca277cda433653868f028218bb609a4ea385df5'
+const DIGEST = `sha256:${'123456789abcdef0'.repeat(4)}` // DRY-RUN ONLY, not published evidence.
+
+// Unit tests never apply an admin patch. verify-bundle.mjs owns the explicit scratch landing.
+describe('proof activation bundle', () => {
+  it('fills only added pins and bundled image.lock, is idempotent, and summarizes changes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'proof-fill-'))
+    try {
+      await cp(BUNDLE, dir, { recursive: true })
+      const fill = () => spawnSync(process.execPath, [join(dir, 'fill-digest.mjs'), DIGEST], { encoding: 'utf8' })
+      const before = await readFile(join(dir, 'gate.patch'), 'utf8')
+      const enrollmentBefore = await readFile(join(dir, '.sdlc/proof-enrollment.json'), 'utf8')
+      const snapshotLines = text => text.split('\n').filter(line => line.includes('snapshotDigest'))
+      expect(before).toMatch(/\+digest: sha256:(?:PROOFS_ACTIVATION_DIGEST|[a-f0-9]{64})/)
+      const first = fill()
+      expect(first.status, first.stderr).toBe(0)
+      expect(first.stdout).toMatch(/gate.patch/)
+      expect(first.stdout).toMatch(/image.lock/)
+      const after = await readFile(join(dir, 'gate.patch'), 'utf8')
+      expect(after).not.toContain('sha256:PROOFS_ACTIVATION_DIGEST')
+      expect(snapshotLines(after)).toEqual(snapshotLines(before))
+      expect(await readFile(join(dir, '.sdlc/proof-enrollment.json'), 'utf8')).toBe(enrollmentBefore)
+      expect(after.split('\n').filter(line => line.startsWith('-'))).toEqual(before.split('\n').filter(line => line.startsWith('-')))
+      expect(after).toContain(`+digest: ${DIGEST}`)
+      expect(await readFile(join(dir, 'image.lock'), 'utf8')).toBe(`digest: ${DIGEST}\n`)
+      const second = fill()
+      expect(second.status, second.stderr).toBe(0)
+      expect(second.stdout).toMatch(/unchanged/)
+      expect(await readFile(join(dir, 'gate.patch'), 'utf8')).toBe(after)
+      // Exercise unresolved template input even when delivered bundle is already filled.
+      for (const name of ['gate.patch', 'gate.yml.txt', 'image.lock']) {
+        const path = join(dir, name)
+        await writeFile(path, (await readFile(path, 'utf8')).replaceAll(DIGEST, 'sha256:PROOFS_ACTIVATION_DIGEST'))
+      }
+      expect(fill().status).toBe(0)
+      expect(await readFile(join(dir, 'gate.patch'), 'utf8')).toBe(after)
+      const other = `sha256:${'fedcba9876543210'.repeat(4)}`
+      expect(spawnSync(process.execPath, [join(dir, 'fill-digest.mjs'), other], { encoding: 'utf8' }).status).toBe(0)
+      const repinned = await readFile(join(dir, 'gate.patch'), 'utf8')
+      expect(repinned).toContain(`+digest: ${other}`)
+      expect(snapshotLines(repinned)).toEqual(snapshotLines(before))
+      expect(await readFile(join(dir, '.sdlc/proof-enrollment.json'), 'utf8')).toBe(enrollmentBefore)
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it.each(['', 'sha256:PROOFS_ACTIVATION_DIGEST', 'sha256:IMAGE_LOCK_PENDING_T12', `sha256:${'0'.repeat(64)}`, `sha256:${'a'.repeat(64)}`, `sha256:${'A'.repeat(64)}`, `sha256:${'1'.repeat(63)}`, `sha256:${'1'.repeat(65)}`, 'not-a-digest'])('refuses malformed or placeholder digest %s without modifying bundle', async digest => {
+    const dir = await mkdtemp(join(tmpdir(), 'proof-refuse-'))
+    try {
+      await cp(BUNDLE, dir, { recursive: true })
+      const before = await readFile(join(dir, 'gate.patch'), 'utf8')
+      const result = spawnSync(process.execPath, [join(dir, 'fill-digest.mjs'), digest], { encoding: 'utf8' })
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toMatch(/digest/i)
+      expect(await readFile(join(dir, 'gate.patch'), 'utf8')).toBe(before)
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('uses full verbatim reviewed requirements and passes production enrollment and snapshot validation', async () => {
+    const text = await readFile(join(BUNDLE, '.sdlc/proof-enrollment.json'), 'utf8')
+    const policy = JSON.parse(text)
+    expect(Object.keys(policy).sort()).toEqual(['tickets', 'v'])
+    expect(Object.keys(policy.tickets).sort()).toEqual(['JAM-358', 'JAM-359'])
+    for (const [ticket, path, pattern, count] of [
+      ['JAM-359', 'docs/proofs-design.md', /REQ-PROOF-([1-7]): ([\s\S]*?)(?=\nREQ-PROOF-|\n\n)/g, 7],
+      ['JAM-358', 'docs/keith-computer-design.md', /## \d\. [^\n]*\((REQ-KEITH-0[1-5])\)\n\n([\s\S]*?)(?=\n## |$)/g, 5],
+    ]) {
+      const source = execFileSync('git', ['show', `${BASE}:${path}`], { cwd: ROOT, encoding: 'utf8' })
+      const requirements = Object.fromEntries([...source.matchAll(pattern)].map(match => [ticket === 'JAM-359' ? `REQ-PROOF-${match[1]}` : match[1], match[2].trimEnd()]))
+      expect(Object.keys(requirements)).toHaveLength(count)
+      expect(policy.tickets[ticket].requirements).toEqual(requirements)
+      expect(policy.tickets[ticket].source).toBe(`${path}@${BASE}`)
+      const loaded = await loadEnrollment({ cwd: ROOT, env: {} }, BASE, ticket, 'JamesMillerBlog/agent-tools', DIGEST, async () => text)
+      expect(loaded.identity.requirements).toEqual(requirements)
+      expect(loaded.identity.snapshotDigest).toBe(snapshotDigest(requirements))
+      const changed = structuredClone(policy)
+      changed.tickets[ticket].requirements[Object.keys(requirements)[0]] += ' tampered'
+      await expect(loadEnrollment({ cwd: ROOT, env: {} }, BASE, ticket, 'JamesMillerBlog/agent-tools', DIGEST, async () => JSON.stringify(changed))).rejects.toThrow(/digest/)
+    }
+  })
+})

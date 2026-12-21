@@ -1,0 +1,130 @@
+# Proof activation bundle — JAM-359 (Keith item 81)
+
+Inert admin bundle. No live protected file changes in this PR. Never merge as a worker.
+Patricia must review and land **all activated files in one push, after a full green run**.
+James's host-worker hold remains in force; no Keith/container-worker cutover is authorized.
+
+## Immutable source and image
+
+Base reviewed implementation: `eca277cda433653868f028218bb609a4ea385df5` (PR 83).
+Enrollment sources are that commit's `docs/proofs-design.md` (REQ-PROOF-1..7,
+complete verbatim paragraphs including wrapped lines) and `docs/keith-computer-design.md`
+(REQ-KEITH-01..05, complete numbered sections including tables/subsections). Both tickets
+in this handoff are enrolled: JAM-359 and JAM-358. A new ticket requires reviewed enrollment,
+not a PR-body declaration. Each `snapshotDigest` is exactly `snapshotDigest(requirements)`
+from `src/lib/proof-transport.js` (canonical recursively sorted requirement map). Do not
+replace snapshot digests with image digests.
+
+Patricia supplied published multi-arch image from the same main commit:
+
+```text
+ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
+```
+
+Publication, multi-arch and smoke evidence belong to the image builder; syntax validation
+here is not registry verification. This image cannot embed its own digest. Trusted workflow
+runtime digest and trusted-base image.lock are compared by the runtime loader.
+
+## Files and exact parameter
+
+- `gate.patch`: complete atomic admin patch, including CI wiring, host provisioning,
+  reusable workflow, caller `actions: read`, image.lock, enrollment and landed tests.
+- `gate.yml.txt`, `image.lock`, `.sdlc/proof-enrollment.json`: readable bundle copies;
+  the patch already installs them. Do **not** copy them separately after applying.
+- `fill-digest.mjs`: dependency-free Node script, only modifies these bundle files.
+  Exact template token: **`sha256:PROOFS_ACTIVATION_DIGEST`**. This bundle is already
+  filled with Patricia's published digest above; re-running the command is idempotent.
+  Both tokenized and filled patches passed `git apply --check` before publication.
+  Replaces only exact
+  workflow `SDLC_PROOF_IMAGE`/`PROOF_IMAGE` pins and image.lock digest additions,
+  plus existing grant producer/recheck image pins and their desired-state fixtures;
+  never deleted/context patch lines or enrollment snapshots. Shared image.lock consumers
+  remain aligned rather than weakening grant workflow assertions. Prints per-file pin changes,
+  supports idempotent fill/re-pin, rejects malformed and repeated-character placeholder
+  digests before writing. It does not prove a digest exists or contains approved code.
+- `landed.test.js.txt`: source of new `test/proofs-activation-landed.test.js` installed
+  by the patch. It asserts installed policy, not the ability to apply an already landed patch.
+- `verify-bundle.mjs`: explicit admin verifier, clones local `main` into a fresh temporary
+  checkout, copies this inert bundle plus unit tests, checks the unfilled patch, fills only
+  the scratch bundle, checks/applies it and runs `npx vitest run` offline. Every subprocess
+  exit code is printed. Needs this checkout's installed `node_modules` (`npm ci --offline`
+  where cache is populated). No host write credential used. `--keep` retains scratch for review.
+
+## Exact admin commands / apply order
+
+First merge this inert PR through normal human review; then Patricia alone, in a clean
+reviewed **admin** checkout of current main (not a worker checkout):
+
+```sh
+npm ci --offline --ignore-scripts
+node patches/proofs-activation/verify-bundle.mjs --base main --digest sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
+node patches/proofs-activation/fill-digest.mjs sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
+git apply --check patches/proofs-activation/gate.patch
+git apply patches/proofs-activation/gate.patch
+npx vitest run
+git diff --check
+git diff --stat
+```
+
+Only after **every** command exits zero: review the complete diff, commit and push all
+activated files atomically using Patricia's separately authorized admin procedure. Do not
+apply the legacy `patches/proofs/gate.patch` as well. No partial workflow-only landing.
+If current main drift prevents application or any test fails, stop; regenerate/review the
+bundle against that main. Do not weaken assertions or force an apply.
+
+Dry-run alternative, **not production/image proof**:
+
+```sh
+node patches/proofs-activation/verify-bundle.mjs --base main --dry-run
+```
+
+This uses fixed valid-shaped dummy `sha256:123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0`
+only in disposable scratch. It never fills the committed bundle or activates production.
+`--apply-only` is limited to focused patch-application checks and explicitly skips the full suite.
+
+## Same-push tests / deployment boundary
+
+Patch promotes gate REQ-PROOF-4..6 expected-red cases and missing-proof control to ordinary
+landed assertions; isolates unrelated legacy CI/requires fixtures; updates workflow-layout
+and live-event tests; adds real-loader/installed-pin assertions. No active test git-applies
+this bundle. Explicit scratch verifier is an admin command, not an always-running test.
+
+REQ-PROOF-7 remains an enrolled requirement, **not implemented enforcement**: existing scope
+spec cases remain expected failures. Command-prefix allowlisting is not predeclared file-scope
+validation. Activation does not prove all seven requirements; missing successful scope proof
+must remain failing, never silently removed from enrollment. Dedicated scope implementation
+is still required. Existing agent-readable signer is not isolated machine-only authority;
+trusted matching replay is required. No archival receipt or private artifact transport claimed.
+
+After activation, trusted host recipe needs `SDLC_PROOF_TICKET=JAM-359` (or JAM-358) to
+provision enrollment from default-branch base before worker import. Existing recordings must
+be regenerated against new head, base and approved image. Every consumer workflow needs
+reviewed `actions: read`; this bundle updates this repo's self caller only. Admin must select
+activation ref and coordinate reruns. Do not treat old prose or DEMO-ONLY records as production
+proofs: gate explicitly rejects demo origin. Image signing key remains private to recorder;
+no operator should inspect or print keys/tokens.
+
+## PR Artifacts demonstration
+
+DEMO-ONLY requirement snapshot for this activation PR (not production enrollment):
+
+- REQ-ACTIVATION-01: fill-digest validates/rewrites idempotently and refuses bad digests.
+- REQ-ACTIVATION-02: enrollment file passes the real loader with the real snapshotDigest check.
+- REQ-ACTIVATION-03: bundle applies cleanly on a temp copy of main.
+
+Focused deterministic commands are `node patches/proofs-activation/check.mjs fill`,
+`node patches/proofs-activation/check.mjs enrollment`, and
+`node patches/proofs-activation/check.mjs bundle`. The last uses a dummy valid-shaped
+scratch digest and does not run the full suite; full landed verification is separate.
+
+This PR records focused checks for its own activation requirements using the merged recorder
+inside a recipe container with coordinator-approved **DEMO-ONLY** context. That context is
+not trusted-base production enrollment and must have `demoOnly: true`; labels must say so.
+`sdlc pr open` receives machine JSON records plus one human proof Markdown and generates
+`summary-<pr>.md`. The publish job uses main's merged tools, so that summary appears unfenced
+at the top of the real **PR Artifacts** report. Recording PASS with replay PENDING is not
+production gate PASS. See PR body/proof for actual PR number, checks and publication result.
+
+Docs-only policy: root Markdown or `docs/**/*.md` only, nonempty regular-file diff, no
+code/workflow/test/config, trusted rename/mode inspection. This PR changes scripts/tests
+and is **not exempt**.

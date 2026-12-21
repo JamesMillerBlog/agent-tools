@@ -1,0 +1,63 @@
+# ADMIN REPLACEMENT for .github/workflows/gate.yml, not active from this file.
+# Workflow image pins and image.lock are filled together by fill-digest.mjs.
+name: 'SDLC gate'
+on:
+  workflow_call:
+    inputs:
+      test-command:
+        description: 'Trusted reviewed caller command, never PR body'
+        type: string
+        default: ''
+      node-version:
+        type: string
+        default: '22'
+permissions:
+  actions: read
+  contents: read
+  packages: read
+  pull-requests: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SDLC_PROOF_IMAGE: 'sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
+      PROOF_IMAGE: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
+    steps:
+      - name: 'Check out caller repository (data only until validated)'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 'Select Node.js version'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: 'Extract trusted gate and replay launcher from approved image, never PR code'
+        env:
+          PACKAGE_READ_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+        run: |
+          set -eu
+          printf '%s' "$PACKAGE_READ_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker pull "$PROOF_IMAGE"
+          tools="$RUNNER_TEMP/sdlc-trusted"
+          mkdir -p "$tools"
+          id=$(docker create --entrypoint /bin/true "$PROOF_IMAGE")
+          trap 'docker rm -f "$id" >/dev/null 2>&1 || true; docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker cp "$id:/opt/agent-tools/." "$tools/"
+          docker cp "$id:/usr/local/bin/gitleaks" "$tools/gitleaks"
+          docker rm "$id"
+          printf '%s\n' "$tools" >> "$GITHUB_PATH"
+      - name: 'Read live PR metadata with read-only token; token not given to replay'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json
+        run: node "$RUNNER_TEMP/sdlc-trusted/bin/proof-live-event.mjs"
+      - name: 'Replay signed requirements in credential-free network-disabled sandbox and aggregate gate'
+        env:
+          SDLC_TEST_COMMAND: ${{ inputs.test-command }}
+          GH_TOKEN: ${{ github.token }}
+          LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json
+        run: GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" node "$RUNNER_TEMP/sdlc-trusted/bin/sdlc" ci gate

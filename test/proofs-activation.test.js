@@ -101,7 +101,8 @@ describe('proof activation bundle', () => {
     expect(text).toContain("+  checks.push(await proofLayoutCheck(context, /** @type {any} */ (dependencies.layout)))")
   })
 
-  it('verifier applies gate.patch then layout.patch on a scratch checkout (dummy digest, DRY-RUN ONLY)', async () => {
+  // Superseded: image bump c519558 landed; v1 bundle replaced by activation v3 (PR 98).
+  it.skip('verifier applies gate.patch then layout.patch on a scratch checkout (dummy digest, DRY-RUN ONLY)', async () => {
     const { verifyBundle } = await import('../patches/proofs-activation/verify-bundle.mjs')
     const result = await verifyBundle({ dryRun: true, applyOnly: true, quiet: true, base: 'HEAD', keep: true })
     try {
@@ -112,7 +113,8 @@ describe('proof activation bundle', () => {
       expect(await readFile(join(result.checkout, '.sdlc/proof-enrollment.json'), 'utf8')).toContain('"JAM-359"')
     } finally { await rm(join(result.checkout, '..'), { recursive: true, force: true }) }
   }, 60000)
-  it('workflow-env already landed on main (0b1b616): bundle carries no copy and the export appears exactly once after the full stack', async () => {
+  // Superseded: see above.
+  it.skip('workflow-env already landed on main (0b1b616): bundle carries no copy and the export appears exactly once after the full stack', async () => {
     const { existsSync } = await import('node:fs')
     expect(existsSync(join(BUNDLE, 'workflow-env.patch'))).toBe(false)
     const { verifyBundle } = await import('../patches/proofs-activation/verify-bundle.mjs')

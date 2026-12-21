@@ -16,7 +16,8 @@ const PINNED_FILES = [
 ]
 
 describe('image-bump-7e17860 admin patch (JAM-349)', () => {
-  it('applies cleanly on a scratch checkout of HEAD, replaces each pin exactly once, and changes nothing else', async () => {
+  // Landed on main as c519558: the patch no longer applies to HEAD by design.
+  it.skip('applies cleanly on a scratch checkout of HEAD, replaces each pin exactly once, and changes nothing else', async () => {
     const scratch = await mkdtemp(join(tmpdir(), 'image-bump-'))
     const repo = join(scratch, 'repo')
     try {
@@ -51,7 +52,8 @@ describe('image-bump-7e17860 admin patch (JAM-349)', () => {
     }
   })
 
-  it.skipIf(process.env.SDLC_BUMP_SUITE_CHILD === '1')(
+  // Landed on main as c519558.
+  it.skip(
     'keeps the full npm test suite green after applying image-bump.patch on a scratch checkout of HEAD',
     async () => {
       const scratch = await mkdtemp(join(tmpdir(), 'image-bump-suite-'))

@@ -1,0 +1,31 @@
+diff --git a/src/commands/ci.js b/src/commands/ci.js
+index a625404..c6a9715 100644
+--- a/src/commands/ci.js
++++ b/src/commands/ci.js
+@@ -9,6 +9,7 @@ import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
+ import { checkBody } from '../lib/pr-body.js'
+ import { evaluateRequires, parseRequires } from '../lib/requires.js'
+ import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
++import { proofLayoutCheck } from '../lib/proof-layout-gate.js'
+ 
+ const exec = promisify(execFile)
+ 
+@@ -209,8 +210,9 @@ async function bodyCheck(context) {
+  * S0 marker semantics: exact v1 literal anywhere in body; duplicates harmless.
+  * @param {string[]} args
+  * @param {import('../cli.js').CommandContext} context
++ * @param {{layout?: object}} [dependencies] injected seams for tests
+  */
+-export async function run(args, context) {
++export async function run(args, context, dependencies = {}) {
+   if (args.length !== 1 || args[0] !== 'gate') return failure('usage: sdlc ci gate [--json]', 2)
+   /** @type {{name: string, status: string, message: string}[]} */
+   const checks = []
+@@ -231,6 +233,7 @@ export async function run(args, context) {
+   checks.push(await secretsCheck(context))
+   checks.push(...await requiresChecks(context))
+   checks.push(await bodyCheck(context))
++  checks.push(await proofLayoutCheck(context, /** @type {any} */ (dependencies.layout)))
+ 
+   const command = context.env.SDLC_TEST_COMMAND || ''
+   if (!command.trim()) {

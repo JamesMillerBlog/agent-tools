@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { canonical } from '../src/lib/proof-record.js'
 
 const script = new URL('../bin/publish-pr-artifacts.sh', import.meta.url).pathname
 const URL_OK = 'https://github.com/owner/repo/pull/7'
@@ -187,5 +188,103 @@ describe('JAM-355 PR artifact publisher', () => {
     expect(text).toMatch(/^name: /m)
     expect(text).toMatch(/^jobs:\n  publish:\n/m)
     expect(text).not.toContain('\t')
+  })
+})
+
+// REQ-PROOF-8: one generated artifact per requirement; the publisher never trusts hand-written layout.
+describe('REQ-PROOF-8 per-requirement artifacts', () => {
+  const REPLAY = 'https://github.com/owner/repo/actions/runs/555/job/777#step:6:1'
+  const COMMIT = 'c'.repeat(40)
+  /** @param {string} id @param {any} [over] */
+  const rec = (id, over = {}) => ({
+    v: 1,
+    requirement: { id, text: `Plain words for ${id}` },
+    claim: `claim for ${id}`,
+    repo: 'owner/repo', head: HEAD, image: `sha256:${'b'.repeat(64)}`, createdAt: 1800000000000,
+    command: { argv: ['node', 'check.mjs'], cwd: '.' },
+    result: { exitCode: 0, signal: null, stdout: 'ok\n', stderr: '', truncated: false, status: 'PASS', assertions: [{ field: 'exitCode', expected: 0, actual: 0, pass: true }] },
+    presentation: { evidence: ['it ran'], whyItProves: 'because it ran. Not covered: others.', notCovered: 'others', sources: [{ path: 'src/a.js', start: 1, end: 2 }], media: [], visual: false, expectedFail: false },
+    cert: {}, sig: 's',
+    ...over,
+  })
+  const env = { SDLC_REPLAY_URL: REPLAY, SDLC_PROOFS_COMMIT: COMMIT }
+  const calls = async () => (await gh()).split('\n').filter(Boolean)
+
+  it('publishes a separate named artifact per requirement, generated from the record', async () => {
+    await writeFile(join(proofs, 'rec-1.json'), canonical(rec('REQ-PROOF-1')))
+    await writeFile(join(proofs, 'rec-2.json'), canonical(rec('REQ-PROOF-2')))
+    const result = run([URL_OK, HEAD, proofs], env)
+    expect(result.status).toBe(0)
+    const publishes = (await calls()).filter(line => line.includes('pr-artifact publish'))
+    expect(publishes.filter(line => line.includes('--name REQ-PROOF-1 Plain words for REQ-PROOF-1 '))).toHaveLength(1)
+    expect(publishes.filter(line => line.includes('--name REQ-PROOF-2 Plain words for REQ-PROOF-2 '))).toHaveLength(1)
+    expect(publishes.every(line => line.includes(`--commit ${HEAD}`))).toBe(true)
+  })
+  it('each artifact has the 7-part layout with the trusted replay link and a head permalink', async () => {
+    await writeFile(join(proofs, 'rec-1.json'), canonical(rec('REQ-PROOF-1')))
+    expect(run([URL_OK, HEAD, proofs], env).status).toBe(0)
+    const report = await readFile(join(root, 'report.md'), 'utf8')
+    expect(report.split('\n')[0]).toBe('# REQ-PROOF-1: claim for REQ-PROOF-1')
+    expect(report).toContain('## Where to check')
+    expect(report).toContain(REPLAY)
+    expect(report).toContain(`https://github.com/owner/repo/blob/${HEAD}/src/a.js#L1-L2`)
+    expect(report).toContain(`https://github.com/owner/repo/blob/${COMMIT}/7/rec-1.json`)
+  })
+  it('without a replay URL the artifact says PENDING instead of inventing a link', async () => {
+    await writeFile(join(proofs, 'rec-1.json'), canonical(rec('REQ-PROOF-1')))
+    expect(run([URL_OK, HEAD, proofs], { SDLC_PROOFS_COMMIT: COMMIT }).status).toBe(0)
+    expect(await readFile(join(root, 'report.md'), 'utf8')).toContain('PENDING')
+  })
+  it('refuses an untrusted replay URL: exit 1, nothing published', async () => {
+    await writeFile(join(proofs, 'rec-1.json'), canonical(rec('REQ-PROOF-1')))
+    const result = run([URL_OK, HEAD, proofs], { SDLC_REPLAY_URL: 'https://github.com/evil/repo/actions/runs/1/job/2#step:1:1' })
+    expect(result.status).toBe(1)
+    expect(await gh()).toBe('')
+  })
+  it('a record missing a layout field fails generation: exit 1, nothing published, no content echoed', async () => {
+    await writeFile(join(proofs, 'rec-1.json'), canonical(rec('REQ-PROOF-1')))
+    const bad = rec('REQ-PROOF-2')
+    delete bad.presentation.whyItProves
+    await writeFile(join(proofs, 'rec-2.json'), canonical(bad))
+    const result = run([URL_OK, HEAD, proofs], env)
+    expect(result.status).toBe(1)
+    expect(await gh()).toBe('')
+    expect(result.stderr + result.stdout).not.toContain('claim for REQ-PROOF-2')
+  })
+  it('a record for another repo or head fails closed', async () => {
+    await writeFile(join(proofs, 'rec-1.json'), canonical(rec('REQ-PROOF-1', { head: 'd'.repeat(40) })))
+    expect(run([URL_OK, HEAD, proofs], env).status).toBe(1)
+    expect(await gh()).toBe('')
+  })
+  it('hand-written Markdown never becomes a requirement artifact; media attach to their artifact', async () => {
+    const visual = rec('REQ-PROOF-1')
+    visual.presentation = { ...visual.presentation, visual: true, media: ['shot.png'] }
+    await writeFile(join(proofs, 'rec-1.json'), canonical(visual))
+    await writeFile(join(proofs, 'shot.png'), 'png')
+    await writeFile(join(proofs, 'REQ-PROOF-9.md'), '# fake\n**PASS**\n')
+    expect(run([URL_OK, HEAD, proofs], env).status).toBe(0)
+    const publishes = (await calls()).filter(line => line.includes('pr-artifact publish'))
+    const perReq = publishes.filter(line => line.includes('--name REQ-'))
+    expect(perReq).toHaveLength(1)
+    expect(perReq[0]).toContain(`--attach ${join(proofs, 'shot.png')}`)
+    expect(publishes.filter(line => line.includes('REQ-PROOF-9'))).toHaveLength(0)
+    expect(await readFile(join(root, 'report.md'), 'utf8')).toBeDefined()
+  })
+  it('a missing declared media file fails closed', async () => {
+    const visual = rec('REQ-PROOF-1')
+    visual.presentation = { ...visual.presentation, visual: true, media: ['shot.png'] }
+    await writeFile(join(proofs, 'rec-1.json'), canonical(visual))
+    expect(run([URL_OK, HEAD, proofs], env).status).toBe(1)
+    expect(await gh()).toBe('')
+  })
+  it('deletes the stale legacy single artifact once per-requirement artifacts exist', async () => {
+    await writeFile(join(proofs, 'rec-1.json'), canonical(rec('REQ-PROOF-1')))
+    expect(run([URL_OK, HEAD, proofs], env).status).toBe(0)
+    expect((await calls()).some(line => line.startsWith(`pr-artifact delete ${URL_OK} --name sdlc-proofs`))).toBe(true)
+  })
+  it('does not use the fenced sdlc-proofs layout for records', async () => {
+    await writeFile(join(proofs, 'rec-1.json'), canonical(rec('REQ-PROOF-1')))
+    expect(run([URL_OK, HEAD, proofs], env).status).toBe(0)
+    expect((await calls()).filter(line => line.includes('publish') && line.includes('--name sdlc-proofs'))).toHaveLength(0)
   })
 })

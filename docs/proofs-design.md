@@ -364,3 +364,12 @@ PENDING is not gate PASS. Upload only privacy-approved machine record and render
 Acceptance scope is unit-level CLI/gate/render contract only. It does not establish real
 container signer isolation, full trusted requirement enrollment, GitHub artifact provenance,
 main evidence retrieval or secure replay sandbox; build and admin rollout must prove those.
+
+## REQ-PROOF-8: layout enforced by tools
+
+James's rule: the proof layout is generated and checked by tools, never agent convention.
+
+- `sdlc proof run` requires `--claim`, `--evidence` (repeatable), `--why`, `--not-covered`, `--source path#Lx-Ly` (repeatable), and takes `--media name` (visual proofs) and `--expected-fail true` (a wrapped exit-zero check asserting an inner failure). These are signed into the record as `presentation`. Expected-exit-nonzero is still refused.
+- Added after recording by trusted code, never by the agent: source permalinks at the head SHA, signed-record link and digest, CI replay run + job-step URL (PENDING when absent), time.
+- `bin/publish-pr-artifacts.sh` calls `bin/render-proof-artifacts.mjs`: one artifact per requirement, `gh pr-artifact publish --name "<REQ-ID short title>"`, 7 parts, verdict first (PASS / FAIL / EXPECTED FAIL). PR body gets only a small index (ID, verdict, link). Hand-written Markdown never becomes a requirement artifact.
+- Gate: `patches/proof-layout/` (admin patch). See its README.

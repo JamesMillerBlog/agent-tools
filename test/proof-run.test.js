@@ -20,6 +20,20 @@ const cert = issueCert({
   now: NOW,
 });
 
+// REQ-PROOF-8: every recording must carry the layout fields; the tool renders them later.
+const LAYOUT_FLAGS = [
+  "--evidence",
+  "Ran the check; it exited 0.",
+  "--evidence",
+  "stdout named the model.",
+  "--why",
+  "The output names the model. It does not cover other host states.",
+  "--not-covered",
+  "Other host states and production enrollment.",
+  "--source",
+  "src/lib/model.js#L10-L20",
+];
+
 /** @param {{exitCode?: number, stdout?: string, signal?: string | null, privacyFailure?: boolean, signingAvailable?: boolean}} [options] */
 function fixture({
   exitCode = 0,
@@ -81,6 +95,7 @@ function fixture({
     "0",
     "--expect-stdout",
     "claude-sonnet-5-5 medium\n",
+    ...LAYOUT_FLAGS,
     "--",
     "node",
     "check-model.mjs",
@@ -334,4 +349,83 @@ describe("REQ-PROOF-1/2/3: machine-recorded requirement proof", () => {
       expect(result.errors.join(" ")).toMatch(/signature/);
     },
   );
+});
+
+describe("REQ-PROOF-8: layout fields are required at recording time", () => {
+  /** @param {string[]} flags @param {string} drop */
+  const without = (flags, drop) => {
+    const out = [];
+    for (let i = 0; i < flags.length; i += 2)
+      if (flags[i] !== drop) out.push(flags[i], flags[i + 1]);
+    return out;
+  };
+  it.each(["--evidence", "--why", "--not-covered", "--source"])(
+    "refuses a run without %s with exit 2 before any I/O",
+    async (flag) => {
+      const f = fixture();
+      const args = [
+        ...f.args.slice(0, f.args.indexOf("--evidence")),
+        ...without(LAYOUT_FLAGS, flag),
+        ...f.args.slice(f.args.indexOf("--")),
+      ];
+      const result = await f.invoke(args);
+      expect(result.exitCode).toBe(2);
+      expect(result.errors.join(" ")).toContain(flag);
+      expect(f.runCommand).not.toHaveBeenCalled();
+      expect(f.writeRecord).not.toHaveBeenCalled();
+    },
+  );
+  it("refuses a missing --claim (no generated default claim)", async () => {
+    const f = fixture();
+    const at = f.args.indexOf("--claim");
+    const args = [...f.args.slice(0, at), ...f.args.slice(at + 2)];
+    const result = await f.invoke(args);
+    expect(result.exitCode).toBe(2);
+    expect(result.errors.join(" ")).toContain("--claim");
+  });
+  it("signs the presentation block into the record", async () => {
+    const f = fixture();
+    const result = await f.invoke();
+    expect(result.exitCode).toBe(0);
+    expect(result.data.record.presentation).toEqual({
+      evidence: ["Ran the check; it exited 0.", "stdout named the model."],
+      whyItProves: "The output names the model. It does not cover other host states.",
+      notCovered: "Other host states and production enrollment.",
+      sources: [{ path: "src/lib/model.js", start: 10, end: 20 }],
+      media: [],
+      visual: false,
+      expectedFail: false,
+    });
+    expect((await f.verify(result.data.path)).exitCode).toBe(0);
+  });
+  it("--media makes the proof visual; --expected-fail is recorded", async () => {
+    const f = fixture();
+    const at = f.args.indexOf("--");
+    const result = await f.invoke([
+      ...f.args.slice(0, at),
+      "--media",
+      "shot.png",
+      "--expected-fail",
+      "true",
+      ...f.args.slice(at),
+    ]);
+    expect(result.exitCode).toBe(0);
+    expect(result.data.record.presentation).toMatchObject({
+      media: ["shot.png"],
+      visual: true,
+      expectedFail: true,
+    });
+  });
+  it("rejects a bad source spec and an unsafe media name", async () => {
+    for (const extra of [
+      ["--source", "../x.js#L1-L2"],
+      ["--source", "a.js"],
+      ["--media", "x.html"],
+    ]) {
+      const f = fixture();
+      const at = f.args.indexOf("--");
+      const result = await f.invoke([...f.args.slice(0, at), ...extra, ...f.args.slice(at)]);
+      expect(result.exitCode).toBe(2);
+    }
+  });
 });

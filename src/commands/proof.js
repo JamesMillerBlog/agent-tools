@@ -25,6 +25,7 @@ import {
   runCommand,
 } from "../lib/proof-runtime.js";
 import { renderArtifacts } from "../lib/proof-summary.js";
+import { presentationProblems } from "../lib/proof-layout.js";
 
 const USAGE =
   "usage: sdlc proof run --req REQ-ID [--claim text] [--expect-exit 0] [--expect-stdout text] -- command [args] | verify --record file | summary --record file";
@@ -35,40 +36,74 @@ function parseRun(args) {
   if (split < 0) throw new UsageError(USAGE);
   const flags = args.slice(1, split);
   const argv = args.slice(split + 1);
+  const REPEAT = ["--evidence", "--source", "--media"];
+  const SINGLE = [
+    "--req",
+    "--claim",
+    "--expect-exit",
+    "--expect-stdout",
+    "--why",
+    "--not-covered",
+    "--expected-fail",
+  ];
+  /** @type {Map<string,string[]>} */
   const values = new Map();
   for (let i = 0; i < flags.length; i += 2) {
     const flag = flags[i];
     if (
-      !["--req", "--claim", "--expect-exit", "--expect-stdout"].includes(
-        flag,
-      ) ||
-      values.has(flag) ||
+      ![...SINGLE, ...REPEAT].includes(flag) ||
+      (!REPEAT.includes(flag) && values.has(flag)) ||
       flags[i + 1] === undefined
     )
       throw new UsageError(
         flag === "--req" ? "exactly one requirement required" : USAGE,
       );
-    values.set(flag, flags[i + 1]);
+    values.set(flag, [...(values.get(flag) ?? []), flags[i + 1]]);
   }
-  const req = values.get("--req") ?? "";
+  const one = (/** @type {string} */ flag) => values.get(flag)?.[0];
+  const req = one("--req") ?? "";
   if (!REQ_ID.test(req))
     throw new UsageError("exactly one requirement required");
   if (!validArgv(argv))
     throw new UsageError("proof requires safe shell-free command argv");
   // Expected nonzero cannot launder negative tests into successful evidence.
-  if (values.has("--expect-exit") && values.get("--expect-exit") !== "0")
+  if (values.has("--expect-exit") && one("--expect-exit") !== "0")
     throw new UsageError(
       "expected exit must be zero; wrap negative assertions in an exit-zero check",
     );
-  const claim = values.get("--claim") ?? `${argv.join(" ")} exits 0`;
+  // REQ-PROOF-8: layout facts are mandatory; the tool renders them, agents never hand-write them.
+  for (const flag of ["--claim", "--evidence", "--why", "--not-covered", "--source"])
+    if (!values.has(flag))
+      throw new UsageError(`${flag} is required (proof layout is enforced by tools)`);
+  const claim = /** @type {string} */ (one("--claim"));
+  const expectStdout = one("--expect-stdout");
   if (
     !claim.trim() ||
     Buffer.byteLength(claim) > 8192 ||
-    (values.has("--expect-stdout") &&
-      Buffer.byteLength(values.get("--expect-stdout")) > 65536)
+    (expectStdout !== undefined && Buffer.byteLength(expectStdout) > 65536)
   )
     throw new UsageError("claim or expectation invalid");
-  return { req, argv, claim, stdout: values.get("--expect-stdout") };
+  const sources = (values.get("--source") ?? []).map((spec) => {
+    const m = /^([^#]+)#L(\d+)-L(\d+)$/.exec(spec);
+    if (!m) throw new UsageError("--source must be path#Lstart-Lend");
+    return { path: m[1], start: Number(m[2]), end: Number(m[3]) };
+  });
+  const media = values.get("--media") ?? [];
+  const expectedFail = one("--expected-fail");
+  if (expectedFail !== undefined && !["true", "false"].includes(expectedFail))
+    throw new UsageError("--expected-fail must be true or false");
+  const presentation = {
+    evidence: values.get("--evidence") ?? [],
+    whyItProves: /** @type {string} */ (one("--why")),
+    notCovered: /** @type {string} */ (one("--not-covered")),
+    sources,
+    media,
+    visual: media.length > 0,
+    expectedFail: expectedFail === "true",
+  };
+  const problems = presentationProblems(presentation);
+  if (problems.length) throw new UsageError(`proof layout invalid: ${problems.join("; ")}`);
+  return { req, argv, claim, stdout: expectStdout, presentation };
 }
 /** Dependency injection is for synthetic tests; production identity is fixed tmpfs metadata.
  * @param {string[]} args @param {import('../cli.js').CommandContext} context
@@ -156,6 +191,7 @@ export async function run(args, context, dependencies = {}) {
       canonical({
         ...metadata,
         argv: options.argv,
+        presentation: options.presentation,
         expected: options.stdout ?? "",
       }),
     );
@@ -182,6 +218,7 @@ export async function run(args, context, dependencies = {}) {
       v: 1,
       ...metadata,
       ...(enrollment ? { enrollment } : {}),
+      presentation: options.presentation,
       createdAt: at,
       command: { argv: options.argv, cwd: "." },
       result,

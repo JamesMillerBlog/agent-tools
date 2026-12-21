@@ -1,24 +1,25 @@
 diff --git a/src/commands/ci.js b/src/commands/ci.js
-index a0130c8..a765919 100644
+index 7adae00..51fadbc 100644
 --- a/src/commands/ci.js
 +++ b/src/commands/ci.js
-@@ -1,5 +1,6 @@
- // @ts-check
- import { proofChecks } from '../lib/proof-gate.js'
+@@ -11,6 +11,7 @@ import { checkBody } from '../lib/pr-body.js'
+ import { evaluateRequires, parseRequires } from '../lib/requires.js'
+ import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
+ import { proofLayoutCheck } from '../lib/proof-layout-gate.js'
 +import { scopeChecks } from '../lib/proof-scope.js'
- import { appendFile, readFile } from 'node:fs/promises'
- import { join } from 'node:path'
- import { execFile, spawn } from 'node:child_process'
-@@ -233,6 +234,7 @@ export async function run(args, context, dependencies = {}) {
-   checks.push(...await requiresChecks(context))
+ 
+ const exec = promisify(execFile)
+ 
+@@ -235,6 +236,7 @@ export async function run(args, context, dependencies = {}) {
    checks.push(await bodyCheck(context))
    checks.push(...await proofChecks(context, dependencies))
+   checks.push(await proofLayoutCheck(context, /** @type {any} */ (dependencies.layout)))
 +  checks.push(...await scopeChecks(context, dependencies))
  
    const command = context.env.SDLC_TEST_COMMAND || ''
    if (!command.trim()) {
 diff --git a/test/ci.test.js b/test/ci.test.js
-index d1bd583..6f43e97 100644
+index 550faae..e7060b3 100644
 --- a/test/ci.test.js
 +++ b/test/ci.test.js
 @@ -9,6 +9,7 @@ import { APP_LOGIN, createAttestation, generateKeyPair, issueCert } from '../src
@@ -30,7 +31,7 @@ index d1bd583..6f43e97 100644
  const container = generateKeyPair()
  vi.mock('../src/lib/attest.js', async importOriginal => ({ ...await importOriginal(), loadAnchor: async () => ca.publicB64 }))
 diff --git a/test/proof-gate.test.js b/test/proof-gate.test.js
-index 56669c7..7fe6c39 100644
+index 1368d72..9f5aa8f 100644
 --- a/test/proof-gate.test.js
 +++ b/test/proof-gate.test.js
 @@ -1,5 +1,6 @@
@@ -40,7 +41,7 @@ index 56669c7..7fe6c39 100644
  import { describe, expect, it, vi } from 'vitest'
  
  const state = vi.hoisted(() => ({ body: '', summary: '', paths: /** @type {string[]} */ ([]) }))
-@@ -258,7 +259,7 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
+@@ -260,7 +261,7 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
      return result
    }
  
@@ -49,7 +50,7 @@ index 56669c7..7fe6c39 100644
      const f = fixture({ scope: ALLOW, changes: [change('src/lib/a.js'), change('src/lib/deep/b.js', { status: 'A', oldMode: '000000' }), change('test/proof-gate.test.js')] })
      const result = await f.invoke()
      expect(result.exitCode).toBe(0)
-@@ -268,14 +269,14 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
+@@ -270,14 +271,14 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
      expect(f.loadScope).toHaveBeenCalledTimes(1)
    })
  
@@ -66,7 +67,7 @@ index 56669c7..7fe6c39 100644
      const f = fixture({ scope: null, changes: [change('.sdlc/scope/JAM-359.json', { status: 'A', oldMode: '000000' }), change('src/lib/a.js')] })
      const result = await failsScope(f)
      expect(scopeCheck(result).message).toMatch(/no allowed scope declared/)
-@@ -284,13 +285,13 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
+@@ -286,13 +287,13 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
      expect(f.loadScope).not.toHaveBeenCalledWith(expect.objectContaining({ head: expect.anything() }))
    })
  
@@ -82,7 +83,7 @@ index 56669c7..7fe6c39 100644
      const rename = (oldPath, path) => change(path, { status: 'R', oldPath })
      const inside = fixture({ scope: ALLOW, changes: [rename('src/lib/old.js', 'src/lib/new.js')] })
      expect((await inside.invoke()).exitCode).toBe(0)
-@@ -300,20 +301,20 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
+@@ -302,20 +303,20 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
      expect((await failsScope(entering)).data.checks.find(check => check.name === 'scope').message).toContain('rules/secret.txt')
    })
  
@@ -106,7 +107,7 @@ index 56669c7..7fe6c39 100644
      { label: 'symlink', newMode: '120000' }, { label: 'gitlink', newMode: '160000' }, { label: 'symlink replaced by file', oldMode: '120000', newMode: '100644' },
    ])('$label is refused even at an in-scope path', async ({ oldMode = '100644', newMode }) => {
      const f = fixture({ scope: ALLOW, changes: [change('src/lib/link', { oldMode, newMode })] })
-@@ -321,7 +322,7 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
+@@ -323,7 +324,7 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
      expect(scopeCheck(result).message).toMatch(/symlink|gitlink|non-regular/)
    })
  
@@ -115,7 +116,7 @@ index 56669c7..7fe6c39 100644
      { path: 'src/lib/../../rules/x.txt' }, { path: '../outside.txt' }, { path: '/etc/passwd' }, { path: 'src\\lib\\a.js' }, { path: 'src/lib/./a.js' },
    ])('changed path $path is refused as malformed', async ({ path }) => {
      const f = fixture({ scope: ALLOW, changes: [change(path)] })
-@@ -329,7 +330,7 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
+@@ -331,7 +332,7 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
      expect(scopeCheck(result).message).toMatch(/invalid path/)
    })
  
@@ -124,7 +125,7 @@ index 56669c7..7fe6c39 100644
      { entry: '**' }, { entry: 'src/**' }, { entry: 'src/*.js' }, { entry: '' }, { entry: '/' }, { entry: '../src/lib/' }, { entry: '/src/lib/' },
    ])('scope entry $entry is invalid and fails closed', async ({ entry }) => {
      const f = fixture({ scope: { v: 1, ticket: 'JAM-359', allow: [entry] }, changes: [change('src/lib/a.js')] })
-@@ -337,32 +338,32 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
+@@ -339,32 +340,32 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
      expect(scopeCheck(result).message).toMatch(/invalid scope entry/)
    })
  
@@ -162,7 +163,7 @@ index 56669c7..7fe6c39 100644
      const noDiff = fixture({ scope: ALLOW })
      noDiff.diffChanges.mockRejectedValue(new Error('diff unavailable'))
      expect((await failsScope(noDiff)).data.checks.find(check => check.name === 'scope').message).toMatch(/diff/)
-@@ -371,7 +372,7 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
+@@ -373,7 +374,7 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
      expect((await failsScope(noScope)).data.checks.find(check => check.name === 'scope').message).toMatch(/scope source/)
    })
  
@@ -171,7 +172,7 @@ index 56669c7..7fe6c39 100644
      const f = fixture({ scope: ALLOW, changes: [change('src/commands/ci.js')] })
      await failsScope(f)
      f.loadScope.mockResolvedValue({ ...ALLOW, allow: [...ALLOW.allow, 'src/commands/ci.js'] })
-@@ -380,13 +381,13 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
+@@ -382,13 +383,13 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
      expect(scopeCheck(result).status).toBe('pass')
    })
  

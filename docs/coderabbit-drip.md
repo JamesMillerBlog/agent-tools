@@ -43,3 +43,23 @@ inside it), and **Run now bypasses the precheck**, so Run now starts a real mode
 
 Tests: `test/coderabbit.test.js` (fake `gh` on PATH).
 Requires `jq` and `gh` on PATH (host scripts; the pinned worker image has no `jq`, so the tests skip there and run in the `test` workflow).
+
+## Automatic tag on PR open (JAM-362)
+
+CodeRabbit skips bot-authored PRs ("Review skipped. Bot user detected. To trigger a single review, invoke the
+`@coderabbitai review` command") until the owner is off the trial. `sdlc pr open` therefore posts one
+`@coderabbitai review` comment as the app, in-process, after the PR exists and its body is written.
+
+- Code: `src/lib/coderabbit-tag.js`; config: `src/lib/coderabbit-tag.json` (`enabled`, `repos` allowlist =
+  `JamesMillerBlog/agent-tools` and `JamesMillerBlog/blog`, `comment`, `marker`). It sits under `src/` so the image ships it.
+- Idempotent: the comment ends with a hidden marker (`<!-- sdlc:coderabbit-tag v1 -->`). Any existing comment
+  holding the marker skips the post, so head pushes and reruns of `sdlc pr open` add nothing.
+- Best effort: a failed list or post never fails the open. The JSON result gains `coderabbit`:
+  `posted`, `exists` or `failed` (absent for repos outside the allowlist or when disabled).
+- No workflow, no locked path touched. The gh shim still refuses writes; the comment goes through `sdlc` only.
+- The comment text starts with the command, so the drip's request detection counts it as a review request
+  (the drip will not double-request inside its 55 minute window).
+- Whether CodeRabbit answers an app-authored comment is unproven until the first PR opened with this code;
+  evidence is recorded in that PR (JAM-362).
+
+Tests: `test/coderabbit-tag.test.js` (injected fake poster and fake fetch; no network).

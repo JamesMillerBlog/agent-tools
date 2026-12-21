@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { createAttestation, BLOCK as ATTEST_BLOCK } from "../lib/attest.js";
+import { loadTagConfig, tagCoderabbit } from "../lib/coderabbit-tag.js";
 import { createGitHub, GitHubError, readToken } from "../lib/github.js";
 import { failure, success } from "../lib/json.js";
 import {
@@ -665,6 +666,7 @@ async function shepherd(api, repo, options, clock) {
  */
 export async function run(args, ctx, dependencies = {}) {
   let opened = null;
+  let waitTag = "";
   try {
     const options = parse(args);
     // Refuse empty body text before any git, token or network work.
@@ -894,20 +896,39 @@ export async function run(args, ctx, dependencies = {}) {
         await api.request("PATCH", `/repos/${repo.repo}/pulls/${pr.number}`, {
           body: filled,
         });
+      // JAM-362: bot-authored PRs are skipped by CodeRabbit until tagged. Idempotent, best effort.
+      let tag = { status: "skipped" };
+      try {
+        tag = await tagCoderabbit({
+          api,
+          repo: repo.repo,
+          number: pr.number,
+          config: dependencies.coderabbitConfig ?? (await loadTagConfig()),
+          post: dependencies.postComment,
+        });
+      } catch {
+        tag = { status: "failed" };
+      }
       if (!options.wait)
         return success({
           ...opened,
           proofs: links,
           attested: Boolean(attestation),
+          ...(tag.status === "skipped" ? {} : { coderabbit: tag.status }),
         });
+      if (tag.status !== "skipped") waitTag = tag.status;
       options.number = pr.number;
     }
-    return await shepherd(api, repo, options, {
+    const settled = await shepherd(api, repo, options, {
       now: dependencies.now ?? Date.now,
       sleep:
         dependencies.sleep ??
         ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     });
+    // `open --wait` keeps the tagging status in every outcome; standalone shepherd is unchanged.
+    return options.action === "open" && waitTag
+      ? { ...settled, data: { ...(settled.data ?? {}), coderabbit: waitTag } }
+      : settled;
   } catch (error) {
     if (error instanceof PrivacyRefusal)
       return failure(error.message, 1, {

@@ -27,6 +27,7 @@ import {
 } from "../lib/proof-record.js";
 import { loadAnchor } from "../lib/attest.js";
 import { renderArtifacts, renderSummaryReport } from "../lib/proof-summary.js";
+import { renderIndex, verdictOf } from "../lib/proof-layout.js";
 
 const exec = promisify(execFile);
 const MARKER = "<!-- sdlc:pr v1 -->";
@@ -195,6 +196,25 @@ function parse(args) {
   return options;
 }
 
+/** @param {any[]} records */
+const layoutRecords = (records) =>
+  records.length > 0 && records.every((record) => record?.presentation);
+/** REQ-PROOF-8 body: one small index row per requirement; layout lives in generated artifacts.
+ * @param {string[]} reqs @param {any[]} records */
+function renderLayoutIndex(reqs, records) {
+  return renderIndex(
+    [...new Set(reqs)].map((id) => {
+      const matches = records.filter((r) => r?.requirement?.id === id);
+      const record = matches.length === 1 ? matches[0] : null;
+      return {
+        id,
+        verdict: record ? verdictOf(record) : "FAIL",
+        url: record?.url ?? "",
+      };
+    }),
+  );
+}
+
 /** Retain all repository-authored headings/text outside one managed section.
  * Summary, Verification and Risks text, when given, replaces those sections' content.
  * @param {string} template @param {string} ticket @param {string[]} reqs @param {string[]} proofs @param {string} [attestation] container attestation block
@@ -216,7 +236,7 @@ export function renderBody(
     const supplementary = proofs.filter((url) => !machineUrls.includes(url));
     body = body.replace(
       END,
-      `${renderArtifacts(reqs, artifacts.records)}\n${supplementary.length ? `Supplementary artifacts:\n${supplementary.map((url) => `- ${url}`).join("\n")}\n\n` : ""}${END}`,
+      `${layoutRecords(artifacts.records) ? renderLayoutIndex(reqs, artifacts.records) : renderArtifacts(reqs, artifacts.records)}\n${supplementary.length ? `Supplementary artifacts:\n${supplementary.map((url) => `- ${url}`).join("\n")}\n\n` : ""}${END}`,
     );
   }
   return /** @type {const} */ (["summary", "verification", "risks"]).reduce(
@@ -834,7 +854,9 @@ export async function run(args, ctx, dependencies = {}) {
       const source = existing.length ? pr.body : template;
       if (typeof source !== "string")
         throw new GitHubError("Incomplete GitHub pull request body");
-      withSummaryProof(proofs, options.reqs, pr.number);
+      // Layout records are rendered per requirement by the publisher; no hand-built summary.
+      if (!proofs.some((proof) => proof.record?.presentation))
+        withSummaryProof(proofs, options.reqs, pr.number);
       const links = await uploadProofs(api, repo.repo, pr.number, proofs);
       const records = proofs.flatMap((proof, index) =>
         proof.record

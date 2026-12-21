@@ -11,6 +11,7 @@ import { constants } from "node:fs";
 import { mkdir, open, lstat, link, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { certMessage, publicB64 } from "./attest.js";
+import { validatePresentation } from "./proof-layout.js";
 
 export const OUTPUT_LIMIT = 65536;
 export const RECORD_LIMIT = 131072;
@@ -130,7 +131,11 @@ export function validateRecord(record) {
     "cert",
     "sig",
     ...(record.enrollment ? ["enrollment"] : []),
+    ...(record.presentation ? ["presentation"] : []),
   ]);
+  // REQ-PROOF-8 layout facts are signed with the record. Optional here so pre-layout records still
+  // verify; `sdlc proof run` always writes them and the layout gate rejects records without them.
+  if (record.presentation) validatePresentation(record.presentation);
   if (record.enrollment) {
     exact(record.enrollment, ["base", "ticket", "snapshotDigest", "demoOnly"]);
     const e = record.enrollment;

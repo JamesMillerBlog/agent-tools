@@ -41,13 +41,40 @@ summary_is_safe() {
 # Fenced inlining for any text proof: the fence is longer than any run in normal files.
 fence_text() { printf '## %s\n\n````text\n' "$1" >>"$report"; cat "$2" >>"$report"; printf '\n````\n\n' >>"$report"; }
 
+# REQ-PROOF-8: machine records are rendered into ONE generated artifact per requirement by the
+# trusted renderer (never from hand-written Markdown). Generation failure publishes nothing.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 shopt -s nullglob
+declared_media=" "
+have_records=0
+for rec in "$dir"/*.json; do [ -f "$rec" ] && [ ! -L "$rec" ] && have_records=1; done
+if [ "$have_records" -eq 1 ]; then
+  rendered=$(mktemp -d)
+  trap 'rm -rf "$rendered"; rm -f "$report" "$intro" "$summaries" "$final"' EXIT
+  repo=${url#https://github.com/}; repo=${repo%/pull/*}; number=${url##*/}
+  node "$here/render-proof-artifacts.mjs" "$dir" "$rendered" "$repo" "$head" "$number" || exit 1
+  while IFS=$'\t' read -r file name media; do
+    [ -n "$file" ] || continue
+    layout_attach=()
+    IFS=, read -r -a names <<<"$media"
+    for m in "${names[@]+"${names[@]}"}"; do layout_attach+=(--attach "$dir/$m"); declared_media="$declared_media$m "; done
+    gh pr-artifact publish "$url" --name "$name" --body-file "$rendered/$file" --commit "$head" "${layout_attach[@]+"${layout_attach[@]}"}" >/dev/null || { echo "gh pr-artifact publish failed" >&2; exit 1; }
+    layout_count=$((${layout_count:-0} + 1))
+  done <"$rendered/manifest.tsv"
+  if [ "${layout_count:-0}" -gt 0 ]; then
+    # Stale: the old single combined artifact is replaced by the per-requirement ones (best effort).
+    gh pr-artifact delete "$url" --name "sdlc-proofs" >/dev/null 2>&1 || echo "no stale sdlc-proofs artifact removed" >&2
+  fi
+fi
 for file in "$dir"/*; do
   [ -f "$file" ] && [ ! -L "$file" ] || continue
   name=$(basename "$file")
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "skipping unsafe proof name" >&2; continue; }
   size=$(wc -c <"$file")
   [ "$size" -gt 0 ] && [ "$size" -le "$max_bytes" ] || { echo "skipping proof outside 1 byte..20 MiB" >&2; continue; }
+  case "$declared_media" in *" $name "*) continue ;; esac
+  # Hand-written summaries never stand in for the generated layout once records exist.
+  if [ "${layout_count:-0}" -gt 0 ]; then case "$(printf "%s" "$name" | tr A-Z a-z)" in summary-*.md|*.json) continue ;; esac; fi
   count=$((count + 1))
   case "$(printf "%s" "$name" | tr A-Z a-z)" in
     summary-*.md)

@@ -44,3 +44,7 @@ To re-pin this bundle to a different published digest later (reusing `validateDi
 ```sh
 node patches/image-bump-7e17860/fill-digest.mjs sha256:<64-lowercase-hex>
 ```
+
+## Blog repo patch bundle
+
+`JamesMillerBlog/blog` also pins the old image in two workflows and one test file. A separate inert admin patch for that repo is in [`blog/image-bump.patch`](blog/image-bump.patch) (see [`blog/README.md`](blog/README.md)). Do not apply it to `agent-tools`.

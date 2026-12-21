@@ -107,10 +107,10 @@ describe('cp2b workflow patch', () => {
   const read = name => readFileSync(join(repo, name), 'utf8');
   let workflow;
   beforeAll(() => {
-    // Patched workflow text: patch hunks applied to a scratch copy, or live file once landed.
+    // Historical contract uses a frozen baseline, not the replacement native-job workflow.
     const dir = mkdtempSync(join(tmpdir(), 'cp2b-wf-'));
     mkdirSync(join(dir, '.github/workflows'), { recursive: true });
-    copyFileSync(join(repo, '.github/workflows/grant-valid.yml'), join(dir, '.github/workflows/grant-valid.yml'));
+    copyFileSync(join(repo, 'patches/grant-job/base/agent-tools/.github/workflows/grant-valid.yml.txt'), join(dir, '.github/workflows/grant-valid.yml'));
     let landed = false;
     try { git(dir, 'apply', '--include=.github/*', '--check', '--reverse', patch); landed = true; } catch { /* pending */ }
     if (!landed) git(dir, 'apply', '--include=.github/*', patch);

@@ -1,0 +1,45 @@
+name: SDLC human merge grant
+# pull_request_target is refused on public repos by default ("GitHub restricts
+# pull_request_target on public repositories by default"), which made every PR run
+# end in startup_failure. workflow_run is the trusted equivalent: the workflow file
+# always comes from the default branch and PR code is never checked out or run.
+on:
+  workflow_run:
+    workflows: ['sdlc']
+    types: [completed]
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+  # S3.4: re-evaluate within seconds of a pasted or relayed passkey grant. The comment body is only
+  # compared by expressions (job `if`, concurrency group); it is never interpolated into a script.
+  # The verifier ignores who posted.
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+concurrency:
+  # Comments that are not grant lines get a private group, so their (skipped) runs can never cancel a
+  # pending grant refresh in the shared group.
+  group: >-
+    ${{ (github.event_name == 'issue_comment' && !(github.event.issue.pull_request != null && startsWith(github.event.comment.body, 'sdlc-grant-v2 ')))
+    && format('sdlc-grant-valid-skip-{0}', github.run_id) || 'sdlc-grant-valid-refresh' }}
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request != null && startsWith(github.event.comment.body, 'sdlc-grant-v2 '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Trusted DEFAULT branch only. Never execute the PR head with this token.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Refresh SHA-bound human grant checks
+        run: node bin/grant-valid.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

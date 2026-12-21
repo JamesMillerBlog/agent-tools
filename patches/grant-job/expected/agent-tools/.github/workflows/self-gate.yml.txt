@@ -1,0 +1,75 @@
+name: 'sdlc'
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  packages: read
+  pull-requests: read
+
+# One gate lineage per PR. Only a NEW head (synchronize, first attempt) cancels the older head's run;
+# edited/reopened/reruns never cancel a run on the same head, so a required name is never cancelled mid-flight.
+concurrency:
+  group: sdlc-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
+
+jobs:
+  sdlc:
+    uses: ./.github/workflows/gate.yml
+    with:
+      test-command: 'npm ci && npm test'
+      node-version: '22'
+  grant-valid:
+    name: sdlc / grant-valid
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    container:
+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      # No checkout, install, PR-controlled executable, or Checks API write.
+      # Validation functions and signature verifier come from the immutable image.
+      - name: Verify current-head grant using live comments
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { githubClient, loadCredential, paginated, evaluatePasskeyGrant, MAX_COMMENT_PAGES }
+            from '/opt/agent-tools/bin/grant-valid.mjs';
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const repo = process.env.GITHUB_REPOSITORY;
+          const number = event.pull_request?.number;
+          const head = event.pull_request?.head?.sha;
+          if (process.env.GITHUB_EVENT_NAME !== 'pull_request' ||
+              !/^JamesMillerBlog\/(agent-tools|blog)$/.test(repo ?? '') ||
+              !Number.isSafeInteger(number) || !/^[a-f0-9]{40}$/.test(head ?? '')) {
+            throw new Error('Expected a supported pull_request event');
+          }
+          const api = githubClient(process.env.GITHUB_TOKEN);
+          const root = `/repos/${repo}`;
+          const pr = await api(`${root}/pulls/${number}`);
+          if (pr.head?.sha !== head) throw new Error('Superseded PR head');
+          const loaded = await loadCredential(api, repo);
+          if (!loaded.credential) throw new Error('Trusted default-branch grant credential unavailable');
+          const comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
+          const result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, Date.now());
+          if (!result.valid) throw new Error('No valid current-head passkey grant');
+          const open = await paginated(api, `${root}/pulls?state=open`);
+          if (open.filter(other => other.head?.sha === head).length !== 1) {
+            throw new Error('Ambiguous PR head');
+          }
+          const current = await api(`${root}/pulls/${number}`);
+          if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
+            throw new Error('PR changed during validation');
+          }
+          console.log('Current-head passkey grant valid');
+          JS

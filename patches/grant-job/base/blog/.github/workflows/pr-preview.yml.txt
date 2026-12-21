@@ -1,0 +1,317 @@
+name: PR Preview
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  deploy:
+    # Skip bot PRs
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !contains(github.event.pull_request.user.login, '[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: staging
+
+    concurrency:
+      group: preview-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+      deployments: write
+
+    outputs:
+      preview_url: ${{ steps.set-url.outputs.preview_url }}
+
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      BRANCH: ${{ github.head_ref }}
+      TF_VERSION: "1.9.5"
+      PREVIEW_URL: https://pr-${{ github.event.pull_request.number }}.staging.jamesmiller.blog
+
+    steps:
+      - name: Comment - starting
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr comment "${PR_NUMBER}" --repo "${{ github.repository }}" --body "**Preview environment deploying...**
+
+          [View run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+
+      - uses: pnpm/action-setup@d15e628ca66d93ee5f352c71671a7bc6a97af5c9 # v6.4.0
+        with:
+          version: 9
+
+      - name: Install web dependencies
+        run: cd web && pnpm install --frozen-lockfile
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS credentials (infra)
+        uses: aws-actions/configure-aws-credentials@99214aa6889fcddfa57764031d71add364327e59 # v6.1.3
+        with:
+          role-to-assume: ${{ vars.AWS_INFRA_ROLE_ARN }}
+          aws-region: eu-west-2
+
+      - name: Terraform - create preview environment
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          TF_VAR_basic_auth_username: ${{ secrets.BASIC_AUTH_USERNAME }}
+          TF_VAR_basic_auth_password: ${{ secrets.BASIC_AUTH_PASSWORD }}
+        working-directory: infrastructure/stacks/site/ephemeral
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo 'FATAL: PR_NUMBER is not numeric' >&2; exit 1; }
+
+          tf_import() {
+            local out rc=0
+            out=$(terraform import "$@" 2>&1) || rc=$?
+            if [[ $rc -ne 0 ]] && ! grep -qiE 'already managed|already exists|already imported|not found|404' <<< "$out"; then
+              echo "FATAL: terraform import failed: ${out}" >&2
+              exit $rc
+            fi
+          }
+
+          terraform init \
+            -backend-config="bucket=${TF_STATE_BUCKET}" \
+            -backend-config="key=ephemeral/pr-${PR_NUMBER}/terraform.tfstate" \
+            -backend-config="region=eu-west-2"
+
+          if ! terraform state list 2>/dev/null | grep -q "^cloudflare_r2_bucket.preview$"; then
+            tf_import -var="pr_number=${PR_NUMBER}" \
+              cloudflare_r2_bucket.preview \
+              "${TF_VAR_cloudflare_account_id}/jamesmiller-blog-pr-${PR_NUMBER}/default"
+          fi
+
+          if ! terraform state list 2>/dev/null | grep -q "^cloudflare_workers_script.auth$"; then
+            tf_import -var="pr_number=${PR_NUMBER}" \
+              cloudflare_workers_script.auth \
+              "${TF_VAR_cloudflare_account_id}/blog-preview-auth-pr-${PR_NUMBER}"
+          fi
+
+          ROUTE_ID=$(curl -sf \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            "https://api.cloudflare.com/client/v4/zones/${TF_VAR_cloudflare_zone_id}/workers/routes" | \
+            jq -r --arg p "pr-${PR_NUMBER}.staging.jamesmiller.blog/*" \
+            '.result[] | select(.pattern == $p) | .id // empty')
+          if [[ -n "$ROUTE_ID" ]] && ! terraform state list 2>/dev/null | grep -q "^cloudflare_workers_route.auth$"; then
+            tf_import -var="pr_number=${PR_NUMBER}" \
+              cloudflare_workers_route.auth \
+              "${TF_VAR_cloudflare_zone_id}/${ROUTE_ID}"
+          fi
+
+          terraform apply -auto-approve \
+            -var="pr_number=${PR_NUMBER}"
+
+          # cloudflare_r2_custom_domain does not support terraform import - manage via API
+          # Must run AFTER terraform apply so the R2 bucket exists
+          _CF_DOMAIN="pr-${PR_NUMBER}.staging.jamesmiller.blog"
+          _CF_DOMAINS_URL="https://api.cloudflare.com/client/v4/accounts/${TF_VAR_cloudflare_account_id}/r2/buckets/jamesmiller-blog-pr-${PR_NUMBER}/domains/custom"
+
+          _CF_RESP=$(curl -s \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            "${_CF_DOMAINS_URL}" 2>/dev/null || true)
+          echo "List domains response: ${_CF_RESP}" >&2
+          _DOMAIN_ENABLED=$(printf '%s' "${_CF_RESP}" | \
+            jq -r --arg d "${_CF_DOMAIN}" \
+            '[.result.domains[]? | select(.domain == $d) | .enabled] | .[0] // "missing"' 2>/dev/null || echo 'missing')
+          echo "Domain status for ${_CF_DOMAIN}: enabled=${_DOMAIN_ENABLED}" >&2
+
+          if [[ "${_DOMAIN_ENABLED}" == 'true' ]]; then
+            echo "Custom domain already active: ${_CF_DOMAIN}" >&2
+          else
+            if [[ "${_DOMAIN_ENABLED}" != 'missing' && -n "${_DOMAIN_ENABLED}" ]]; then
+              echo "Domain exists but not enabled — deleting stale entry" >&2
+              _DEL_RESP=$(curl -s -X DELETE \
+                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                "${_CF_DOMAINS_URL}/${_CF_DOMAIN}" 2>/dev/null || true)
+              echo "Delete response: ${_DEL_RESP}" >&2
+              sleep 3
+            fi
+            echo "Creating custom domain: ${_CF_DOMAIN}" >&2
+            _CREATE_BODY=$(jq -cn \
+              --arg domain "${_CF_DOMAIN}" \
+              --arg zoneId "${TF_VAR_cloudflare_zone_id}" \
+              '{domain: $domain, enabled: true, zoneId: $zoneId}')
+            echo "Request body: ${_CREATE_BODY}" >&2
+            _CREATE_RESP=$(curl -s -X POST \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              -H 'Content-Type: application/json' \
+              -d "${_CREATE_BODY}" \
+              "${_CF_DOMAINS_URL}" 2>/dev/null || true)
+            echo "Create response: ${_CREATE_RESP}" >&2
+            if ! printf '%s' "${_CREATE_RESP}" | jq -e '.success == true' >/dev/null 2>&1; then
+              echo "ERROR: Failed to create custom domain" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Configure AWS credentials (deploy)
+        uses: aws-actions/configure-aws-credentials@99214aa6889fcddfa57764031d71add364327e59 # v6.1.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: eu-west-2
+
+      - name: Build site
+        env:
+          POSTS_BUCKET: ${{ vars.POSTS_S3_BUCKET }}
+          POSTS_BUCKET_REGION: eu-west-2
+          NEXT_PUBLIC_ENVIRONMENT: staging
+          NEXT_PUBLIC_SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          NEXT_PUBLIC_POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+          NEXT_PUBLIC_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+        run: cd web && pnpm build
+
+      - name: Deploy to preview R2 bucket
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ""
+          R2_ENDPOINT: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          aws s3 sync web/out/ "s3://jamesmiller-blog-pr-${PR_NUMBER}/" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --region auto \
+            --delete
+
+      - name: Register GitHub deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DEPLOY_ID=$(gh api repos/${{ github.repository }}/deployments \
+            --method POST \
+            --input - \
+            --jq '.id' <<< "$(jq -n \
+              --arg branch "$BRANCH" \
+              --arg env "preview-pr-${PR_NUMBER}" \
+              --arg desc "Preview for PR #${PR_NUMBER}" \
+              '{ref: $branch, environment: $env, description: $desc,
+                auto_merge: false, required_contexts: []}')"
+          )
+          gh api "repos/${{ github.repository }}/deployments/${DEPLOY_ID}/statuses" \
+            --method POST \
+            -f state='success' \
+            -f environment_url="${PREVIEW_URL}" \
+            -f description='Preview live'
+
+      - name: Set preview URL output
+        id: set-url
+        run: echo "preview_url=${PREVIEW_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Comment - preview ready
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr comment "${PR_NUMBER}" --repo "${{ github.repository }}" --body "**Preview ready:** ${PREVIEW_URL}
+
+          Login with staging credentials. E2E tests are running separately."
+
+      - name: Comment - deployment failed
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr comment "${PR_NUMBER}" --repo "${{ github.repository }}" --body "**Preview deployment failed.**
+
+          [View run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+
+  e2e:
+    needs: deploy
+    if: needs.deploy.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: staging
+
+    permissions:
+      pull-requests: write
+      actions: write
+
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      BRANCH: ${{ github.head_ref }}
+      PREVIEW_URL: ${{ needs.deploy.outputs.preview_url }}
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+
+      - uses: pnpm/action-setup@d15e628ca66d93ee5f352c71671a7bc6a97af5c9 # v6.4.0
+        with:
+          version: 9
+
+      - name: Install web dependencies
+        run: cd web && pnpm install --frozen-lockfile
+
+      - name: Install Playwright
+        run: cd web && pnpm exec playwright install --with-deps chromium
+
+      - name: Wait for preview DNS to resolve
+        env:
+          PREVIEW_URL: ${{ env.PREVIEW_URL }}
+        run: |
+          HOST=$(printf '%s' "$PREVIEW_URL" | sed 's|https\?://||; s|/.*||')
+          echo "Waiting for DNS: ${HOST}" >&2
+          for i in $(seq 1 24); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${PREVIEW_URL}" 2>/dev/null || echo '000')
+            if [[ "${CODE}" != '000' && "${CODE}" != 5* ]]; then
+              echo "Preview reachable after ${i} attempts (HTTP ${CODE})" >&2
+              exit 0
+            fi
+            echo "Attempt ${i}/24 - not ready (HTTP ${CODE}), waiting 10s..." >&2
+            sleep 10
+          done
+          echo "Preview did not become reachable within 4 minutes" >&2
+          exit 1
+
+      - name: Run E2E tests against preview
+        env:
+          PLAYWRIGHT_BASE_URL: ${{ env.PREVIEW_URL }}
+          PLAYWRIGHT_BASIC_AUTH_USERNAME: ${{ secrets.BASIC_AUTH_USERNAME }}
+          PLAYWRIGHT_BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
+        run: cd web && pnpm test:e2e --reporter=github,html
+
+      - name: Upload Playwright report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: playwright-report-pr-${{ env.PR_NUMBER }}
+          path: |
+            web/e2e/playwright-report/
+            web/e2e/test-results/
+          retention-days: 14
+
+      - name: Comment - E2E results
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          E2E_STATUS: ${{ job.status }}
+        run: |
+          REPORT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [[ "$E2E_STATUS" == 'success' ]]; then
+            STATUS_LINE='**E2E tests passed.**'
+          else
+            STATUS_LINE='**E2E tests failed.**'
+          fi
+          gh pr comment "${PR_NUMBER}" --repo "${{ github.repository }}" --body "${STATUS_LINE}
+
+          [View Playwright report](${REPORT_URL})"

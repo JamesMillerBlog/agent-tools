@@ -1,0 +1,81 @@
+name: SDLC grant job recheck
+# Runs from the default branch. No PR checkout and no synthetic check producer.
+on:
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_run:
+    workflows: ['sdlc']
+    types: [completed]
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+  pull-requests: read
+  actions: write
+concurrency:
+  group: sdlc-grant-job-recheck
+  cancel-in-progress: false
+jobs:
+  recheck:
+    if: >-
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request != null) &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.run_attempt == 1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Rerun only the latest PR-head grant job
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { githubClient, paginated } from '/opt/agent-tools/bin/grant-valid.mjs';
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const repo = process.env.GITHUB_REPOSITORY;
+          if (!/^JamesMillerBlog\/(agent-tools|blog)$/.test(repo ?? '')) throw new Error('Unsupported repository');
+          const kind = process.env.GITHUB_EVENT_NAME;
+          if (!['issue_comment', 'workflow_run', 'schedule', 'workflow_dispatch'].includes(kind)) {
+            throw new Error('Unsupported recheck event');
+          }
+          if ((kind === 'issue_comment' && !event.issue?.pull_request) ||
+              (kind === 'workflow_run' && event.workflow_run?.run_attempt !== 1)) process.exit(0);
+          const api = githubClient(process.env.GITHUB_TOKEN);
+          const root = `/repos/${repo}`;
+          const workflow = repo.endsWith('/agent-tools') ? 'self-gate.yml' : 'sdlc.yml';
+          const prs = kind === 'issue_comment'
+            ? [await api(`${root}/pulls/${event.issue.number}`)]
+            : await paginated(api, `${root}/pulls?state=open&base=main`);
+          for (const pr of prs) {
+            const head = pr.head?.sha;
+            if (pr.state !== 'open' || pr.base?.ref !== 'main' || !/^[a-f0-9]{40}$/.test(head ?? '')) continue;
+            const candidates = await api(`${root}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=100`);
+            const run = (candidates.workflow_runs ?? [])
+              .filter(run => run.event === 'pull_request' && run.head_sha === head &&
+                run.path === `.github/workflows/${workflow}` &&
+                run.pull_requests?.some(item => item.number === pr.number))
+              .sort((a, b) => b.id - a.id)[0];
+            // A comment can race the initial run. Never cancel or start a duplicate;
+            // workflow_run on first completion and the schedule recover that race.
+            if (!run || run.status !== 'completed') continue;
+            const jobs = await paginated(async path => (await api(path)).jobs,
+              `${root}/actions/runs/${run.id}/jobs?filter=latest`);
+            const grants = jobs.filter(job => job.name === 'sdlc / grant-valid');
+            // Legacy PR heads may predate admin landing; do not block other PRs.
+            if (grants.length === 0) continue;
+            if (grants.length !== 1) throw new Error('Expected exactly one native grant job');
+            const job = grants[0];
+            if (!Number.isSafeInteger(job.id)) throw new Error('Invalid native grant job ID');
+            if (job.status !== 'completed') continue;
+            const current = await api(`${root}/pulls/${pr.number}`);
+            if (current.state !== 'open' || current.base?.ref !== 'main' || current.head?.sha !== head) continue;
+            await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');
+            console.log(`Requested grant job rerun for PR ${pr.number}`);
+          }
+          JS

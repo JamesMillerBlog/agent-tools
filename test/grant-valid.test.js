@@ -5,6 +5,7 @@ import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { historicalGrantSource } from './fixtures/unlayer.js';
 const sha = 'a'.repeat(40);
 const pr = { state: 'open', base: { ref: 'main' }, head: { sha }, user: { login: 'agent-sdlc-tools[bot]', type: 'Bot' } };
 const review = { id: 1, user: { login: 'JamesMillerBlog', type: 'User' }, state: 'COMMENTED', body: `sdlc-grant:${sha}`, commit_id: sha, submitted_at: '2026-12-20T00:00:00Z' };
@@ -106,7 +107,8 @@ describe('admin bypass visibility and patch contract', () => {
       for (const name of ['blog.install.patch', '../cp2b/blog.grant-valid.patch']) {
         execFileSync('git', ['apply', '--include=bin/*', new URL(`../patches/cp2/${name}`, import.meta.url).pathname], { cwd: dir });
       }
-      let live = readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8');
+      // This reconstructs historical patches, not later live idempotency changes.
+      let live = historicalGrantSource(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8'));
       // Once S3.2 has landed the live file also carries passkey grants: layer the blog S3.2 patch on top.
       if (live.includes('evaluatePasskeyGrant')) {
         execFileSync('git', ['apply', '--include=bin/grant-valid.mjs', new URL('../patches/s3/blog.grant-valid.patch', import.meta.url).pathname], { cwd: dir });

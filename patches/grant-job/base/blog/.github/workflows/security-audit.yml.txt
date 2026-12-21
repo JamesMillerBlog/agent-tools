@@ -1,0 +1,165 @@
+name: 'Weekly Security Audit'
+
+on:
+  schedule:
+    # Saturday 06:00 UTC — catch new CVEs early weekend
+    - cron: '0 6 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  security-events: write
+
+concurrency:
+  group: security-audit-main
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: 'Security Audit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '22'
+
+      - uses: pnpm/action-setup@d15e628ca66d93ee5f352c71671a7bc6a97af5c9 # v6.4.0
+        with:
+          version: 10
+          run_install: false
+
+      - name: Restore pnpm store
+        id: pnpm-cache
+        run: echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
+
+      - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run security audit
+        id: audit
+        continue-on-error: true
+        run: bash scripts/security-audit-run.sh
+        env:
+          CI: 'true'
+          FIX_MODE: 'false'
+
+      - name: Upload audit report
+        if: always()
+        # Pinned to v4.6.2: the v4.7.1 SHA (69d79ce…) does not exist in the upstream repo and caused "Set up job" 422 failures.
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: security-audit-report
+          path: |
+            audit-report.md
+            audit-report.json
+            audit-warnings.md
+
+      - name: Update security advisory
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.PR_CREATE_TOKEN || github.token }}
+        run: |
+          TODAY=$(date +%Y-%m-%d)
+
+          # Read full report — stays private inside the advisory
+          FULL_REPORT=$(cat audit-report.md 2>/dev/null || echo 'No report generated.')
+          CRITICAL_COUNT=$(jq -r '[.findings[] | select(.severity=="critical")] | length' audit-report.json 2>/dev/null || echo '0')
+          HIGH_COUNT=$(jq -r '[.findings[] | select(.severity=="high")] | length' audit-report.json 2>/dev/null || echo '0')
+
+          # Map finding counts to advisory severity
+          if [ "$CRITICAL_COUNT" -gt 0 ] 2>/dev/null; then
+            ADVISORY_SEVERITY='critical'
+          elif [ "$HIGH_COUNT" -gt 0 ] 2>/dev/null; then
+            ADVISORY_SEVERITY='high'
+          else
+            ADVISORY_SEVERITY='medium'
+          fi
+
+          ADVISORY_SUMMARY="Weekly security audit — ${TODAY}"
+          ADVISORY_DESCRIPTION=$(printf '## Security Audit Report — %s\n\n%s' "$TODAY" "$FULL_REPORT")
+
+          # Check for existing open draft advisory from a prior audit run
+          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/security-advisories" \
+            --jq '[.[] | select(.state=="draft" and (.summary | startswith("Weekly security audit")))] | first | .ghsa_id // ""' \
+            2>/dev/null || echo '')
+
+          if [ -n "$EXISTING_ID" ]; then
+            # Update existing draft
+            jq -n \
+              --arg summary "$ADVISORY_SUMMARY" \
+              --arg description "$ADVISORY_DESCRIPTION" \
+              --arg severity "$ADVISORY_SEVERITY" \
+              '{"summary":$summary,"description":$description,"severity":$severity}' | \
+            gh api "repos/${GITHUB_REPOSITORY}/security-advisories/${EXISTING_ID}" \
+              --method PATCH --input -
+            echo "Updated advisory ${EXISTING_ID}"
+          else
+            # Create new draft advisory
+            jq -n \
+              --arg summary "$ADVISORY_SUMMARY" \
+              --arg description "$ADVISORY_DESCRIPTION" \
+              --arg severity "$ADVISORY_SEVERITY" \
+              '{"summary":$summary,"description":$description,"severity":$severity,"vulnerabilities":[{"package":{"ecosystem":"other","name":"blog-infrastructure"}}]}' | \
+            gh api "repos/${GITHUB_REPOSITORY}/security-advisories" \
+              --method POST --input -
+            echo "Created new draft advisory"
+          fi
+
+      - name: Create ai-implement issue
+        if: always() && (steps.audit.outputs.has_fixes == 'true' || steps.audit.outputs.has_warnings == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create 'security' --color 'e11d48' --description 'Security findings' --force 2>/dev/null || true
+
+          TODAY=$(date +%Y-%m-%d)
+
+          # Extract summary counts from the JSON report — no finding details in public issue
+          CRITICAL_COUNT=$(jq -r '[.findings[] | select(.severity=="critical")] | length' audit-report.json 2>/dev/null || echo '?')
+          HIGH_COUNT=$(jq -r '[.findings[] | select(.severity=="high")] | length' audit-report.json 2>/dev/null || echo '?')
+          MEDIUM_COUNT=$(jq -r '[.findings[] | select(.severity=="medium")] | length' audit-report.json 2>/dev/null || echo '?')
+          TOOL_SUMMARY=$(jq -r '.tools[]? | "- \(.name): \(.status)"' audit-report.json 2>/dev/null || echo '- See CI artifact for tool breakdown')
+
+          # Build body with counts only — full details stay in the access-controlled CI artifact
+          BODY_FILE=$(mktemp)
+          {
+            printf '## Security Audit — %s\n\n' "$TODAY"
+            printf 'The weekly automated security audit found issues requiring attention.\n\n'
+            printf '### Finding counts\n\n'
+            printf '| Severity | Count |\n|----------|-------|\n'
+            printf '| Critical | %s |\n| High | %s |\n| Medium | %s |\n\n' \
+              "$CRITICAL_COUNT" "$HIGH_COUNT" "$MEDIUM_COUNT"
+            printf '### Tools run\n\n%s\n\n' "$TOOL_SUMMARY"
+            printf '### How to fix\n\n'
+            printf 'Run `pnpm audit:security` locally or check the CI artifact for the full report, then:\n\n'
+            printf -- '- **Dependency CVEs**: bump affected packages in `web/package.json`, run `pnpm install`\n'
+            printf -- '- **SAST findings**: run `pnpm audit:security` to see exact locations and fix the flagged pattern\n'
+            printf -- '- **Dockerfile/IaC**: update the relevant file per tool output\n'
+            printf -- '- **GitHub Actions**: update workflow files in `.github/workflows/`\n\n'
+            printf 'Only make changes that are clearly safe and correct. If a finding is a false positive, add an inline comment explaining why.\n\n'
+            printf '[Full report in CI artifact (requires GitHub login)](%s/%s/actions/runs/%s)\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > "$BODY_FILE"
+
+          ISSUE_URL=$(gh issue create \
+            --title "🔒 Security audit findings - ${TODAY}" \
+            --label 'security' \
+            --body-file "$BODY_FILE")
+          ISSUE_NUMBER=$(echo "$ISSUE_URL" | grep -oE '[0-9]+$')
+
+          echo "Created issue #$ISSUE_NUMBER"
+          echo "Apply the 'ai-implement' label manually to trigger AI-assisted fixes."

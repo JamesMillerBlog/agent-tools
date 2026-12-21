@@ -18,7 +18,8 @@ let before; let after; let landed = false;
 beforeAll(() => {
   const dir = mkdtempSync(join(tmpdir(), 's3b-'));
   mkdirSync(join(dir, '.github/workflows'), { recursive: true });
-  copyFileSync(join(repoDir, WF), join(dir, WF));
+  // Historical patch contract: never apply retired patches to the new native-job workflow.
+  copyFileSync(join(repoDir, 'patches/grant-job/base/agent-tools', `${WF}.txt`), join(dir, WF));
   git(dir, 'init', '-q');
   try { git(dir, 'apply', '--check', '--reverse', patches[0]); landed = true; } catch { /* not landed */ }
   before = landed ? null : readFileSync(join(dir, WF), 'utf8');
@@ -28,14 +29,14 @@ beforeAll(() => {
 });
 
 describe('s3b workflow patch', () => {
-  it('both patches apply (or are already landed) on the current workflow', () => {
+  it('both historical patches apply (or are already landed) on the frozen workflow', () => {
     for (const p of patches) {
       let ok = true;
       try { git(globalThis.__s3bDir, 'apply', '--check', '--reverse', p); } catch { ok = false; }
       if (!ok) {
         const d = mkdtempSync(join(tmpdir(), 's3b-b-'));
         mkdirSync(join(d, '.github/workflows'), { recursive: true });
-        copyFileSync(join(repoDir, WF), join(d, WF));
+        copyFileSync(join(repoDir, 'patches/grant-job/base/agent-tools', `${WF}.txt`), join(d, WF));
         git(d, 'init', '-q');
         expect(() => git(d, 'apply', '--check', p)).not.toThrow();
       }

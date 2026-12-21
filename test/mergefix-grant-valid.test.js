@@ -1,7 +1,7 @@
 // patches/mergefix/*grant-valid-completed-only.patch: never an in_progress run; idempotent; fail closed. vitest.
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,8 +25,9 @@ async function load(kind) {
     copyFileSync(join(repoDir, 'test/fixtures/blog-main/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
     copyFileSync(join(repoDir, 'src/lib/grant.js'), join(dir, 'bin/lib/grant.mjs'));
   }
-  let landed = false;
-  try { git(dir, 'apply', '--check', '--reverse', patch); landed = true; } catch { /* not landed */ }
+  // Test landed behavior even if later idempotency tightening changed patch context.
+  const source = readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8');
+  const landed = source.includes('const publish = async') && source.includes('async function newestRun');
   if (!landed) git(dir, 'apply', patch);
   return import(pathToFileURL(join(dir, 'bin/grant-valid.mjs')).href);
 }

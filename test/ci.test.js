@@ -238,7 +238,8 @@ describe('REQ-CI-05, REQ-CONT-03 workflow contract', () => {
     expect(workflow).toContain('password: ${{ secrets.GITHUB_TOKEN }}')
     expect(workflow).toContain('persist-credentials: false')
     expect(workflow).toContain('SDLC_TEST_COMMAND: ${{ inputs.test-command }}')
-    expect(workflow).toContain('run: sdlc ci gate')
+    expect(workflow).toContain('run: GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" sdlc ci gate')
+    expect(workflow).toContain("live.head?.sha !== event.pull_request.head?.sha")
     expect(workflow).not.toContain('pull_request_target')
     for (const line of workflow.matchAll(/uses: actions\/[^@]+@([^\s]+)/g)) {
       expect(line[1]).toMatch(/^[a-f0-9]{40}$/)

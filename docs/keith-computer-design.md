@@ -1,9 +1,11 @@
 # keith-computer: run the Orca bot Keith in its own container (JAM-358, Keith item 90)
 
-Status: SPEC ONLY. Nothing here is implemented. `test/keith-computer-spec.test.js`
-is the executable contract; its cases are expected-red (`it.fails`) until
-implementation promotes them. `SDLC_SPEC_RED=1 npx vitest run
-test/keith-computer-spec.test.js` shows the real failures.
+Status: IMPLEMENTED, not live. The code and the promoted acceptance tests
+(`test/keith-computer-spec.test.js`, now plain `it`) are merged-ready; creating and proving
+the real container is a separate operator step, see `docs/keith-computer-runbook.md`.
+The Claude credential injection helper (`bin/keith-inject-credential.mjs`) exists but is
+operator-run only and is not called from any lifecycle path, so `plan` still reports the seam
+as `{status: "approved-design-only", implemented: false}` and `autoStartBot: false`.
 
 Keith is a Claude-based Orca bot (home `<bot home on the host>`).
 Today it runs on the Mac with James's ambient access. Goal: run it on a second
@@ -147,7 +149,7 @@ credential decision; until then Keith stays on the Mac.
 
 ## Implementation notes for the follow-up PR
 
-- Promote cases by changing `red` to `it` as each operation lands.
+- Done: all cases promoted from `red` to `it`.
 - Locked paths (`.github/workflows/**`, `.sdlc/**`, `rules/**`, grant files)
   are not needed; if CI wiring is wanted it goes in an admin patch under `patches/`.
 - Publish only via `bin/push-from-container.sh` or `sdlc pr open`.

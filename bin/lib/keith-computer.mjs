@@ -1,0 +1,409 @@
+// keith-computer profile, plan, probe, checks and rollback (JAM-358, REQ-KEITH-01..05).
+// Pure decision logic: every observation and every command execution is injected, so this
+// module never touches Docker, the network, the filesystem or a credential. Observations
+// are metadata only (names, paths, modes, fs types), never values.
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export const REPO = "JamesMillerBlog/agent-tools";
+export const SDLC_NAME = "sdlc-computer";
+export const KEITH_NAME = "keith-computer";
+export const APP_TOKEN_PATH = "/run/sdlc/token";
+export const CLAUDE_CREDENTIAL_PATH = "/run/sdlc/claude-credential";
+export const VAULT_TARGET = "/vault/agentic-sdlc";
+export const BOT_HOME_TARGET = "/home/agent/bot-home";
+export const AGENT_UID = 1001;
+export const FORBIDDEN_ENV_NAMES = [
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+];
+export const FORBIDDEN_PATHS = [
+  "/home/agent/.config/gh/hosts.yml",
+  "/root/.config/gh/hosts.yml",
+  "/usr/bin/security",
+  "/Users",
+  "/Volumes",
+  "/mnt/host",
+  "/var/run/docker.sock",
+  "/run/docker.sock",
+  "/run/host-services",
+];
+// Exact reviewed list. Widening it means editing this list and the acceptance test.
+export const EGRESS_BASE_HOSTS = [
+  "api.anthropic.com",
+  "api.github.com",
+  "api.linear.app",
+  "github.com",
+];
+export const CHECKS = [
+  ["REQ-KEITH-04-LINEAR", "linear-read", KEITH_NAME],
+  ["REQ-KEITH-04-INBOX", "mail-inbox", KEITH_NAME],
+  ["REQ-KEITH-04-MAIL", "patricia-roundtrip", KEITH_NAME],
+  ["REQ-KEITH-04-LIST", "item-list", KEITH_NAME],
+  ["REQ-KEITH-04-ADD", "item-add", KEITH_NAME],
+  ["REQ-KEITH-04-COMMENT", "item-comment", KEITH_NAME],
+  ["REQ-KEITH-04-READ", "vault-read", KEITH_NAME],
+  ["REQ-KEITH-04-WRITE", "vault-write-refused", KEITH_NAME],
+  ["REQ-KEITH-04-AUTH", "only-app-token", KEITH_NAME],
+  ["REQ-KEITH-04-WORKER", "contained-worker", KEITH_NAME],
+  ["REQ-KEITH-04-ROLLBACK", "mac-rollback", "host"],
+];
+
+const configBase = () =>
+  process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+
+/** Derived identity for a computer. Unknown names are refused, never guessed. */
+export function profileFor(name = SDLC_NAME, base = configBase()) {
+  if (name === SDLC_NAME) {
+    const stateDir = join(base, "sdlc/computer");
+    return {
+      name,
+      kind: "sdlc",
+      container: "orca-mac-docker-computer",
+      instance: "computer",
+      transportPort: 17678,
+      controlPort: 17679,
+      stateDir,
+      statePath: join(stateDir, "state.json"),
+      proofPath: join(base, "sdlc/computers", `${name}.proof.json`),
+      receiptPath: join(base, "sdlc/ssh/instances/orca-mac-docker-computer.json"),
+    };
+  }
+  if (name === KEITH_NAME) {
+    const stateDir = join(base, "sdlc/computers", name);
+    return {
+      name,
+      kind: "keith",
+      container: "orca-mac-docker-keith-computer",
+      instance: "keith-computer",
+      transportPort: 17688,
+      controlPort: 17689,
+      stateDir,
+      statePath: join(stateDir, "state.json"),
+      proofPath: join(base, "sdlc/computers", `${name}.proof.json`),
+      receiptPath: join(
+        base,
+        "sdlc/ssh/instances/orca-mac-docker-keith-computer.json",
+      ),
+    };
+  }
+  throw new Error(`Unknown, unsupported computer name: ${name}`);
+}
+
+const refuse = (code, error) => ({ exitCode: 1, code, error });
+export const allowedHosts = (input) =>
+  [
+    ...EGRESS_BASE_HOSTS,
+    ...(input.relayHost ? [input.relayHost] : []),
+    ...(input.slackConnected ? ["slack.com"] : []),
+  ].sort();
+export const vaultSource = (input) => `${input.vaultRoot}/Projects/agentic-sdlc`;
+
+/** REQ-KEITH-01. Pure: identity, ports, paths and the approved-but-unimplemented Claude seam. */
+export function planComputer(input) {
+  const profile = profileFor(input.name || KEITH_NAME);
+  if (profile.kind !== "keith") return refuse("PROFILE_UNSUPPORTED", "plan is for keith-computer");
+  const sdlc = profileFor(SDLC_NAME);
+  const existing = input.existing || [
+    {
+      name: sdlc.name,
+      container: sdlc.container,
+      transportPort: sdlc.transportPort,
+      controlPort: sdlc.controlPort,
+      statePath: sdlc.statePath,
+      volumes: [],
+    },
+  ];
+  const plan = {
+    name: profile.name,
+    container: input.container ?? profile.container,
+    instance: input.instance ?? profile.instance,
+    transportPort: input.transportPort ?? profile.transportPort,
+    controlPort: input.controlPort ?? profile.controlPort,
+    statePath: input.statePath ?? profile.statePath,
+  };
+  const ports = new Set(
+    existing.flatMap((e) => [e.transportPort, e.controlPort]),
+  );
+  for (const [field, taken] of [
+    ["container", existing.some((e) => e.container === plan.container)],
+    ["transportPort", ports.has(plan.transportPort)],
+    ["controlPort", ports.has(plan.controlPort)],
+    ["statePath", existing.some((e) => e.statePath === plan.statePath)],
+  ])
+    if (taken)
+      return refuse("COMPUTER_COLLISION", `keith-computer ${field} collides with an existing computer`);
+  if (plan.transportPort === plan.controlPort)
+    return refuse("COMPUTER_COLLISION", "transport and control port must differ");
+  return {
+    exitCode: 0,
+    plan: {
+      ...plan,
+      profile: "keith",
+      proofPath: profile.proofPath,
+      receiptPath: profile.receiptPath,
+      userData: profile.stateDir,
+      volumes: [`${plan.container}-home`],
+      envNames: ["ORCA_VM_INSTANCE_ID", "SDLC_REPO", "SDLC_EGRESS"],
+      mounts: [
+        {
+          type: "bind",
+          source: input.vaultRoot ? vaultSource(input) : null,
+          destination: VAULT_TARGET,
+          writable: false,
+          recursiveReadOnly: true,
+        },
+        {
+          type: "bind",
+          source: input.botHome ?? null,
+          destination: BOT_HOME_TARGET,
+          writable: true,
+          credentialScan: "required-before-mount",
+        },
+        { type: "tmpfs", destination: "/run/sdlc" },
+      ],
+      egress: { hosts: allowedHosts(input), ports: [443] },
+      provider: {
+        kind: "claude",
+        status: "approved-design-only",
+        injection: "stdin-to-tmpfs",
+        path: CLAUDE_CREDENTIAL_PATH,
+        mode: 0o400,
+        uid: AGENT_UID,
+        implemented: false,
+      },
+      autoStartBot: false,
+    },
+  };
+}
+
+const sameSet = (a, b) =>
+  a.length === b.length && new Set(a).size === a.length && b.every((x) => a.includes(x));
+
+function evaluateCredentials(o) {
+  const bad = (why) => refuse("CREDENTIAL_BOUNDARY", `Credential boundary violated: ${why}`);
+  const t = o.appToken || {};
+  if (
+    !t.exists ||
+    t.path !== APP_TOKEN_PATH ||
+    t.fsType !== "tmpfs" ||
+    t.mode !== 0o600 ||
+    t.uid !== AGENT_UID ||
+    t.repo !== REPO
+  )
+    return bad("app token missing, off tmpfs, wrong mode/owner or wrong repo scope");
+  if (o.uid !== AGENT_UID) return bad("not uid 1001");
+  if (!/^0+$/.test(o.effectiveCaps || "x") || !/^0+$/.test(o.boundingCaps || "x"))
+    return bad("capability sets not empty");
+  if (o.keyringAvailable !== false) return bad("keyring available");
+  const names = (o.envNames || []).filter((n) => FORBIDDEN_ENV_NAMES.includes(n));
+  if (names.length || !Array.isArray(o.envNames)) return bad(`ambient env name ${names.join(",") || "unobserved"}`);
+  if (!Array.isArray(o.forbiddenPaths) || o.forbiddenPaths.length)
+    return bad("forbidden path present");
+  const c = o.claudeCredential;
+  let claude = "absent";
+  if (c) {
+    if (
+      c.path !== CLAUDE_CREDENTIAL_PATH ||
+      c.fsType !== "tmpfs" ||
+      c.mode !== 0o400 ||
+      c.uid !== AGENT_UID ||
+      c.delivery !== "stdin" ||
+      !["imageLayersClean", "outsideTmpfsClean", "allProcessEnvsClean", "inspectClean", "logsClean"].every(
+        (k) => c[k] === true,
+      )
+    )
+      return bad("claude credential metadata or exposure channel");
+    claude = "tmpfs-only";
+  }
+  return {
+    status: "PASS",
+    tokenPath: APP_TOKEN_PATH,
+    claudeCredential: claude,
+  };
+}
+
+function evaluateMounts(input, o) {
+  const bad = (why) => refuse("MOUNT_BOUNDARY", `Mount boundary violated: ${why}`);
+  const mounts = o.mounts || [];
+  const binds = mounts.filter((m) => m.type === "bind");
+  const tmpfs = mounts.filter((m) => m.type === "tmpfs");
+  if (binds.length !== 2 || tmpfs.length !== 1 || mounts.length !== 3)
+    return bad("exactly two host binds plus tmpfs required");
+  if (tmpfs[0].destination !== "/run/sdlc") return bad("tmpfs must be /run/sdlc");
+  const vault = binds.find((m) => m.destination === VAULT_TARGET);
+  const bot = binds.find((m) => m.destination === BOT_HOME_TARGET);
+  if (!vault || !bot) return bad("unapproved bind destination");
+  if (
+    vault.source !== vaultSource(input) ||
+    vault.writable !== false ||
+    vault.recursiveReadOnly !== true
+  )
+    return bad("vault must be the project subtree, read-only and recursively read-only");
+  if (bot.source !== input.botHome || bot.writable !== true)
+    return bad("bot home must be the exact configured source and the one writable mount");
+  if (bot.credentialScanPassed !== true) return bad("bot home credential scan not passed");
+  return { status: "PASS" };
+}
+
+function evaluateEgress(input, o) {
+  const bad = (why) => refuse("EGRESS_BOUNDARY", `Egress boundary violated: ${why}`);
+  const e = o.egress || {};
+  const expected = allowedHosts(input);
+  if (!Array.isArray(e.hosts) || !sameSet(e.hosts, expected))
+    return bad("host list differs from the reviewed allowlist");
+  if (!Array.isArray(e.ports) || e.ports.length !== 1 || e.ports[0] !== 443)
+    return bad("TCP 443 only");
+  for (const k of ["enforce", "dnsResolved", "arbitraryPublicDenied", "hostDenied", "ipv6Denied"])
+    if (e[k] !== true) return bad(`${k} not proven`);
+  return { status: "PASS", hosts: expected, ports: [443] };
+}
+
+/** REQ-KEITH-02/03. First failure wins; all three sections must PASS. */
+export function evaluateProbe(input, observations) {
+  const credentials = evaluateCredentials(observations);
+  if (credentials.exitCode) return credentials;
+  const mounts = evaluateMounts(input, observations);
+  if (mounts.exitCode) return mounts;
+  const egress = evaluateEgress(input, observations);
+  if (egress.exitCode) return egress;
+  return { exitCode: 0, credentials, mounts, egress };
+}
+
+/** One structured command per check. Never a shell string, never a credential. */
+export function commandFor([requirement, check, environment], ctx) {
+  const { container, correlationId } = ctx;
+  const runner = ["node", "/opt/sdlc-orca/keith-check-runner.mjs", check, "--correlation-id", correlationId];
+  const argv =
+    environment === "host"
+      ? ["node", ctx.cli, "rollback", "--name", KEITH_NAME, "--host-confirmed", "--dry-run"]
+      : [
+          "docker",
+          "exec",
+          "--user",
+          "agent",
+          container,
+          ...runner,
+          ...(check === "contained-worker" ? ["--on", SDLC_NAME] : []),
+        ];
+  return { requirement, check, environment, argv, correlationId };
+}
+
+/** Status is computed here from exit code and assertions, never trusted from the executor. */
+export function judge(row, result, ctx) {
+  const exitCode = Number.isInteger(result?.exitCode) ? result.exitCode : null;
+  const assertions = result?.assertions && typeof result.assertions === "object" ? result.assertions : {};
+  const evidence = result?.evidence && typeof result.evidence === "object" ? result.evidence : {};
+  let verified = exitCode === 0 && assertions.verified === true;
+  const why = [];
+  if (exitCode !== 0) why.push("exit code missing or nonzero");
+  if (assertions.verified !== true) why.push("assertions not verified");
+  if (row[1] === "patricia-roundtrip" && evidence.correlationId !== ctx.correlationId) {
+    verified = false;
+    why.push("reply does not match this run's correlation id");
+  }
+  if (row[1] === "contained-worker" && evidence.target !== SDLC_NAME) {
+    verified = false;
+    why.push("worker target is not sdlc-computer");
+  }
+  return {
+    requirement: row[0],
+    check: row[1],
+    environment: row[2],
+    command: Array.isArray(result?.command) && result.command.length ? result.command : ctx.argv,
+    exitCode,
+    status: verified ? "PASS" : "FAIL",
+    assertions: { ...assertions, verified },
+    evidence: { ...evidence, ...(why.length ? { failedBecause: why } : {}) },
+  };
+}
+
+/** REQ-KEITH-04. Runs every check, emits every record, exits 1 if any record fails. */
+export async function runChecks(input, deps) {
+  const correlationId = deps.correlationId();
+  const records = [];
+  for (const row of CHECKS) {
+    const command = commandFor(row, {
+      container: input.container || profileFor(KEITH_NAME).container,
+      correlationId,
+      cli: deps.cli || "bin/container-computer.mjs",
+    });
+    let result;
+    try {
+      result = await deps.execute(command);
+    } catch (error) {
+      result = { exitCode: null, assertions: { verified: false }, evidence: { error: String(error.message).slice(0, 200) } };
+    }
+    records.push(judge(row, result, { correlationId, argv: command.argv }));
+  }
+  return {
+    exitCode: records.every((r) => r.status === "PASS") ? 0 : 1,
+    generatedAt: deps.now(),
+    records,
+  };
+}
+
+const touchesSdlc = (argv) => {
+  const sdlc = profileFor(SDLC_NAME);
+  return argv.some((a) =>
+    [sdlc.container, String(sdlc.transportPort), String(sdlc.controlPort), sdlc.stateDir].some(
+      (needle) => String(a).includes(needle),
+    ),
+  );
+};
+
+/** REQ-KEITH-05. Host-owned. Stops only Keith, preserves bot home, restores the Mac bot once. */
+export async function rollback(input, deps, options = {}) {
+  if (deps.insideContainer || !options.hostConfirmed)
+    return refuse("HOST_CONFIRMATION_REQUIRED", "rollback runs on the Mac with --host-confirmed");
+  const profile = profileFor(KEITH_NAME);
+  const stop = [
+    ...(input.stateId
+      ? [
+          {
+            step: "stop-transport",
+            argv: ["curl", "-sS", "--max-time", "5", "-X", "POST", "--data", input.stateId, `http://127.0.0.1:${profile.controlPort}/stop`],
+          },
+        ]
+      : []),
+    { step: "stop-container", argv: ["docker", "stop", profile.container] },
+    { step: "confirm-stopped", argv: ["docker", "inspect", "--format", "{{.State.Running}}", profile.container], expectStdout: "false" },
+  ];
+  const restore = {
+    step: "restore-mac-bot",
+    argv: input.macBotRestoreArgv || ["keith-mac-bot-restore"],
+  };
+  const plan = [...stop, restore];
+  const sdlcUnchanged = !plan.some((s) => touchesSdlc(s.argv));
+  const shared = { environment: "host", sdlcComputerUnchanged: sdlcUnchanged, preservedBotHome: true };
+  if (options.dryRun)
+    return {
+      exitCode: sdlcUnchanged ? 0 : 1,
+      rollback: {
+        ...shared,
+        dryRun: true,
+        steps: plan.map((s) => s.step),
+        stopped: KEITH_NAME,
+        originalMacBotRestored: false,
+        restoreAfterStop: plan.findIndex((s) => s.step === "restore-mac-bot") > plan.findIndex((s) => s.step === "confirm-stopped"),
+        deletes: [],
+      },
+    };
+  const run = async (s) => {
+    const r = await deps.execute({ check: "mac-rollback", step: s.step, environment: "host", argv: s.argv });
+    return r?.exitCode === 0;
+  };
+  for (const s of stop) {
+    // Stopping an already stopped transport may legitimately fail; the container stop is what counts.
+    if (!(await run(s)) && s.step !== "stop-transport")
+      return { ...refuse("ROLLBACK_STOP_FAILED", `step ${s.step} failed; Mac bot not restored`), rollback: { ...shared, stopped: null, originalMacBotRestored: false } };
+  }
+  const restored = await run(restore);
+  return {
+    exitCode: restored ? 0 : 1,
+    ...(restored ? {} : { code: "ROLLBACK_RESTORE_FAILED", error: "Mac bot restore failed" }),
+    rollback: { ...shared, stopped: KEITH_NAME, originalMacBotRestored: restored },
+  };
+}

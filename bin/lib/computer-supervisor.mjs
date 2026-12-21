@@ -1,6 +1,6 @@
 // Runs as agent, with an empty capability bounding set. Never log pairing offers.
 import { spawn } from "node:child_process";
-import { mkdir, writeFile, rename, rm } from "node:fs/promises";
+import { mkdir, writeFile, rename, rm, readFile } from "node:fs/promises";
 import { writeSync } from "node:fs";
 import { safeStartupError } from "./computer-startup.mjs";
 import { migrateRootHomeProfile } from "./computer-home.mjs";
@@ -15,6 +15,13 @@ try {
   /* Unreadable profile: leave untouched, server startup reports its own error. */
 }
 await mkdir("/run/sdlc", { recursive: true, mode: 0o700 });
+// Host loopback port the pairing offer advertises. Absent file = sdlc-computer's 17678;
+// keith-computer's install writes its own so the two never advertise the same port.
+let transportPort = "17678";
+try {
+  transportPort = (await readFile(`${root}/transport-port`, "utf8")).trim();
+} catch {}
+if (!/^\d{4,5}$/.test(transportPort)) transportPort = "17678";
 for (;;) {
   await rm("/run/sdlc/computer-ready", { force: true });
   const child = spawn(
@@ -27,7 +34,7 @@ for (;;) {
       "127.0.0.1",
       "--refuse-public",
       "--pairing-address",
-      "ws://127.0.0.1:17678",
+      `ws://127.0.0.1:${transportPort}`,
       "--json",
     ],
     {

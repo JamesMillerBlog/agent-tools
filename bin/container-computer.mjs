@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Host-only lifecycle. No shell commands with interpolated secrets; no host mounts.
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import {
   readFile,
@@ -26,24 +27,33 @@ import { proveComputer } from "./lib/computer-prove.mjs";
 import { completeComputerCreate } from "./lib/computer-repos.mjs";
 import { markerPath } from "./lib/computer-proof-marker.mjs";
 import { artifactVersion, safeStartupError } from "./lib/computer-startup.mjs";
+import {
+  profileFor,
+  planComputer,
+  evaluateProbe,
+  runChecks,
+  rollback as keithRollback,
+  allowedHosts,
+  KEITH_NAME,
+  VAULT_TARGET,
+  BOT_HOME_TARGET,
+} from "./lib/keith-computer.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 export const NAME = "sdlc-computer";
 export const CONTAINER = "orca-mac-docker-computer";
 export const REPO = "JamesMillerBlog/agent-tools";
-const stateDir = join(
-  process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
-  "sdlc/computer",
-);
-const statePath = join(stateDir, "state.json");
+// Active computer identity. Defaults to sdlc-computer; main() switches it for --name.
+let P = profileFor(NAME);
 const orca =
   process.env.ORCA_CLI_COMMAND ||
   "/Applications/Orca.app/Contents/Resources/bin/orca";
-const env = {
+const procEnv = () => ({
   ...process.env,
-  ORCA_VM_INSTANCE_ID: "computer",
+  ORCA_VM_INSTANCE_ID: P.instance,
   SDLC_REPO: REPO,
-};
+  ...keithBinds,
+});
 const hash = (data) => createHash("sha256").update(data).digest("hex");
 function parseJson(text) {
   try {
@@ -60,13 +70,21 @@ const exists = async (path) =>
     () => false,
   );
 
-export function validateComputer(info, expectedId) {
+const SDLC_PROFILE = profileFor(NAME);
+// Only keith-computer may carry binds, and only these two, with the approved writability.
+const keithBindAllowed = (m, profile) =>
+  profile.kind === "keith" &&
+  m.Type === "bind" &&
+  ((m.Destination === VAULT_TARGET && m.RW === false) ||
+    (m.Destination === BOT_HOME_TARGET && m.RW === true));
+
+export function validateComputer(info, expectedId, profile = SDLC_PROFILE) {
   const h = info.HostConfig || {};
   if (
-    info.Name !== `/${CONTAINER}` ||
+    info.Name !== `/${profile.container}` ||
     info.Id !== expectedId ||
     info.Config?.Labels?.["dev.sdlc.recipe"] !== "mac-docker" ||
-    info.Config?.Labels?.["dev.sdlc.instance"] !== "computer" ||
+    info.Config?.Labels?.["dev.sdlc.instance"] !== profile.instance ||
     info.Config?.Labels?.["dev.sdlc.repo"] !== REPO
   )
     throw new Error("Refusing computer identity mismatch");
@@ -76,7 +94,7 @@ export function validateComputer(info, expectedId) {
     ) !== JSON.stringify([...CAP_ADD].sort()) ||
     h.Privileged ||
     h.NetworkMode === "host" ||
-    info.Mounts?.some((m) => m.Type !== "tmpfs") ||
+    info.Mounts?.some((m) => m.Type !== "tmpfs" && !keithBindAllowed(m, profile)) ||
     !h.Tmpfs?.["/run/sdlc"] ||
     !h.CapDrop?.includes("ALL") ||
     !h.SecurityOpt?.includes("no-new-privileges") ||
@@ -108,27 +126,28 @@ export function validateComputer(info, expectedId) {
 
 async function inspect(state) {
   return validateComputer(
-    parseJson(await run("docker", ["inspect", CONTAINER]))[0],
+    parseJson(await run("docker", ["inspect", P.container]))[0],
     state.id,
+    P,
   );
 }
 async function save(state) {
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  await writeFile(`${statePath}.tmp`, JSON.stringify(state), { mode: 0o600 });
-  await rename(`${statePath}.tmp`, statePath);
+  await mkdir(P.stateDir, { recursive: true, mode: 0o700 });
+  await writeFile(`${P.statePath}.tmp`, JSON.stringify(state), { mode: 0o600 });
+  await rename(`${P.statePath}.tmp`, P.statePath);
 }
 // refresh-token also renews the container attestation certificate (key regenerated if a restart
 // cleared tmpfs). restart, create/start, refresh and prove all pass through here.
 export async function refresh(state, deps = {}) {
   await (deps.inspect || inspect)(state);
-  const result = await (deps.recipe || recipe)(["refresh-token", CONTAINER], {
-    env,
+  const result = await (deps.recipe || recipe)(["refresh-token", P.container], {
+    env: procEnv(),
     json: true,
   });
   // No data = the token refresh itself failed. With data the token is replaced and only the
   // attestation renewal failed: still restore runtime secrets, then fail loudly.
   if (result.exitCode && !result.data) throw new Error(result.errors.join("; "));
-  await (deps.restore || restoreRuntimeSecrets)(CONTAINER, REPO, env);
+  await (deps.restore || restoreRuntimeSecrets)(P.container, REPO, procEnv());
   if (result.exitCode) throw new Error(result.errors.join("; "));
   return result.data.token_expires_at;
 }
@@ -194,8 +213,30 @@ export async function stageRuntime(resources, target, stage) {
   return (await readFile(join(stage, ".runtime-node"), "utf8")).trim();
 }
 
-async function install(state, resources, nodeBinary) {
-  const arch = (await run("docker", ["exec", CONTAINER, "uname", "-m"])).trim();
+// keith-computer only: exact egress allowlist in this container's writable layer (the
+// entrypoint reads it on every start), its own host transport port for pairing, and the
+// observer/check scripts. Never touches sdlc-computer or the shared image.
+async function installKeith(kin) {
+  const sh = (script, input) =>
+    run("docker", ["exec", "-i", P.container, "sh", "-c", script, "sh"], input);
+  await sh(
+    "set -eu; install -d -m 755 /etc/sdlc; cat >/etc/sdlc/egress-allow; chmod 644 /etc/sdlc/egress-allow",
+    `${allowedHosts(kin).join("\n")}\n`,
+  );
+  await sh(
+    "set -eu; cat >/opt/sdlc-orca/transport-port; chmod 644 /opt/sdlc-orca/transport-port",
+    String(P.transportPort),
+  );
+  for (const file of ["keith-observe.mjs", "keith-check-runner.mjs"])
+    await run("docker", [
+      "cp",
+      join(root, "bin/lib", file),
+      `${P.container}:/opt/sdlc-orca/${file}`,
+    ]);
+}
+
+async function install(state, resources, nodeBinary, kin) {
+  const arch = (await run("docker", ["exec", P.container, "uname", "-m"])).trim();
   const stage = await mkdtemp(join(tmpdir(), "sdlc-computer-"));
   try {
     const target = arch === "aarch64" ? "linux-arm64-glibc" : "linux-x64-glibc";
@@ -258,19 +299,19 @@ async function install(state, resources, nodeBinary) {
       '#!/bin/sh\nexec /opt/sdlc-orca/bin/node /opt/sdlc-orca/out/cli/index.js "$@"\n',
       { mode: 0o755 },
     );
-    await run("docker", ["exec", CONTAINER, "mkdir", "-p", "/opt/sdlc-orca"]);
-    await run("docker", ["cp", `${stage}/.`, `${CONTAINER}:/opt/sdlc-orca`]);
+    await run("docker", ["exec", P.container, "mkdir", "-p", "/opt/sdlc-orca"]);
+    await run("docker", ["cp", `${stage}/.`, `${P.container}:/opt/sdlc-orca`]);
     // orcad's pinned runtime reference is relative to the SLOT'S PARENT.
     await run("docker", [
       "exec",
-      CONTAINER,
+      P.container,
       "mkdir",
       "-p",
       `/opt/${dirname(runtimeRelative)}`,
     ]);
     await run("docker", [
       "exec",
-      CONTAINER,
+      P.container,
       "mv",
       `/opt/sdlc-orca/${runtimeRelative}`,
       `/opt/${runtimeRelative}`,
@@ -297,7 +338,7 @@ async function install(state, resources, nodeBinary) {
           "-i",
           "--user",
           "agent",
-          CONTAINER,
+          P.container,
           "node",
           "/opt/sdlc-orca/computer-verify.mjs",
           "--report",
@@ -311,7 +352,7 @@ async function install(state, resources, nodeBinary) {
       );
     await run("docker", [
       "exec",
-      CONTAINER,
+      P.container,
       "ln",
       "-sf",
       `/opt/${runtimeRelative}`,
@@ -321,7 +362,7 @@ async function install(state, resources, nodeBinary) {
       "exec",
       "--user",
       "agent",
-      CONTAINER,
+      P.container,
       "/opt/sdlc-orca/bin/node",
       "/opt/sdlc-orca/orcad.js",
       "--version",
@@ -329,7 +370,7 @@ async function install(state, resources, nodeBinary) {
     const prestart = parseJson(
       await run("docker", [
         "exec",
-        CONTAINER,
+        P.container,
         "node",
         "/opt/sdlc-orca/computer-prestart.mjs",
         "--report",
@@ -339,7 +380,7 @@ async function install(state, resources, nodeBinary) {
       throw new Error(`Prestart failed: ${prestart.firstError}`);
     await run("docker", [
       "exec",
-      CONTAINER,
+      P.container,
       "sh",
       "-c",
       "set -eu; test -f /usr/local/bin/sdlc-entrypoint.base || cp /usr/local/bin/sdlc-entrypoint /usr/local/bin/sdlc-entrypoint.base; ln -sf /opt/sdlc-orca/bin/orca /usr/local/bin/orca; ln -sf /opt/sdlc-orca/bin/orca /usr/local/bin/orca-ide",
@@ -347,25 +388,27 @@ async function install(state, resources, nodeBinary) {
     await run("docker", [
       "cp",
       join(root, "bin/lib/computer-entrypoint.sh"),
-      `${CONTAINER}:/usr/local/bin/sdlc-entrypoint`,
+      `${P.container}:/usr/local/bin/sdlc-entrypoint`,
     ]);
     await run("docker", [
       "exec",
-      CONTAINER,
+      P.container,
       "chmod",
       "755",
       "/usr/local/bin/sdlc-entrypoint",
     ]);
-    // No host auth.json or extensions cross this boundary.
-    await run("docker", [
-      "exec",
-      "--user",
-      "agent",
-      CONTAINER,
-      "node",
-      "/opt/sdlc-orca/computer-provider.mjs",
-    ]);
-    await run("docker", ["update", "--restart", "unless-stopped", CONTAINER]);
+    if (P.kind === "keith") await installKeith(kin);
+    else
+      // No host auth.json or extensions cross this boundary.
+      await run("docker", [
+        "exec",
+        "--user",
+        "agent",
+        P.container,
+        "node",
+        "/opt/sdlc-orca/computer-provider.mjs",
+      ]);
+    await run("docker", ["update", "--restart", "unless-stopped", P.container]);
     state.installed = true;
     state.layoutVersion = 3;
     await save(state);
@@ -382,7 +425,7 @@ async function ready() {
           "exec",
           "--user",
           "agent",
-          CONTAINER,
+          P.container,
           "cat",
           "/run/sdlc/computer-ready",
         ]),
@@ -395,7 +438,7 @@ async function ready() {
   try {
     const sanitized = await run("docker", [
       "exec",
-      CONTAINER,
+      P.container,
       "cat",
       "/var/log/sdlc-computer/server.stderr",
     ]);
@@ -409,7 +452,7 @@ async function startBridge(state) {
   // Only this computer service owns the private PID receipt. Never kill a PID
   // merely because it is present in a stale file; use authenticated health.
   try {
-    const response = await fetch("http://127.0.0.1:17679/health");
+    const response = await fetch(`http://127.0.0.1:${P.controlPort}/health`);
     if ((await response.text()) === state.id) return;
     throw new Error("Computer bridge port belongs to another service");
   } catch (error) {
@@ -418,7 +461,7 @@ async function startBridge(state) {
   }
   const child = spawn(
     process.execPath,
-    [join(root, "bin/lib/computer-bridge.mjs"), state.id, root],
+    [join(root, "bin/lib/computer-bridge.mjs"), state.id, root, P.name],
     {
       detached: true,
       stdio: "ignore",
@@ -429,7 +472,7 @@ async function startBridge(state) {
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
       if (
-        (await (await fetch("http://127.0.0.1:17679/health")).text()) ===
+        (await (await fetch(`http://127.0.0.1:${P.controlPort}/health`)).text()) ===
         state.id
       )
         return;
@@ -445,16 +488,16 @@ export async function syncScripts() {
     await run("docker", [
       "cp",
       join(root, "bin/lib", file),
-      `${CONTAINER}:/opt/sdlc-orca/${file}`,
+      `${P.container}:/opt/sdlc-orca/${file}`,
     ]);
   await run("docker", [
     "cp",
     join(root, "bin/lib/computer-entrypoint.sh"),
-    `${CONTAINER}:/usr/local/bin/sdlc-entrypoint`,
+    `${P.container}:/usr/local/bin/sdlc-entrypoint`,
   ]);
   await run("docker", [
     "exec",
-    CONTAINER,
+    P.container,
     "chmod",
     "755",
     "/usr/local/bin/sdlc-entrypoint",
@@ -463,7 +506,7 @@ export async function syncScripts() {
 async function restart(state) {
   await inspect(state);
   await syncScripts();
-  await run("docker", ["restart", CONTAINER]);
+  await run("docker", ["restart", P.container]);
   await refresh(state);
   await ready();
   await startBridge(state);
@@ -477,7 +520,7 @@ async function pair(state) {
       "environment",
       "add",
       "--name",
-      NAME,
+      P.name,
       "--pairing-code",
       value.pairing.url,
       "--json",
@@ -493,66 +536,121 @@ export function createAction(state, running) {
   return running ? "keep" : "start";
 }
 
-export async function main(args) {
-  const [operation, ...flags] = args;
-  if (
-    !["create", "status", "restart", "destroy", "refresh", "prove"].includes(
-      operation,
-    )
-  )
-    throw new Error(
-      "Usage: bin/container-computer.mjs create [--resources PATH] [--node-binary PATH] | status | restart | refresh | prove | destroy",
+const LIFECYCLE = ["create", "status", "restart", "destroy", "refresh", "prove"];
+const KEITH_OPS = ["plan", "probe", "checks", "rollback"];
+const USAGE =
+  "Usage: bin/container-computer.mjs [--name sdlc-computer|keith-computer] create [--resources PATH] [--node-binary PATH] | status | restart | refresh | prove | destroy | (keith-computer only) plan | probe | checks | rollback --host-confirmed [--dry-run]";
+// Host bind sources for keith-computer create, handed to the recipe via env (never argv).
+let keithBinds = {};
+
+async function keithOperation(operation, options, deps, kin) {
+  const input = kin;
+  if (operation === "plan") return planComputer(input);
+  if (operation === "probe")
+    return evaluateProbe(
+      input,
+      deps.observations ?? (await (await import("./lib/keith-host.mjs")).collectObservations(input)),
     );
+  const host = await import("./lib/keith-host.mjs");
+  if (operation === "checks")
+    return runChecks(input, {
+      execute: deps.execute ?? host.defaultExecute(),
+      correlationId: deps.correlationId ?? (() => createHash("sha256").update(`${Date.now()}${process.pid}`).digest("hex").slice(0, 16)),
+      now: deps.now ?? (() => new Date().toISOString()),
+      cli: fileURLToPath(import.meta.url),
+    });
+  let stateId = input.stateId;
+  if (!deps.input && !stateId)
+    try {
+      stateId = JSON.parse(await readFile(P.statePath, "utf8")).id;
+    } catch {}
+  return keithRollback(
+    { ...input, stateId },
+    {
+      execute: deps.execute ?? host.defaultExecute(),
+      insideContainer: deps.insideContainer ?? false,
+    },
+    { hostConfirmed: options["--host-confirmed"], dryRun: options["--dry-run"] },
+  );
+}
+
+export async function main(args, deps = {}) {
+  const [operation, ...flags] = args;
+  if (![...LIFECYCLE, ...KEITH_OPS].includes(operation)) throw new Error(USAGE);
   const options = {};
+  const valued = {
+    create: ["--resources", "--node-binary", "--bot-home", "--vault-root"],
+  }[operation] || [];
+  const booleans = operation === "rollback" ? ["--host-confirmed", "--dry-run"] : [];
   while (flags.length) {
     const flag = flags.shift();
-    const value = flags.shift();
-    if (
-      operation !== "create" ||
-      !["--resources", "--node-binary"].includes(flag) ||
-      !value ||
-      options[flag]
-    )
+    if (booleans.includes(flag) && !options[flag]) {
+      options[flag] = true;
+      continue;
+    }
+    if (flag !== "--name" && !valued.includes(flag))
       throw new Error("Unknown, duplicate or missing computer option");
-    options[flag] = resolve(value);
+    const value = flags.shift();
+    if (!value || options[flag])
+      throw new Error("Unknown, duplicate or missing computer option");
+    options[flag] = flag === "--name" ? value : resolve(value);
   }
+  P = profileFor(options["--name"] || NAME);
+  keithBinds = {};
+  if (KEITH_OPS.includes(operation) && P.kind !== "keith") throw new Error(USAGE);
+  if (P.kind === "keith" && operation === "prove")
+    throw new Error(
+      "Usage: keith-computer is proven with `probe` and `checks`, not the GLM `prove`",
+    );
+  let kin;
+  if (P.kind === "keith" && (KEITH_OPS.includes(operation) || operation === "create")) {
+    kin = deps.input ?? (await import("./lib/keith-host.mjs")).loadInput({
+      ...process.env,
+      ...(options["--bot-home"] ? { SDLC_KEITH_BOT_HOME: options["--bot-home"] } : {}),
+      ...(options["--vault-root"] ? { SDLC_KEITH_VAULT_ROOT: options["--vault-root"] } : {}),
+    });
+    keithBinds = { SDLC_KEITH_BOT_HOME: kin.botHome, SDLC_KEITH_VAULT_ROOT: kin.vaultRoot };
+  }
+  if (KEITH_OPS.includes(operation)) return keithOperation(operation, options, deps, kin);
   let state;
   try {
-    state = JSON.parse(await readFile(statePath, "utf8"));
+    state = JSON.parse(await readFile(P.statePath, "utf8"));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
   if (operation === "destroy") {
-    if (!state) return { name: NAME, removed: 0 };
+    if (!state) return { name: P.name, removed: 0 };
     await inspect(state);
-    await rm(markerPath(NAME), { force: true });
+    await rm(markerPath(P.name), { force: true });
     if (state.paired)
-      await run(orca, ["environment", "rm", "--environment", NAME, "--json"]);
+      await run(orca, ["environment", "rm", "--environment", P.name, "--json"]);
     try {
-      await fetch("http://127.0.0.1:17679/stop", {
+      await fetch(`http://127.0.0.1:${P.controlPort}/stop`, {
         method: "POST",
         body: state.id,
       });
     } catch {}
-    const result = await recipe(["destroy", "mac-docker"], { env, json: true });
+    const result = await recipe(["destroy", "mac-docker"], { env: procEnv(), json: true });
     if (result.exitCode) throw new Error(result.errors.join("; "));
-    await rm(statePath);
-    return { name: NAME, removed: result.data.removed };
+    await rm(P.statePath);
+    return { name: P.name, removed: result.data.removed };
   }
   if (!state && operation === "create") {
+    if (P.kind === "keith" && !(await (await import("./lib/keith-host.mjs")).scanBotHome(kin.botHome)))
+      throw new Error("Bot home credential scan failed; refusing to mount it");
     // Adopt only the explicitly assigned inherited recipe instance, matching its
     // recipe receipt and full hardening. No arbitrary containers are adopted.
     const receiptPath = join(
-      env.XDG_CONFIG_HOME || join(homedir(), ".config"),
+      process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
       "sdlc/ssh/instances",
-      `${CONTAINER}.json`,
+      `${P.container}.json`,
     );
     let receipt;
     if (await exists(receiptPath))
       receipt = parseJson(await readFile(receiptPath, "utf8"));
     else {
       const result = await recipe(["create", "mac-docker"], {
-        env,
+        env: procEnv(),
         json: true,
       });
       if (result.exitCode) throw new Error(result.errors.join("; "));
@@ -560,8 +658,8 @@ export async function main(args) {
     }
     state = {
       id: receipt.id,
-      name: NAME,
-      container: CONTAINER,
+      name: P.name,
+      container: P.container,
       installed: false,
       paired: false,
     };
@@ -577,18 +675,19 @@ export async function main(args) {
         state,
         options["--resources"] || "/Applications/Orca.app/Contents/Resources",
         options["--node-binary"],
+        kin,
       );
       await restart(state);
     } else {
       if (action === "start") {
-        await run("docker", ["start", CONTAINER]);
+        await run("docker", ["start", P.container]);
         await refresh(state);
         await ready();
       }
       await startBridge(state);
     }
     await completeComputerCreate({
-      state, pair, execute: run, cli: orca, name: NAME, container: CONTAINER,
+      state, pair, execute: run, cli: orca, name: P.name, container: P.container,
     });
   } else if (operation === "restart") await restart(state);
   else if (operation === "refresh") await refresh(state);
@@ -596,8 +695,8 @@ export async function main(args) {
     operation === "prove"
       ? await proveComputer({
           state,
-          name: NAME,
-          container: CONTAINER,
+          name: P.name,
+          container: P.container,
           root,
           cli: orca,
           execute: run,
@@ -610,15 +709,15 @@ export async function main(args) {
   let pairedReachable = false;
   if (state.paired) {
     const response = parseJson(
-      await run(orca, ["repo", "list", "--environment", NAME, "--json"]),
+      await run(orca, ["repo", "list", "--environment", P.name, "--json"]),
     );
     pairedReachable = response.ok === true;
     if (!pairedReachable)
       throw new Error("Stored computer pairing is not reachable");
   }
   return {
-    name: NAME,
-    container: CONTAINER,
+    name: P.name,
+    container: P.container,
     id: state.id,
     running: info.State.Running,
     restartPolicy: info.HostConfig.RestartPolicy.Name,
@@ -631,8 +730,13 @@ if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  main(process.argv.slice(2))
-    .then((result) => console.log(JSON.stringify(result)))
+  main(process.argv.slice(2), {
+    insideContainer: existsSync("/.dockerenv"),
+  })
+    .then((result) => {
+      console.log(JSON.stringify(result));
+      if (result?.exitCode) process.exitCode = result.exitCode;
+    })
     .catch((error) => {
       console.error(error.message);
       process.exitCode = 1;

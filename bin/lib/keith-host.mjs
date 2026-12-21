@@ -1,0 +1,166 @@
+// Host-side collectors for keith-computer. Used only when main() is not given injected deps,
+// i.e. on the operator's real run. Metadata only: no credential value is read, printed or stored.
+import * as fsp from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { runProcess as run } from "../../src/commands/recipe.js";
+import {
+  AGENT_UID,
+  BOT_HOME_TARGET,
+  VAULT_TARGET,
+  KEITH_NAME,
+  profileFor,
+} from "./keith-computer.mjs";
+
+const OBSERVER = "/opt/sdlc-orca/keith-observe.mjs";
+const CREDENTIAL_NAME = /(^|\/)(hosts\.yml|auth\.json|\.env[^/]*|credentials[^/]*|id_(rsa|ed25519|ecdsa)|[^/]*\.pem|[^/]*\.p12)$/i;
+const CREDENTIAL_SHAPE = /(sk-ant-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+
+/** Walk a directory and report only whether credential-like material exists. Never returns content. */
+export async function scanBotHome(root, { maxFiles = 20000, maxBytes = 1 << 20 } = {}) {
+  let files = 0;
+  const walk = async (dir) => {
+    for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+      if (entry.name === ".git" || entry.name === "node_modules") continue;
+      const path = `${dir}/${entry.name}`;
+      if (entry.isSymbolicLink()) return false;
+      if (entry.isDirectory()) {
+        if ((await walk(path)) === false) return false;
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (++files > maxFiles || CREDENTIAL_NAME.test(path)) return false;
+      const info = await fsp.stat(path);
+      if (info.size > maxBytes) continue;
+      if (CREDENTIAL_SHAPE.test(await fsp.readFile(path, "latin1"))) return false;
+    }
+    return true;
+  };
+  return (await walk(root)) !== false;
+}
+
+const docker = (args, input) => run("docker", args, input);
+const exec = (container, user, args, input) =>
+  docker(["exec", ...(input === undefined ? [] : ["-i"]), "--user", user, container, ...args], input);
+const json = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("Probe returned invalid JSON; raw output withheld");
+  }
+};
+
+/** Operator-supplied input: paths and relay host come from env, never from a file in the repo. */
+export function loadInput(env = process.env) {
+  const need = (name) => {
+    if (!env[name]) throw new Error(`Usage: set ${name} (see docs/keith-computer-runbook.md)`);
+    return env[name];
+  };
+  const profile = profileFor(KEITH_NAME);
+  const sdlc = profileFor("sdlc-computer");
+  return {
+    profile: "keith",
+    name: profile.name,
+    container: profile.container,
+    instance: profile.instance,
+    transportPort: profile.transportPort,
+    controlPort: profile.controlPort,
+    existing: [
+      { name: sdlc.name, container: sdlc.container, transportPort: sdlc.transportPort, controlPort: sdlc.controlPort, statePath: sdlc.statePath, volumes: [] },
+    ],
+    botHome: need("SDLC_KEITH_BOT_HOME"),
+    vaultRoot: need("SDLC_KEITH_VAULT_ROOT"),
+    relayHost: need("SDLC_KEITH_RELAY_HOST"),
+    slackConnected: env.SDLC_KEITH_SLACK_CONNECTED === "1",
+    macBotRestoreArgv: env.SDLC_KEITH_MAC_BOT_RESTORE_ARGV ? JSON.parse(env.SDLC_KEITH_MAC_BOT_RESTORE_ARGV) : undefined,
+  };
+}
+
+/** Collect observations from the live container. Credential values are compared in-container only. */
+export async function collectObservations(input) {
+  const container = input.container;
+  const inside = json(await exec(container, "agent", ["node", OBSERVER, "observe", ...(input.slackConnected ? ["--slack"] : []), "--relay", input.relayHost]));
+  const info = json(await docker(["inspect", container]))[0];
+  const mounts = [];
+  for (const m of info.Mounts || []) {
+    if (m.Type !== "bind") continue;
+    const opts = (info.HostConfig?.Mounts || []).find((h) => h.Target === m.Destination)?.BindOptions || {};
+    mounts.push({
+      type: "bind",
+      source: m.Source,
+      destination: m.Destination,
+      writable: m.RW === true,
+      recursiveReadOnly: m.RW === false && opts.ReadOnlyForceRecursive === true,
+      ...(m.Destination === BOT_HOME_TARGET ? { credentialScanPassed: await scanBotHome(input.botHome) } : {}),
+    });
+  }
+  for (const target of Object.keys(info.HostConfig?.Tmpfs || {})) mounts.push({ type: "tmpfs", destination: target });
+  const observations = { ...inside, mounts };
+  if (inside.claudeCredential) {
+    // Needle scans run inside the container as root: the value never leaves it.
+    const fs = json(await exec(container, "root", ["node", OBSERVER, "scan-fs"]));
+    const piped = async (text) => json(await exec(container, "root", ["node", OBSERVER, "scan-stdin"], text)).clean === true;
+    const history = await docker(["history", "--no-trunc", info.Image]);
+    observations.claudeCredential = {
+      ...inside.claudeCredential,
+      outsideTmpfsClean: fs.outsideTmpfsClean === true,
+      allProcessEnvsClean: fs.allProcessEnvsClean === true,
+      imageLayersClean: fs.outsideTmpfsClean === true && (await piped(history)),
+      inspectClean: await piped(JSON.stringify(info)),
+      logsClean: await piped(await docker(["logs", container])),
+    };
+  }
+  return observations;
+}
+
+/** Real executor for check commands. Reads JSON {exitCode?, assertions, evidence} from stdout. */
+export function defaultExecute() {
+  return async (command) => {
+    const [file, ...args] = command.argv;
+    const out = await new Promise((resolve) => {
+      let stdout = "";
+      const child = spawn(file, args, { stdio: ["ignore", "pipe", "ignore"] });
+      child.stdout.on("data", (d) => {
+        if (stdout.length < 1 << 20) stdout += d;
+      });
+      child.on("error", () => resolve({ code: 127, stdout: "" }));
+      child.on("close", (code) => resolve({ code, stdout }));
+    });
+    let body;
+    try {
+      body = JSON.parse(out.stdout);
+    } catch {
+      body = undefined;
+    }
+    if (command.environment === "host" && command.check === "mac-rollback") {
+      const r = body?.rollback;
+      const verified =
+        out.code === 0 &&
+        r?.environment === "host" &&
+        r.dryRun === true &&
+        r.stopped === KEITH_NAME &&
+        r.preservedBotHome === true &&
+        r.sdlcComputerUnchanged === true &&
+        r.restoreAfterStop === true &&
+        Array.isArray(r.deletes) &&
+        r.deletes.length === 0;
+      return { exitCode: out.code, assertions: { verified }, evidence: r || {} };
+    }
+    return { exitCode: out.code, ...(body && typeof body === "object" ? { assertions: body.assertions, evidence: body.evidence } : {}) };
+  };
+}
+
+// Mirrors SECRET_WRITE in src/commands/recipe.js: tmpfs-checked, atomic, stdin only.
+export const CLAUDE_WRITE =
+  'set -eu; umask 277; test "$(stat -f -c %T /run/sdlc)" = tmpfs; t=$(mktemp /run/sdlc/.claude.XXXXXX); trap \'rm -f "$t"\' EXIT; cat >"$t"; test -s "$t"; chmod 0400 "$t"; chown 1001:1001 "$t"; mv -f "$t" /run/sdlc/claude-credential; printf stdin >/run/sdlc/.claude-credential.delivery; chmod 0444 /run/sdlc/.claude-credential.delivery';
+
+/** Operator-invoked only; never called from create, restart or any lifecycle path.
+ * `credential` is whatever the operator piped on stdin. Nothing is logged or returned of it. */
+export async function injectClaudeCredential(credential, { container = profileFor(KEITH_NAME).container, execute = run } = {}) {
+  if (container !== profileFor(KEITH_NAME).container) throw new Error("Refusing to inject outside keith-computer");
+  if (typeof credential !== "string" || credential.trim().length < 8)
+    throw new Error("Credential on stdin is empty or too short; nothing written");
+  await execute("docker", ["exec", "-i", container, "sh", "-c", CLAUDE_WRITE, "write-claude"], credential);
+  return { injected: true, path: "/run/sdlc/claude-credential", mode: "0400", uid: AGENT_UID };
+}
+
+export { VAULT_TARGET };

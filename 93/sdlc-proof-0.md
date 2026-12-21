@@ -20,11 +20,12 @@ coordinator-approved ephemeral `demoOnly: true` proof context in a private recip
 | same files plus `test/proof-scope-git.test.js` after implementation (host) | 0 | green |
 | `npx vitest run` full suite on branch (host, after `npm ci`) | 0 | 56 files, 1517 passed, 73 expected fail, 2 skipped |
 | `node bin/sdlc proof run --req REQ-PROOF-7 ... -- node node_modules/vitest/vitest.mjs run test/proof-scope.test.js test/proof-scope-git.test.js test/proof-summary-report.test.js` (recipe container) | 0 | signed **demo-only** record, 65 tests passed, replay PENDING |
-| `git apply --check` then `git apply` of `patches/proofs/gate.patch` then `patches/proofs-scope/gate.patch`, then `npx vitest run` (scratch worktree) | 0 | 56 files, 1577 passed, 13 expected fail; REQ-PROOF-7 gate cases run as ordinary tests |
+| After rebase onto main with PR 91: `git apply --check` then `git apply` of `patches/proofs/gate.patch`, `patches/proofs-scope/layout-on-proofs.patch`, `patches/proofs-scope/gate.patch`, then `npx vitest run` (scratch worktree) | 0 | 60 files, 1678 passed, 13 expected fail; REQ-PROOF-7 gate cases run as ordinary tests |
+| `npx vitest run` on the rebased branch (host) | 0 | 60 files, 1618 passed, 73 expected fail, 2 skipped |
 | `npx vitest run` full suite inside recipe container | 1 | 4 failures, all in `test/privacy.test.js`; the same 4 fail identically on `origin/main` in that container (container attestation key changes `sdlc pr` behaviour); not caused by this change |
 
 Signed demo record ID: `1ff837932b70ab7fb44cceb5f638be894ccb35a8e80a640a1981c1c354c127d5` (JSON not attached:
-PR attachments are Markdown-only). It is bound to head `f89637f`, not to later heads that only add this file.
+PR attachments are Markdown-only). It is bound to pre-rebase head `f89637f`, not to the rebased heads (demo record, historical evidence only; CI replay PENDING).
 
 ## What the tests cover
 

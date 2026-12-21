@@ -389,6 +389,33 @@ async function uploadProofs(api, repo, number, proofs) {
       sha: sha(blob?.sha),
     });
   }
+  // Re-running `pr open` replaces this PR's proof set: remove files of an earlier
+  // upload that are no longer supplied (e.g. unsupported artifact types), so the
+  // artifact publisher never re-reads them. Other PRs' directories stay untouched.
+  if (tree) {
+    const top = await api.request("GET", `${root}/trees/${tree}`);
+    const dir = (top?.tree ?? []).find(
+      (/** @type {any} */ entry) =>
+        entry?.path === String(number) && entry?.type === "tree",
+    );
+    if (dir) {
+      const stale = await api.request("GET", `${root}/trees/${sha(dir.sha)}`);
+      if (stale?.truncated) throw new GitHubError("Proof directory too large");
+      const keep = new Set(proofs.map((proof) => proof.name));
+      for (const entry of stale?.tree ?? [])
+        if (
+          entry?.type === "blob" &&
+          typeof entry.path === "string" &&
+          !keep.has(entry.path)
+        )
+          entries.push({
+            path: `${number}/${entry.path}`,
+            mode: "100644",
+            type: "blob",
+            sha: null,
+          });
+    }
+  }
   const createdTree = await api.request("POST", `${root}/trees`, {
     ...(tree ? { base_tree: tree } : {}),
     tree: entries,

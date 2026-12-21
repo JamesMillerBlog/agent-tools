@@ -339,6 +339,54 @@ describe("REQ-TOOLS-02 AC-1 PR open and proofs", () => {
       before,
     );
   });
+  it("replaces this PR's earlier proof files and leaves other PRs alone", async () => {
+    const api = openNetwork({
+      request: ({ path, method }) => {
+        if (path.endsWith("/git/ref/heads/sdlc-proofs"))
+          return reply({ object: { sha: head } });
+        if (path.endsWith(`/git/commits/${head}`))
+          return reply({ tree: { sha: head } });
+        if (path.endsWith(`/git/trees/${head}`))
+          return reply({
+            tree: [
+              { path: "7", type: "tree", sha: other },
+              { path: "8", type: "tree", sha: head },
+            ],
+          });
+        if (path.endsWith(`/git/trees/${other}`))
+          return reply({
+            tree: [
+              { path: "old-record.json", type: "blob", sha: head },
+              { path: "pull_request_template.md", type: "blob", sha: head },
+            ],
+          });
+        if (path.endsWith("/git/refs/heads/sdlc-proofs") && method === "PATCH")
+          return reply({});
+      },
+    });
+    expect(
+      (
+        await invoke(
+          [...openArgs, "--proof", ".github/pull_request_template.md"],
+          api,
+        )
+      ).exitCode,
+    ).toBe(0);
+    const tree = JSON.parse(
+      required(
+        api.mock.calls.find(
+          ([url, options]) =>
+            url.endsWith("/git/trees") && options.method === "POST",
+        ),
+      )[1].body,
+    ).tree;
+    expect(tree.map((/** @type {any} */ entry) => entry.path)).toEqual([
+      "7/pull_request_template.md",
+      "7/old-record.json",
+    ]);
+    expect(tree[1].sha).toBeNull();
+  });
+
   it("updates proof branch without force and preserves other proof files through base_tree", async () => {
     const api = openNetwork({
       request: ({ path, method }) => {
@@ -346,6 +394,7 @@ describe("REQ-TOOLS-02 AC-1 PR open and proofs", () => {
           return reply({ object: { sha: head } });
         if (path.endsWith(`/git/commits/${head}`))
           return reply({ tree: { sha: head } });
+        if (path.includes("/git/trees/")) return reply({ tree: [] });
         if (path.endsWith("/git/refs/heads/sdlc-proofs") && method === "PATCH")
           return reply({});
       },

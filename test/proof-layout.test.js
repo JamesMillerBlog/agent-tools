@@ -293,3 +293,40 @@ describe("sdlc pr open puts only the small index in the PR body", () => {
     expect(two.indexOf("REQ-PROOF-8 |")).toBeLessThan(two.indexOf("REQ-PROOF-9 |"));
   });
 });
+
+describe("replay verdict and job-step link rendering", () => {
+  it("renders PASS replay verdict and job-step link instead of PENDING", () => {
+    const md = renderProofArtifact(record(), {
+      ...ctx,
+      replayVerdict: "PASS",
+    });
+    expect(md).toContain(`| CI replay | **PASS** — [CI replay run, job step](${REPLAY}) |`);
+    expect(md).not.toContain("PENDING:");
+  });
+
+  it("renders EXCUSED replay verdict with explicit main-comparison evidence", () => {
+    const md = renderProofArtifact(record(), {
+      ...ctx,
+      replayVerdict: "EXCUSED",
+      replayResult: {
+        verdict: "EXCUSED",
+        expectedExit: 0,
+        observedExit: 1,
+        mainComparison: { ran: true, exitCode: 1, failedOnMain: true },
+      },
+    });
+    expect(md).toContain("**EXCUSED**");
+    expect(md).toContain("main also exited 1");
+    expect(md).toContain(REPLAY);
+    expect(md).not.toContain("PENDING:");
+  });
+
+  it("renders FAIL replay verdict with job-step link", () => {
+    const md = renderProofArtifact(record(), {
+      ...ctx,
+      replayVerdict: "FAIL",
+    });
+    expect(md).toContain(`| CI replay | **FAIL** — [CI replay run, job step](${REPLAY}) |`);
+    expect(md).not.toContain("PENDING:");
+  });
+});

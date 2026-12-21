@@ -172,7 +172,7 @@ const shellQuote = (arg) =>
 
 /** Generate the 7-part artifact. Throws (fail closed) on any incomplete or foreign input.
  * @param {any} record
- * @param {{repo:string, head:string, recordUrl:string, replayUrl?:string, replayRunId?:string}} ctx */
+ * @param {{repo:string, head:string, recordUrl:string, replayUrl?:string, replayRunId?:string, replayVerdict?:string, replayResult?:any}} ctx */
 export function renderProofArtifact(record, ctx) {
   if (record?.repo !== ctx.repo) throw new Error("record repo is not this repo");
   if (record?.head !== ctx.head) throw new Error("record head is not the PR head");
@@ -206,8 +206,18 @@ export function renderProofArtifact(record, ctx) {
         `- ${escapeProof(a.field)}: expected ${escapeProof(a.expected)}, actual ${escapeProof(a.actual)} (${a.pass ? "match" : "MISMATCH"})`,
     )
     .join("\n");
+  const replayVerdict = ctx.replayVerdict ?? ctx.replayResult?.verdict;
   const replay = ctx.replayUrl
-    ? `[CI replay run, job step](${ctx.replayUrl})`
+    ? replayVerdict === "EXCUSED"
+      ? `**EXCUSED**${
+          ctx.replayResult?.mainComparison?.ran === true &&
+          ctx.replayResult?.mainComparison?.exitCode !== undefined
+            ? ` (main also exited ${ctx.replayResult.mainComparison.exitCode})`
+            : ""
+        } — [CI replay run, job step](${ctx.replayUrl})`
+      : replayVerdict
+        ? `**${escapeProof(replayVerdict)}** — [CI replay run, job step](${ctx.replayUrl})`
+        : `[CI replay run, job step](${ctx.replayUrl})`
     : "PENDING: not yet replayed by trusted CI; the recorded verdict above is not a gate PASS";
   const time = new Date(record.createdAt).toISOString();
   return [

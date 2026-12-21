@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+// gate-replay-verify.mjs.txt — base-side gate verification for proof replay (JAM-359).
+// Reads rules/proof-replay.json (default enabled: false). When enabled, verifies SDLC_REPLAY_URL
+// via GitHub API and requires PASS (or EXCUSED with mainComparison evidence) for every requirement.
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { evaluateReplayGate, loadReplayConfig } from "../../src/lib/proof-replay-verify.js";
+
+function arg(name) {
+  const idx = process.argv.indexOf(name);
+  return idx >= 0 ? process.argv[idx + 1] : undefined;
+}
+
+const configPath = arg("--config") ?? "rules/proof-replay.json";
+const replayDir = arg("--replay-dir");
+const replayUrl = arg("--replay-url") ?? process.env.SDLC_REPLAY_URL;
+const repo = process.env.GITHUB_REPOSITORY ?? "";
+const headSha = arg("--head") ?? process.env.PR_HEAD_SHA ?? "";
+const requirements = (arg("--reqs") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+
+const config = await loadReplayConfig(async () => readFile(configPath, "utf8"));
+const replayResults = [];
+if (replayDir) {
+  for (const name of (await readdir(replayDir).catch(() => [])).sort()) {
+    if (!name.endsWith(".replay.json")) continue;
+    replayResults.push(JSON.parse(await readFile(join(replayDir, name), "utf8")));
+  }
+}
+
+const result = await evaluateReplayGate({
+  repo,
+  headSha,
+  requirements: requirements.length ? requirements : replayResults.map((r) => r.requirementId),
+  replayUrl,
+  replayResults,
+  config,
+  token: process.env.GH_TOKEN ?? "",
+  apiUrl: process.env.GITHUB_API_URL ?? "https://api.github.com",
+});
+
+console.log(`${result.status.toUpperCase()} ${result.name}: ${result.message}`);
+process.exitCode = result.status === "fail" ? 1 : 0;

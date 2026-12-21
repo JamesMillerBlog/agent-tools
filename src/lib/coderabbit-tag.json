@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "repos": ["JamesMillerBlog/agent-tools", "JamesMillerBlog/blog"],
+  "comment": "@coderabbitai review",
+  "marker": "<!-- sdlc:coderabbit-tag v1 -->"
+}

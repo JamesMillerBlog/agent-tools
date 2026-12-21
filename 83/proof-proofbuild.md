@@ -84,3 +84,17 @@ Supersedes the stale "Current status" and "Historical stop condition" sections a
 | `gh api .../actions/runs?branch=main&head_sha=d7181b6...&status=failure` (read-only) | 0 | `total_count: 0`: no failing main CI run at that SHA, so no main-failure excuse. Branch-wide main list has one failure: "SDLC human merge grant" at `d7d981c` (grant job, not a test failure); not used as baseline evidence. |
 
 Replay is PENDING: recording PASS and signature verification are not trusted CI replay. Demo records are DEMO-ONLY and carry no production trust. REQ-PROOF-7 not implemented. Known remaining failure on main and in LANDED tree: PR 80 `admin protected-paths patch`.
+
+## Republish at rebased head 09d0e8eb9779c259d1c0308dc65ff12a2940615e (base d24b691)
+
+First publish failed: the artifact publisher rejected the `.json` records (`...json is not a supported file type (supported: png, jpg, jpeg, gif, webp, svg, mp4, mov, webm)`, then `gh pr-artifact publish failed`, exit 1, run 50809250025). The branch was also rebased onto main `d24b691`, so the first records named a stale head. Changes: (1) `src/commands/pr.js` now deletes this PR's earlier `sdlc-proofs/<PR>/` files that a re-run no longer supplies (otherwise the old `.json` files kept failing the publisher); regression test added; full `npx vitest run` exit 0 (1371 pass, 43 expected-red, 2 skipped; PR 80 failure no longer present on main). (2) All seven DEMO-ONLY records re-recorded in a fresh recipe container at `09d0e8e` (33 steps, every exit 0) and inlined as fenced JSON in `proof-records.md`. Replay remains PENDING; DEMO-ONLY records carry no production trust.
+
+| REQ | Record id | Recording | Signature | Replay |
+| --- | --- | --- | --- | --- |
+| REQ-CONT-01 | `46f27eff362180ff...` | PASS | verified | PENDING |
+| REQ-PROOF-1 | `0e8b75a50eb045df...` | PASS | verified | PENDING |
+| REQ-PROOF-2 | `58cb6aa25a1d4de1...` | PASS | verified | PENDING |
+| REQ-PROOF-3 | `63e32fb95f65269f...` | PASS | verified | PENDING |
+| REQ-PROOF-4 | `1ca608cec5d7282e...` | PASS | verified | PENDING |
+| REQ-PROOF-5 | `52ac44bc41cd8c1e...` | PASS | verified | PENDING |
+| REQ-PROOF-6 | `6a8728abbcc14429...` | PASS | verified | PENDING |

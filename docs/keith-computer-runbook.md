@@ -80,6 +80,35 @@ confirm `effectiveCaps` and `boundingCaps` are zero, and confirm repeated probes
 the folder workspace without leaving terminals behind. Unit tests use injected
 runners and do not prove live pairing, folder registration or capability inheritance.
 
+### Check execution context
+
+By default, every container check runs as the supervised user in an Orca terminal
+on paired `keith-computer`, with `--worktree path:/work/agent-tools`. That workspace
+must already exist. The host creates the terminal with `--keep-open`, sends the runner
+command with `terminal send --enter`, and closes that exact handle on success or failure.
+No terminal is focused. `--keep-open` prevents worker teardown from interrupting the
+check before explicit cleanup; it does not leave completed check terminals open.
+
+Runner JSON and process exit code go to private `/tmp/sdlc-check-<correlation>-<uuid>`
+files in the container. Only fixed Docker `cat`/`rm` argv retrieve and remove them.
+Polling uses Node timers, up to 660 reads with 500 ms between unsuccessful reads;
+each host subprocess has a 15-second bound. Missing/invalid exit files, malformed
+JSON, terminal failures, and cleanup failures produce FAIL, never automatic fallback.
+The runner's reported exit code remains authoritative when its wrapper exits zero;
+an unconfigured check with `exitCode: null` therefore stays FAIL. Each record carries
+the run correlation ID, separately from Patricia's reply correlation evidence.
+
+Explicit diagnostic fallback preserves direct Docker execution (without Orca runtime
+context, so Orca-dependent checks can fail):
+
+```sh
+node bin/container-computer.mjs checks --name keith-computer --docker-exec
+```
+
+Host rollback stays host-owned. Credential/mount probing and built-in vault checks
+remain unchanged; container checks, including credential and vault checks, use the
+same runner under supervised context by default.
+
 ### Check configuration
 
 Checks that depend on Keith's own tooling read argv from `keith-checks.json` in bot home

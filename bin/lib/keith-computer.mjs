@@ -368,6 +368,7 @@ export function judge(row, result, ctx) {
     requirement: row[0],
     check: row[1],
     environment: row[2],
+    correlationId: ctx.correlationId,
     command: Array.isArray(result?.command) && result.command.length ? result.command : ctx.argv,
     exitCode,
     status: verified ? "PASS" : "FAIL",

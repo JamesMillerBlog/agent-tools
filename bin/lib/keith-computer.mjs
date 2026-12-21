@@ -54,6 +54,13 @@ export const EGRESS_BASE_HOSTS = [
   "api.linear.app",
   "github.com",
 ];
+// Exact Orca account sign-in hosts for keith-computer only (JAM-349).
+// Kept separate from EGRESS_BASE_HOSTS so authtest-computer and sdlc-computer stay unchanged.
+// No wildcard, no relay, push or share hosts.
+export const KEITH_ORCA_SIGNIN_HOSTS = [
+  "login.onorca.dev",
+  "www.onorca.dev",
+];
 export const CHECKS = [
   ["REQ-KEITH-04-LINEAR", "linear-read", KEITH_NAME],
   ["REQ-KEITH-04-INBOX", "mail-inbox", KEITH_NAME],
@@ -151,10 +158,11 @@ export function normalizeRelayHost(value) {
     });
   return v;
 }
-export const allowedHosts = (input) =>
+export const allowedHosts = (input = {}) =>
   [
     ...new Set([
       ...EGRESS_BASE_HOSTS,
+      ...KEITH_ORCA_SIGNIN_HOSTS,
       ...[normalizeRelayHost(input.relayHost)].filter(Boolean),
       ...(input.slackConnected ? ["slack.com"] : []),
     ]),

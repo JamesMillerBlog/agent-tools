@@ -86,12 +86,16 @@ inspect`, or logs. Until James decides, no code path writes it.
 Not inherited from `sdlc-computer`'s additive defaults (npm, opencode.ai are
 dropped). Exact hosts, TCP 443 only:
 
-`api.anthropic.com`, `api.github.com`, `github.com`, `api.linear.app`, plus
-`slack.com` **only** when Slack is connected.
+`api.anthropic.com`, `api.github.com`, `github.com`, `api.linear.app`,
+`login.onorca.dev`, `www.onorca.dev`, plus `slack.com` **only** when Slack is
+connected.
 
-No Orca host is allowed. The Mac pairs to the container as the client over
-loopback (a published port), so Orca traffic is inbound and the container needs
-no Orca egress; `relay.onorca.dev` is the Mac's own relay and is never added.
+The two Orca account sign-in hosts (`login.onorca.dev`, `www.onorca.dev`,
+exact hostnames, TCP 443 only) are Keith-only (JAM-349) and kept separate from
+`EGRESS_BASE_HOSTS` so `sdlc-computer` and `authtest-computer` are unchanged.
+No wildcard and no Orca relay, push or share host is allowed. The Mac pairs to
+the container as the client over loopback (a published port), so Orca traffic
+is inbound and `relay.onorca.dev` is never added.
 `SDLC_KEITH_RELAY_HOST` is optional: unset, empty or `none` adds nothing; any
 other value must be a bare hostname and is added once (wildcards, IPs,
 `host.docker.internal` and `relay.onorca.dev` are refused).

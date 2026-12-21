@@ -47,6 +47,28 @@ node bin/container-computer.mjs checks --name keith-computer
 node bin/container-computer.mjs rollback --name keith-computer --host-confirmed --dry-run
 ```
 
+## Orca account sign-in (memory-only, JAM-349)
+
+`keith-computer`'s reviewed egress allowlist adds exactly `login.onorca.dev` and
+`www.onorca.dev` (TCP 443 only; no wildcard, no relay/push/share hosts) so a human
+can sign in. `sdlc-computer` and `authtest-computer` are unchanged.
+
+```sh
+# After a human signs in, move account-session.json.enc to /run/sdlc/auth/credential
+# (dir 0700, file 0600, verified tmpfs via stat -f) and replace it with a symlink.
+# Prints names/modes only, never contents. Idempotent.
+docker exec --user agent orca-mac-docker-keith-computer node /opt/sdlc-orca/keith-auth-tmpfs.mjs
+
+# After a container restart (tmpfs is cleared), recreate /run/sdlc/auth (0700) without
+# creating any credential so orcad has a writable symlink target.
+docker exec --user agent orca-mac-docker-keith-computer node /opt/sdlc-orca/keith-auth-tmpfs.mjs --ensure
+
+# Scan Orca profile and userData files (raw bytes, including SQLite).
+# Prints only file path, match kind and count; exit 1 if anything matches outside
+# /run/sdlc/auth/credential.
+docker exec --user agent orca-mac-docker-keith-computer node /opt/sdlc-orca/keith-profile-scan.mjs --root /home/agent/.config/orca
+```
+
 Each command prints JSON and sets its exit code (0 pass, 1 refused or failed, 2 usage).
 `keith-computer` is proven with `probe` and `checks`; the GLM `prove` operation is for
 `sdlc-computer` only and refuses `--name keith-computer`.

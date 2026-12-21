@@ -1,7 +1,7 @@
 // JAM-358: injected runners only. No Docker, Orca, network or real credentials.
 import { describe, expect, it, vi } from "vitest";
 import { collectObservations } from "../bin/lib/keith-host.mjs";
-import { evaluateProbe, REPO, EGRESS_BASE_HOSTS } from "../bin/lib/keith-computer.mjs";
+import { evaluateProbe, REPO, allowedHosts } from "../bin/lib/keith-computer.mjs";
 
 // Guard the legacy default too: red tests must never reach host tools before injection exists.
 vi.mock("../src/commands/recipe.js", async (importOriginal) => ({
@@ -14,7 +14,7 @@ const observer = () => ({
   uid: 1001, effectiveCaps: "0000000000000000", boundingCaps: "0000000000000000",
   appToken: { path: "/run/sdlc/token", exists: true, fsType: "tmpfs", mode: 0o600, uid: 1001, repo: REPO },
   forbiddenPaths: [], envNames: [], keyringAvailable: false, runSdlcEntries: ["token"],
-  egress: { hosts: [...EGRESS_BASE_HOSTS].sort(), ports: [443], enforce: true, dnsResolved: true, arbitraryPublicDenied: true, hostDenied: true, ipv6Denied: true },
+  egress: { hosts: allowedHosts({}), ports: [443], enforce: true, dnsResolved: true, arbitraryPublicDenied: true, hostDenied: true, ipv6Denied: true },
 });
 function harness({ inside = observer(), exit = "0", invalidJson = false, registered = false, refuse = false, closeFails = false } = {}) {
   let prefix;

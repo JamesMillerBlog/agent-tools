@@ -294,26 +294,31 @@ describe("PR 108 Pass 2 security review regressions", () => {
         headSha: HEAD,
         requirements: ["REQ-PROOF-4"],
         replayUrl: REPLAY_URL,
-        replayResults: [
-          {
-            requirementId: "REQ-PROOF-4",
-            verdict: "EXCUSED",
-            observedExit: 1,
-            mainComparison: {
-              ran: true,
-              failedOnMain: true,
-              truncated: true,
-              error: false,
-              exitCode: 2,
-            },
-          },
-        ],
         config: { ...DEFAULT_REPLAY_CONFIG, enabled: true },
         token: "t",
       },
       {
         fetch: baseApiFetch(),
-        fetchManifest: async () => validManifest(),
+        fetchManifest: async () =>
+          validManifest({
+            results: [
+              {
+                requirementId: "REQ-PROOF-4",
+                verdict: "EXCUSED",
+                expectedExit: 0,
+                observedExit: 1,
+                signal: null,
+                mainComparison: {
+                  ran: true,
+                  failedOnMain: true,
+                  truncated: true,
+                  error: false,
+                  exitCode: 2,
+                },
+                runner: { head: HEAD, replayUrl: REPLAY_URL },
+              },
+            ],
+          }),
       },
     );
     expect(res.status).toBe("fail");

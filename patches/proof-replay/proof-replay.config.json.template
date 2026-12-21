@@ -3,6 +3,6 @@
   "enabled": false,
   "workflowPath": ".github/workflows/proof-replay.yml",
   "trustedRef": "refs/heads/main",
-  "allowedEvents": ["workflow_run", "workflow_dispatch"],
+  "allowedEvents": ["workflow_run"],
   "jobNamePrefix": "replay"
 }

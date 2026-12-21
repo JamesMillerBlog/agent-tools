@@ -1,33 +1,28 @@
 # ADMIN FILE: install at .github/workflows/proof-replay.yml on main.
 # Trusted base-branch proof replay workflow (JAM-359).
-# - Triggers: workflow_run (upstream sdlc workflow) and workflow_dispatch (never pull_request_target).
+# - Triggers: workflow_run ONLY (upstream sdlc workflow; never workflow_dispatch or pull_request_target).
+# - Concurrency: one replay per PR at a time.
 # - Permissions: contents: read and checks: read ONLY (no write tokens, no secrets in replay step).
+# - base-tools is pinned to github.sha (immutable commit of the trusted workflow run).
 # - Target PR, head SHA, and base SHA are resolved strictly from workflow_run.head_sha and
 #   workflow_run.pull_requests via the GitHub API (never falls back to main).
+# - Requires non-empty --records-dir and --reqs derived from the approved contract (fails closed on empty).
 # - Every recorded proof command executes inside the pinned sdlc image via
-#   `docker run --rm --pull never` with --network none, --read-only, --cap-drop ALL,
-#   --security-opt no-new-privileges, --pids-limit 128, --memory 1g, --user 1000:1000,
-#   --mount type=bind,src=<dir>,dst=/work/repo,readonly, --tmpfs /tmp:..., and allowlisted env only.
+#   `docker run --rm --pull never` with validated isolation flags and allowlisted env only (SAFE_PATH).
 name: 'SDLC proof replay'
 
 on:
   workflow_run:
     workflows: ['sdlc']
     types: [completed]
-  workflow_dispatch:
-    inputs:
-      pr_number:
-        description: 'Pull request number to replay'
-        required: true
-        type: number
-      expected_head_sha:
-        description: 'Expected PR head SHA'
-        required: true
-        type: string
 
 permissions:
   contents: read
   checks: read
+
+concurrency:
+  group: sdlc-proof-replay-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   replay:
@@ -38,10 +33,10 @@ jobs:
       replay_url: ${{ steps.resolve_url.outputs.replay_url }}
       replay_verdict: ${{ steps.run_replay.outputs.replay_verdict }}
     steps:
-      - name: 'Check out trusted base branch (workflow and tools)'
+      - name: 'Check out trusted base commit (workflow and tools)'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: 'main'
+          ref: ${{ github.sha }}
           path: base-tools
           persist-credentials: false
 
@@ -60,6 +55,7 @@ jobs:
         run: |
           node --input-type=module <<'JS'
           import { readFile, appendFile } from 'node:fs/promises';
+          import { randomBytes } from 'node:crypto';
           import { resolveReplayTarget } from './base-tools/src/lib/proof-replay-event.js';
           const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const res = await resolveReplayTarget({
@@ -75,7 +71,14 @@ jobs:
             console.error(`replay target refused: ${res.message}`);
             process.exit(1);
           }
-          await appendFile(process.env.GITHUB_OUTPUT, `pr_number=${res.prNumber}\nhead_sha=${res.headSha}\nbase_sha=${res.baseSha}\nbase_ref=${res.baseRef}\n`);
+          const delim = `EOF_${randomBytes(8).toString('hex')}`;
+          const lines = [
+            `pr_number<<${delim}\n${res.prNumber}\n${delim}`,
+            `head_sha<<${delim}\n${res.headSha}\n${delim}`,
+            `base_sha<<${delim}\n${res.baseSha}\n${delim}`,
+            `base_ref<<${delim}\n${res.baseRef}\n${delim}`,
+          ].join('\n') + '\n';
+          await appendFile(process.env.GITHUB_OUTPUT, lines);
           JS
 
       - name: 'Check out PR head as read-only data (exact verified SHA)'
@@ -98,7 +101,7 @@ jobs:
         run: |
           docker pull "ghcr.io/jamesmillerblog/agent-tools/sdlc@${SDLC_PROOF_IMAGE}"
 
-      - name: 'Resolve SDLC_REPLAY_URL from job steps API'
+      - name: 'Resolve SDLC_REPLAY_URL from paginated job steps API'
         id: resolve_url
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,6 +110,7 @@ jobs:
         run: |
           node --input-type=module <<'JS'
           import { appendFile } from 'node:fs/promises';
+          import { randomBytes } from 'node:crypto';
           import { resolveReplayJobUrl } from './base-tools/src/lib/proof-replay-event.js';
           const res = await resolveReplayJobUrl({
             repo: process.env.GITHUB_REPOSITORY,
@@ -120,8 +124,9 @@ jobs:
             console.error(`replay URL resolution refused: ${res.message}`);
             process.exit(1);
           }
-          await appendFile(process.env.GITHUB_OUTPUT, `replay_url=${res.url}\n`);
-          await appendFile(process.env.GITHUB_ENV, `SDLC_REPLAY_URL=${res.url}\n`);
+          const delim = `EOF_${randomBytes(8).toString('hex')}`;
+          await appendFile(process.env.GITHUB_OUTPUT, `replay_url<<${delim}\n${res.url}\n${delim}\n`);
+          await appendFile(process.env.GITHUB_ENV, `SDLC_REPLAY_URL<<${delim}\n${res.url}\n${delim}\n`);
           JS
 
       - name: 'Replay recorded proofs inside pinned image (no network, no secrets, read-only mount)'
@@ -131,6 +136,7 @@ jobs:
           SDLC_REPLAY_URL: ${{ steps.resolve_url.outputs.replay_url }}
           SDLC_HEAD_DIR: ${{ github.workspace }}/pr-head
           SDLC_BASE_DIR: ${{ github.workspace }}/base-head
+          SDLC_RECORDS_DIR: ${{ runner.temp }}/proof-records
           SDLC_REPLAY_OUT: ${{ runner.temp }}/replay-results
           PR_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           PR_BASE_SHA: ${{ steps.target.outputs.base_sha }}
@@ -139,6 +145,7 @@ jobs:
           node base-tools/patches/proof-replay/run-proof-replay.mjs.txt \
             --head-dir "$SDLC_HEAD_DIR" \
             --base-dir "$SDLC_BASE_DIR" \
+            --records-dir "$SDLC_RECORDS_DIR" \
             --out-dir "$SDLC_REPLAY_OUT" \
             --image "$SDLC_PROOF_IMAGE" \
             --head "$PR_HEAD_SHA" \
@@ -148,12 +155,16 @@ jobs:
       - name: 'Verify replay provenance and gate rule (base-side)'
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           PR_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           SDLC_REPLAY_URL: ${{ steps.resolve_url.outputs.replay_url }}
           SDLC_REPLAY_OUT: ${{ runner.temp }}/replay-results
+          SDLC_REQS: ${{ env.SDLC_CONTRACT_REQS }}
         run: |
           node base-tools/patches/proof-replay/gate-replay-verify.mjs.txt \
             --config base-tools/rules/proof-replay.json \
             --replay-dir "$SDLC_REPLAY_OUT" \
+            --pr "$PR_NUMBER" \
             --head "$PR_HEAD_SHA" \
+            --reqs "$SDLC_REQS" \
             --replay-url "$SDLC_REPLAY_URL"

@@ -207,12 +207,14 @@ export function renderProofArtifact(record, ctx) {
     )
     .join("\n");
   const replayVerdict = ctx.replayVerdict ?? ctx.replayResult?.verdict;
+  const mainExit = ctx.replayResult?.mainComparison?.exitCode;
   const replay = ctx.replayUrl
     ? replayVerdict === "EXCUSED"
       ? `**EXCUSED**${
-          ctx.replayResult?.mainComparison?.ran === true &&
-          ctx.replayResult?.mainComparison?.exitCode !== undefined
-            ? ` (main also exited ${ctx.replayResult.mainComparison.exitCode})`
+          ctx.replayResult?.mainComparison?.ran === true && mainExit !== undefined
+            ? ` (main also exited ${
+                Number.isSafeInteger(mainExit) ? mainExit : escapeProof(String(mainExit))
+              })`
             : ""
         } — [CI replay run, job step](${ctx.replayUrl})`
       : replayVerdict

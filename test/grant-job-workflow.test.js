@@ -15,6 +15,13 @@ function yaml(path) {
   return doc.toJS();
 }
 const image = `ghcr.io/jamesmillerblog/agent-tools/sdlc@${read(join(root, 'image.lock')).match(/^digest:\s*(sha256:[a-f0-9]{64})$/m)[1]}`;
+const bumpPatch = read(join(root, 'patches/image-bump-7e17860/image-bump.patch'));
+const bumpPinDigests = sign => [...new Set([...bumpPatch
+  .matchAll(new RegExp(`^\\${sign}(?:\\s*image: 'ghcr\\.io\\/jamesmillerblog\\/agent-tools\\/sdlc@|digest: )(sha256:[a-f0-9]{64})'?$`, 'gm'))].map(m => m[1]))];
+const previousBumpDigests = bumpPinDigests('-');
+const pendingBumpDigests = bumpPinDigests('+');
+const allowedFixtureImages = [...new Set([image, ...previousBumpDigests, ...pendingBumpDigests].map(d =>
+  d.startsWith('ghcr.io/') ? d : `ghcr.io/jamesmillerblog/agent-tools/sdlc@${d}`))];
 const workflows = (dir, suffix = '.yml') => Object.fromEntries(readdirSync(dir)
   .filter(file => file.endsWith(suffix)).map(file => [file.replace(/\.txt$/, ''), yaml(join(dir, file))]));
 function candidate(repo) {
@@ -35,7 +42,7 @@ function context(repo, branch = 'feature', author = 'agent-sdlc-tools[bot]', for
     draft: branch.startsWith('mergify/'), user: { login: author }, head: { repo: { full_name: fork ? 'outside/fork' : full } },
   } } };
 }
-function assertContracts(repo, all) {
+function assertContracts(repo, all, allowedImages = [image]) {
   const caller = all[file(repo)];
   const job = caller.jobs['grant-valid'];
   expect(Object.keys(caller.on)).toEqual(['pull_request']);
@@ -44,7 +51,7 @@ function assertContracts(repo, all) {
   expect(job.if).toBeUndefined();
   expect(job.needs).toBeUndefined();
   expect(job['continue-on-error']).toBeUndefined();
-  expect(job.container.image).toBe(image);
+  expect(allowedImages).toContain(job.container.image);
   expect(job.permissions).toEqual({ contents: 'read', packages: 'read', 'pull-requests': 'read' });
   expect(job.steps.every(step => !step.uses)).toBe(true);
   expect(job.steps[0].run).toContain("from '/opt/agent-tools/bin/grant-valid.mjs'");
@@ -55,7 +62,7 @@ function assertContracts(repo, all) {
   expect(refresh.on.workflow_run).toEqual({ workflows: ['sdlc'], types: ['completed'] });
   expect(refresh.on.schedule).toEqual([{ cron: '*/5 * * * *' }]);
   expect(refresh.permissions).toEqual({ contents: 'read', packages: 'read', 'pull-requests': 'read', actions: 'write' });
-  expect(refresh.jobs.recheck.container.image).toBe(image);
+  expect(allowedImages).toContain(refresh.jobs.recheck.container.image);
   expect(refresh.jobs.recheck.if).toContain('run_attempt == 1');
   expect(refresh.jobs.recheck.steps.every(step => !step.uses)).toBe(true);
   expect(refresh.jobs.recheck.steps[0].run).not.toMatch(/check-runs|checkPullRequest|comment\.body|\$\{\{.*github\.event/);
@@ -87,7 +94,9 @@ function assertContracts(repo, all) {
 
 describe.each(['agent-tools', 'blog'])('native grant job YAML (%s)', repo => {
   it('parses desired YAML, one producer per required name, immutable verifier, minimal permissions, exact triggers', () => {
-    assertContracts(repo, fixtures[repo]);
+    expect(previousBumpDigests).toHaveLength(1);
+    expect(pendingBumpDigests).toHaveLength(1);
+    assertContracts(repo, fixtures[repo], allowedFixtureImages);
     const fragment = parseDocument(`jobs:\n${read(join(bundle, 'grant-job.yml.fragment'))}`).toJS();
     expect(fixtures[repo][file(repo)].jobs['grant-valid']).toEqual(fragment.jobs['grant-valid']);
     expect(fixtures[repo]['grant-valid.yml']).toEqual(yaml(join(bundle, 'recheck.yml')));

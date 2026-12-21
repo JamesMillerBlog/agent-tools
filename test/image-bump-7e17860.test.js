@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -50,6 +50,37 @@ describe('image-bump-7e17860 admin patch (JAM-349)', () => {
       await rm(scratch, { recursive: true, force: true })
     }
   })
+
+  it.skipIf(process.env.SDLC_BUMP_SUITE_CHILD === '1')(
+    'keeps the full npm test suite green after applying image-bump.patch on a scratch checkout of HEAD',
+    async () => {
+      const scratch = await mkdtemp(join(tmpdir(), 'image-bump-suite-'))
+      const repo = join(scratch, 'repo')
+      try {
+        const clone = spawnSync('git', ['clone', '--no-hardlinks', '--shared', ROOT, repo], { encoding: 'utf8' })
+        expect(clone.status, clone.stderr).toBe(0)
+        const checkout = spawnSync('git', ['-C', repo, 'checkout', '--detach', 'HEAD'], { encoding: 'utf8' })
+        expect(checkout.status, checkout.stderr).toBe(0)
+
+        const patchPath = join(BUNDLE, 'image-bump.patch')
+        const apply = spawnSync('git', ['-C', repo, 'apply', patchPath], { encoding: 'utf8' })
+        expect(apply.status, apply.stderr).toBe(0)
+
+        await symlink(join(ROOT, 'node_modules'), join(repo, 'node_modules'))
+
+        const suite = spawnSync('npm', ['test'], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: { ...process.env, SDLC_BUMP_SUITE_CHILD: '1' },
+          maxBuffer: 20 * 1024 * 1024,
+        })
+        expect(suite.status, `${suite.stdout}\n${suite.stderr}`).toBe(0)
+      } finally {
+        await rm(scratch, { recursive: true, force: true })
+      }
+    },
+    180_000,
+  )
 
   it('waits for sshd host key before reading docker port in image/test-image.sh', async () => {
     const script = await readFile(join(ROOT, 'image/test-image.sh'), 'utf8')

@@ -1,0 +1,39 @@
+diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
+index 912ffa7..8e9d86b 100644
+--- a/.github/workflows/grant-valid.yml
++++ b/.github/workflows/grant-valid.yml
+@@ -36,7 +36,7 @@ jobs:
+     runs-on: ubuntu-latest
+     timeout-minutes: 10
+     container:
+-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20'
+       credentials:
+         username: ${{ github.actor }}
+         password: ${{ secrets.GITHUB_TOKEN }}
+diff --git a/.github/workflows/sdlc.yml b/.github/workflows/sdlc.yml
+index 5f5bc52..0d69f64 100644
+--- a/.github/workflows/sdlc.yml
++++ b/.github/workflows/sdlc.yml
+@@ -88,7 +88,7 @@ jobs:
+       packages: read
+       pull-requests: read
+     container:
+-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20'
+       credentials:
+         username: ${{ github.actor }}
+         password: ${{ secrets.GITHUB_TOKEN }}
+diff --git a/scripts/release/sdlc-workflow.test.mjs b/scripts/release/sdlc-workflow.test.mjs
+index 7214d5f..1e8d5c3 100644
+--- a/scripts/release/sdlc-workflow.test.mjs
++++ b/scripts/release/sdlc-workflow.test.mjs
+@@ -80,7 +80,7 @@ test('native grant job is unconditional, exactly named and uses the pinned image
+   assert.match(nativeGrant, /\n    name: sdlc \/ grant-valid\n/)
+   assert.doesNotMatch(nativeGrant, /\n    (if|needs|continue-on-error):/)
+   assert.doesNotMatch(nativeGrant, /uses: actions\/checkout|node bin\/grant-valid\.mjs|check-runs/)
+-  assert.match(nativeGrant, /sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe/)
++  assert.match(nativeGrant, /sdlc@sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20/)
+   assert.match(nativeGrant, /from '\/opt\/agent-tools\/bin\/grant-valid\.mjs'/)
+   assert.equal((workflow.match(/^    name: sdlc \/ grant-valid$/gm) ?? []).length, 1)
+ })

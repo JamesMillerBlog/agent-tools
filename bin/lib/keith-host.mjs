@@ -2,7 +2,7 @@
 // i.e. on the operator's real run. Metadata only: no credential value is read, printed or stored.
 import * as fsp from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { runSupervisedJson } from "./computer-terminal.mjs";
+import { runSupervisedCheck, runSupervisedJson } from "./computer-terminal.mjs";
 import { runProcess as run } from "../../src/commands/recipe.js";
 import {
   AGENT_UID,
@@ -70,7 +70,7 @@ export function loadInput(env = process.env) {
     // Optional: unset, empty or "none" adds no host (the Mac pairs in over loopback).
     relayHost: env.SDLC_KEITH_RELAY_HOST || undefined,
     slackConnected: env.SDLC_KEITH_SLACK_CONNECTED === "1",
-    macBotRestoreArgv: env.SDLC_KEITH_MAC_BOT_RESTORE_ARGV ? JSON.parse(env.SDLC_KEITH_MAC_BOT_RESTORE_ARGV) : undefined,
+    macBotRestoreArgv: env.SDLC_KEITH_MAC_BOT_RESTORE_ARGV ? json(env.SDLC_KEITH_MAC_BOT_RESTORE_ARGV) : undefined,
   };
 }
 
@@ -130,19 +130,46 @@ export async function collectObservations(input, {
   return observations;
 }
 
-/** Real executor for check commands. Reads JSON {exitCode?, assertions, evidence} from stdout. */
-export function defaultExecute() {
-  return async (command) => {
-    const [file, ...args] = command.argv;
-    const out = await new Promise((resolve) => {
-      let stdout = "";
-      const child = spawn(file, args, { stdio: ["ignore", "pipe", "ignore"] });
-      child.stdout.on("data", (d) => {
-        if (stdout.length < 1 << 20) stdout += d;
-      });
-      child.on("error", () => resolve({ code: 127, stdout: "" }));
-      child.on("close", (code) => resolve({ code, stdout }));
+/** Bounded subprocess adapter. Stderr and raw errors never leave this boundary. */
+function checkProcess(file, args, timeoutMs = 15_000) {
+  return new Promise((resolve) => {
+    let stdout = "";
+    const child = spawn(file, args, { stdio: ["ignore", "pipe", "ignore"] });
+    child.stdout.on("data", (d) => {
+      if (stdout.length < 1 << 20) stdout += d;
     });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolve({ code: 124, stdout: "" });
+    }, timeoutMs);
+    child.on("error", () => { clearTimeout(timer); resolve({ code: 127, stdout: "" }); });
+    child.on("close", (code) => { clearTimeout(timer); resolve({ code, stdout }); });
+  });
+}
+
+/** Default checks run supervised; Docker exec is an explicit diagnostic fallback only. */
+export function defaultExecute({
+  dockerExec = false,
+  cli = process.env.ORCA_CLI_COMMAND || "/Applications/Orca.app/Contents/Resources/bin/orca",
+  processRunner = checkProcess,
+  execute = async (file, args) => {
+    const out = await processRunner(file, args);
+    if (out.code !== 0) throw new Error("Check subprocess failed; raw output withheld");
+    return out.stdout;
+  },
+  ...pollOptions
+} = {}) {
+  return async (command) => {
+    if (!dockerExec && command.environment === KEITH_NAME) {
+      return runSupervisedCheck({
+        ...pollOptions, name: KEITH_NAME, container: command.argv[4], cli, execute,
+        argv: command.argv.slice(5), correlationId: command.correlationId,
+      });
+    }
+    const [file, ...args] = command.argv;
+    const out = processRunner === checkProcess
+      ? await checkProcess(file, args, 330_000)
+      : await processRunner(file, args);
     let body;
     try {
       body = JSON.parse(out.stdout);
@@ -163,7 +190,9 @@ export function defaultExecute() {
         r.deletes.length === 0;
       return { exitCode: out.code, assertions: { verified }, evidence: r || {} };
     }
-    return { exitCode: out.code, ...(body && typeof body === "object" ? { assertions: body.assertions, evidence: body.evidence } : {}) };
+    let exitCode = out.code;
+    if (exitCode === 0) exitCode = Number.isInteger(body?.exitCode) ? body.exitCode : null;
+    return { exitCode, assertions: body?.assertions, evidence: body?.evidence };
   };
 }
 

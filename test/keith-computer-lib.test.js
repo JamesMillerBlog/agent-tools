@@ -16,6 +16,7 @@ import {
   scanBotHome,
   injectClaudeCredential,
   CLAUDE_WRITE,
+  defaultExecute,
 } from "../bin/lib/keith-host.mjs";
 import { dockerRunArgs, keithMounts, restoreRuntimeSecrets } from "../src/commands/recipe.js";
 
@@ -165,7 +166,7 @@ describe("keith-computer never holds the OpenCode/GLM key", () => {
   it("restoreRuntimeSecrets for keith never calls security and never writes opencode-api-key", async () => {
     const writes = [];
     const calls = [];
-    const processRunner = vi.fn(async (command, args, input) => {
+    const processRunner = vi.fn(async (command, args) => {
       calls.push(command);
       if (command === "docker" && args[0] === "inspect")
         return JSON.stringify([{ Name: "/orca-mac-docker-keith-computer", Config: { Labels: { "dev.sdlc.recipe": "mac-docker", "dev.sdlc.instance": "keith-computer", "dev.sdlc.repo": REPO } } }]);
@@ -184,6 +185,76 @@ describe("keith-computer never holds the OpenCode/GLM key", () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("checks run in paired Orca terminals", () => {
+  const command = {
+    check: "mail-inbox", environment: "keith-computer", correlationId: "cid-123",
+    argv: ["docker", "exec", "--user", "agent", "container", "node", "/opt/sdlc-orca/keith-check-runner.mjs", "mail-inbox", "--correlation-id", "cid-123"],
+  };
+  function fixture({ missing = false, sendError = false, malformed = false, runnerExit = 0, processExit = 0 } = {}) {
+    let prefix;
+    const execute = vi.fn(async (_file, args) => {
+      if (args[0] === "terminal") {
+        if (args[1] === "create") return JSON.stringify({ ok: true, result: { terminal: { handle: "term_fixture" } } });
+        if (args[1] === "send") {
+          if (sendError) throw new Error("send refused");
+          prefix = args[args.indexOf("--text") + 1].match(/(\/tmp\/sdlc-check-[a-zA-Z0-9-]+)\.json/)[1];
+        }
+        return JSON.stringify({ ok: true });
+      }
+      if (args.includes("cat") && args.at(-1).endsWith(".exit")) {
+        if (missing) throw new Error("not ready");
+        return `${processExit}\n`;
+      }
+      if (args.includes("cat")) return malformed ? "not JSON" : JSON.stringify({ exitCode: runnerExit, assertions: { verified: true }, evidence: { fixture: true } });
+      return "";
+    });
+    return { execute, prefix: () => prefix };
+  }
+  it("creates, sends and closes in explicit environment/worktree and parses per-run files", async () => {
+    const f = fixture();
+    const result = await defaultExecute({ execute: f.execute, cli: "orca-fixture" })(command);
+    expect(f.execute.mock.calls[0]).toEqual(["orca-fixture", expect.arrayContaining(["terminal", "create", "--environment", "keith-computer", "--worktree", "path:/work/agent-tools", "--keep-open"])]);
+    expect(f.execute.mock.calls.find(([, a]) => a[1] === "send")[1]).toEqual(expect.arrayContaining(["--environment", "keith-computer", "--terminal", "term_fixture", "--enter"]));
+    expect(f.prefix()).toContain("cid-123");
+    expect(result).toMatchObject({ exitCode: 0, assertions: { verified: true }, evidence: { fixture: true, runCorrelationId: "cid-123" } });
+    expect(f.execute.mock.calls.find(([, a]) => a[1] === "close")[1]).toEqual(expect.arrayContaining(["--environment", "keith-computer", "--terminal", "term_fixture"]));
+  });
+  it("times out boundedly, reports FAIL reason and closes terminal", async () => {
+    const f = fixture({ missing: true });
+    const sleep = vi.fn(async () => {});
+    const execute = defaultExecute({ execute: f.execute, attempts: 2, pollMs: 1, sleep, processRunner: async () => ({ code: 1, stdout: "" }) });
+    const result = await runChecks({}, { execute, correlationId: () => "cid-123", now: () => "t" });
+    expect(result.records[0]).toMatchObject({ status: "FAIL", correlationId: "cid-123", evidence: { reason: expect.stringContaining("timed out"), runCorrelationId: "cid-123" } });
+    expect(f.execute.mock.calls.filter(([, a]) => a[1] === "close")).toHaveLength(CHECKS.length - 1);
+    expect(f.execute.mock.calls.filter(([, a]) => a.includes("cat"))).toHaveLength(2 * (CHECKS.length - 1));
+    expect(sleep).toHaveBeenCalledTimes(CHECKS.length - 1);
+  });
+  it.each([{ sendError: true }, { malformed: true }])("closes terminal on error %j", async (options) => {
+    const f = fixture(options);
+    const result = await defaultExecute({ execute: f.execute })(command);
+    expect(result.assertions.verified).toBe(false);
+    expect(f.execute.mock.calls.some(([, a]) => a[1] === "close")).toBe(true);
+  });
+  it.each([{ runnerExit: 1 }, { runnerExit: null }, { processExit: 7 }])("never converts nonzero runner/process exit to success %j", async (options) => {
+    const f = fixture(options);
+    expect((await defaultExecute({ execute: f.execute })(command)).exitCode).not.toBe(0);
+  });
+  it("does not invent Patricia reply correlation evidence", async () => {
+    const f = fixture();
+    const result = await defaultExecute({ execute: f.execute })({ ...command, check: "patricia-roundtrip" });
+    expect(result.evidence.correlationId).toBeUndefined();
+    expect(result.evidence.runCorrelationId).toBe("cid-123");
+  });
+  it("keeps explicit docker-exec fallback without silently falling back", async () => {
+    const processRunner = vi.fn(async () => ({ code: 0, stdout: JSON.stringify({ exitCode: 0, assertions: { verified: true } }) }));
+    const execute = vi.fn();
+    const result = await defaultExecute({ dockerExec: true, processRunner, execute })(command);
+    expect(result.exitCode).toBe(0);
+    expect(processRunner).toHaveBeenCalledWith("docker", command.argv.slice(1));
+    expect(execute).not.toHaveBeenCalled();
   });
 });
 

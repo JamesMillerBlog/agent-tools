@@ -539,7 +539,7 @@ export function createAction(state, running) {
 const LIFECYCLE = ["create", "status", "restart", "destroy", "refresh", "prove"];
 const KEITH_OPS = ["plan", "probe", "checks", "rollback"];
 const USAGE =
-  "Usage: bin/container-computer.mjs [--name sdlc-computer|keith-computer] create [--resources PATH] [--node-binary PATH] | status | restart | refresh | prove | destroy | (keith-computer only) plan | probe | checks | rollback --host-confirmed [--dry-run]. keith-computer env: SDLC_KEITH_BOT_HOME, SDLC_KEITH_VAULT_ROOT required; SDLC_KEITH_RELAY_HOST optional (unset or none adds no host)";
+  "Usage: bin/container-computer.mjs [--name sdlc-computer|keith-computer] create [--resources PATH] [--node-binary PATH] | status | restart | refresh | prove | destroy | (keith-computer only) plan | probe | checks [--docker-exec] | rollback --host-confirmed [--dry-run]. keith-computer env: SDLC_KEITH_BOT_HOME, SDLC_KEITH_VAULT_ROOT required; SDLC_KEITH_RELAY_HOST optional (unset or none adds no host)";
 // Host bind sources for keith-computer create, handed to the recipe via env (never argv).
 let keithBinds = {};
 
@@ -554,7 +554,7 @@ async function keithOperation(operation, options, deps, kin) {
   const host = await import("./lib/keith-host.mjs");
   if (operation === "checks")
     return runChecks(input, {
-      execute: deps.execute ?? host.defaultExecute(),
+      execute: deps.execute ?? host.defaultExecute({ dockerExec: options["--docker-exec"] === true }),
       correlationId: deps.correlationId ?? (() => createHash("sha256").update(`${Date.now()}${process.pid}`).digest("hex").slice(0, 16)),
       now: deps.now ?? (() => new Date().toISOString()),
       cli: fileURLToPath(import.meta.url),
@@ -581,7 +581,8 @@ export async function main(args, deps = {}) {
   const valued = {
     create: ["--resources", "--node-binary", "--bot-home", "--vault-root"],
   }[operation] || [];
-  const booleans = operation === "rollback" ? ["--host-confirmed", "--dry-run"] : [];
+  const booleans = operation === "rollback" ? ["--host-confirmed", "--dry-run"]
+    : operation === "checks" ? ["--docker-exec"] : [];
   while (flags.length) {
     const flag = flags.shift();
     if (booleans.includes(flag) && !options[flag]) {

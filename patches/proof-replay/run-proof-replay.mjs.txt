@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // run-proof-replay.mjs.txt — invoked by .github/workflows/proof-replay.yml (JAM-359).
-// Runs ONLY from trusted base-branch code. Never forwards secrets or env into replay execution.
+// Runs ONLY from trusted base-branch code. Executes EVERY recorded proof command inside
+// the pinned sdlc image via `docker run --rm --pull never` (never on the CI runner host),
+// and never forwards secrets, tokens, or runner env vars into the container.
 import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parseRecord } from "../../src/lib/proof-record.js";
@@ -20,9 +22,10 @@ const image = arg("--image");
 const replayUrl = arg("--replay-url") ?? process.env.SDLC_REPLAY_URL;
 const repo = process.env.GITHUB_REPOSITORY;
 const head = arg("--head") ?? process.env.PR_HEAD_SHA;
+const base = arg("--base") ?? process.env.PR_BASE_SHA;
 
-if (!headDir || !outDir) {
-  console.error("usage: run-proof-replay.mjs --head-dir DIR --out-dir DIR [--base-dir DIR] [--records-dir DIR] [--image DIGEST] [--replay-url URL]");
+if (!headDir || !outDir || !image) {
+  console.error("usage: run-proof-replay.mjs --head-dir DIR --out-dir DIR --image DIGEST [--base-dir DIR] [--records-dir DIR] [--head SHA] [--base SHA] [--replay-url URL]");
   process.exit(2);
 }
 
@@ -36,23 +39,24 @@ if (recordsDir) {
 }
 
 const anchor = await loadAnchor();
+// No runCommand injected: replayRecords always executes inside the hardened docker container.
 const summary = await replayRecords(records, {
   anchor,
   at: Date.now(),
   repo,
   head,
+  base,
   image,
   headDir,
   baseDir,
   outDir,
   replayUrl,
   workflowRunId: process.env.GITHUB_RUN_ID,
-  env: { PATH: process.env.PATH },
 });
 
 await writeFile(
   join(outDir, "replay-manifest.json"),
-  `${JSON.stringify({ v: 1, ok: summary.ok, replayUrl: replayUrl ?? null, count: summary.results.length, results: summary.results }, null, 2)}\n`,
+  `${JSON.stringify({ v: 1, ok: summary.ok, replayUrl: replayUrl ?? null, head: head ?? null, base: base ?? null, count: summary.results.length, results: summary.results }, null, 2)}\n`,
   "utf8",
 );
 

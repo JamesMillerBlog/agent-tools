@@ -28,6 +28,7 @@ import {
 import { loadAnchor } from "../lib/attest.js";
 import { renderArtifacts, renderSummaryReport } from "../lib/proof-summary.js";
 import { renderIndex, verdictOf } from "../lib/proof-layout.js";
+import { localScopeCheck, scopeSummaryLine } from "../lib/proof-scope.js";
 
 const exec = promisify(execFile);
 const MARKER = "<!-- sdlc:pr v1 -->";
@@ -386,8 +387,8 @@ function sha(value) {
 
 /** Machine records get an at-a-glance summary-<pr>.md, which the artifact publisher inlines as
  * real Markdown at the top of the report. An explicitly supplied summary-<pr>.md wins.
- * @param {{name:string,content:Buffer,record?:any}[]} proofs @param {string[]} reqs @param {number} number */
-export function withSummaryProof(proofs, reqs, number) {
+ * @param {{name:string,content:Buffer,record?:any}[]} proofs @param {string[]} reqs @param {number} number @param {string} [scopeLine] */
+export function withSummaryProof(proofs, reqs, number, scopeLine) {
   const name = `summary-${number}.md`;
   const machine = proofs.flatMap((proof) =>
     proof.record
@@ -397,7 +398,7 @@ export function withSummaryProof(proofs, reqs, number) {
   if (machine.length && !proofs.some((proof) => proof.name === name))
     proofs.push({
       name,
-      content: Buffer.from(renderSummaryReport(reqs, machine)),
+      content: Buffer.from(renderSummaryReport(reqs, machine, scopeLine)),
     });
   return proofs;
 }
@@ -855,8 +856,19 @@ export async function run(args, ctx, dependencies = {}) {
       if (typeof source !== "string")
         throw new GitHubError("Incomplete GitHub pull request body");
       // Layout records are rendered per requirement by the publisher; no hand-built summary.
-      if (!proofs.some((proof) => proof.record?.presentation))
-        withSummaryProof(proofs, options.reqs, pr.number);
+      if (!proofs.some((proof) => proof.record?.presentation)) {
+        let scopeLine;
+        try {
+          // Evidence only: the gate recomputes scope from the trusted PR base, never from here.
+          const baseSha = await runGit(["rev-parse", `origin/${base}`], ctx);
+          scopeLine = scopeSummaryLine(
+            await localScopeCheck(ctx, options.ticket, baseSha.trim(), headSha.trim()),
+          );
+        } catch {
+          scopeLine = scopeSummaryLine(null);
+        }
+        withSummaryProof(proofs, options.reqs, pr.number, scopeLine);
+      }
       const links = await uploadProofs(api, repo.repo, pr.number, proofs);
       const records = proofs.flatMap((proof, index) =>
         proof.record

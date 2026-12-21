@@ -41,7 +41,9 @@ describe("summary report for the Artifacts tab", () => {
   it("has a collapsed details block per requirement and the reserved scope line", () => {
     for (const id of reqs) expect(text).toContain(`<details>\n<summary>${id}: command and output</summary>`);
     expect(text.match(/<\/details>/g)).toHaveLength(2);
-    expect(text).toContain("Files changed: all within allowed scope: n/a (not enforced yet)");
+    expect(text).toContain("files changed: not evaluated at PR open (gate checks scope from trusted base)");
+    const line = "files changed: all within allowed scope (2 files, 2 in scope)";
+    expect(renderSummaryReport(reqs, reqs.map((id) => rec(id, vitestOut)), line)).toContain(`\n\n${line}\n\n`);
   });
   it("wraps every line inside fences at 90 chars and keeps fences intact", () => {
     let inside = false;

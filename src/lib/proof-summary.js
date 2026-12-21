@@ -117,10 +117,10 @@ function howVerified(record) {
 }
 /** At-a-glance Markdown for the PR Artifacts tab (published unfenced as summary-<pr>.md): a table
  * of one row per requirement first, then collapsed details with commands, output and signed
- * records. Recording PASS is not trusted CI replay. The scope line is reserved for REQ-PROOF-7
- * and stays "n/a" until it lands.
- * @param {string[]} reqs @param {any[]} records */
-export function renderSummaryReport(reqs, records) {
+ * records. Recording PASS is not trusted CI replay. `scopeLine` is the REQ-PROOF-7 line from
+ * scopeSummaryLine(); the gate recomputes it from the trusted base diff, this is evidence only.
+ * @param {string[]} reqs @param {any[]} records @param {string} [scopeLine] */
+export function renderSummaryReport(reqs, records, scopeLine = "files changed: not evaluated at PR open (gate checks scope from trusted base)") {
   const rows = [];
   const details = [];
   for (const id of [...new Set(reqs)].sort()) {
@@ -156,5 +156,5 @@ export function renderSummaryReport(reqs, records) {
       `<details>\n<summary>${id}: command and output</summary>\n\n${record ? `Requirement: ${escapeProof(words)}\n\n` : ""}${raw}\n\n</details>`,
     );
   }
-  return `| Requirement | PASS/FAIL | How verified | Signed record |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\nFiles changed: all within allowed scope: n/a (not enforced yet)\n\n${details.join("\n\n")}\n`;
+  return `| Requirement | PASS/FAIL | How verified | Signed record |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\n${escapeProof(String(scopeLine).replace(/\s+/g, " ").slice(0, 300))}\n\n${details.join("\n\n")}\n`;
 }

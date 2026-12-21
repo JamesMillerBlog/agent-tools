@@ -1,30 +1,43 @@
 # JAM-359 proof-spec stage — actual execution evidence
 
-Source tested: f38bf93 (full SHA resolvable from this branch), committed acceptance tests and design only.
+Source tested: ed2a2c3be257005a9b9ca17262507f2dcaed02f3 (adds REQ-PROOF-6 to 6fceb46), committed
+acceptance tests and design only. Earlier REQ-1..5 evidence below was first taken at f38bf93.
 Image: ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe
 Runtime: Node v22.19.0; image architecture arm64.
 Transfer: `git archive HEAD` streamed to `docker run --rm -i --workdir /tmp/repo IMAGE sh -c ...`; no mounts, host credentials, secret paths or model calls.
-Local complete captured outer log: /tmp/proof-proofs-spec-tests.log.
+Captured log of the ed2a2c3 run: /tmp/proof-req6-rerun.log (local only).
 
-## Exact commands and observed exit codes
-
-Inside fresh image after archive extraction:
+## Exact commands and observed exit codes (ed2a2c3, in image)
 
 ```sh
 npm ci --ignore-scripts
-# exit 0
-npm test -- test/proof-run.test.js test/proof-gate.test.js
-# exit 0: 2 files passed; 2 passing controls; 34 expected failures; 36 cases total
-SDLC_SPEC_RED=1 npm test -- test/proof-run.test.js test/proof-gate.test.js
-# exit 1: 34 failed; 2 passed; 2 files failed (intentional ordinary RED)
+# INSTALL_EXIT=0
+npm test -- test/proof-gate.test.js test/proof-run.test.js
+# FOCUSED_EXIT=0: 2 files passed; 2 passing controls + 47 expected failures (49 cases)
+SDLC_SPEC_RED=1 npm test -- test/proof-gate.test.js -t REQ-PROOF-6
+# REQ6_RAW_RED_EXIT=1: 13 failed, 19 skipped (ordinary RED, expected)
 npm test
-# exit 1: 5 failed files, 34 passed files, 1 skipped file
-# 7 failed tests, 1019 passed, 34 expected failures, 57 skipped (1117 total)
+# FULL_EXIT=0: 40 files passed, 1 skipped; 1094 passed, 47 expected fail, 21 skipped
 ```
 
-Outer test pipeline exit: 1, because full regression run failed. Full regression is NOT green.
-`git diff --cached --check` before f38bf93: exit 0.
-LSP: missing host Vitest types plus inferred-fixture warnings; no claim of authoritative typecheck.
+Full suite is green at ed2a2c3 (the mergefix failures seen at f38bf93 no longer occur on this base).
+
+## REQ-PROOF-6 — missing proof entries or "None supplied" fail unless strictly docs-only
+
+Plain requirement: gate must FAIL when managed SDLC block has `Proofs: - None supplied` or no
+entry for a required REQ, unless trusted changed-path inspection proves docs-only diff.
+SPEC PASS: 13 expected-red cases exist (7 named + 6 table rows) and fail for the right reason.
+How: focused command exit 0 under it.fails accounting; raw SDLC_SPEC_RED=1 run exit 1.
+Actual RED reason: current gate returns exitCode 0 and no `proofs-required` check
+(`expected +0 to be 1`; checks lack `proofs-required`). Cases: no proofs on code diff -> fail;
+listed verified proofs -> pass; docs-only, no entry -> skip(docs-only); docs-only plus one code
+file -> fail; literal None supplied with docs-only diff -> skip; one REQ listed cannot hide another;
+unlisted record cannot bypass None supplied; docs/check.js, test/README.md,
+.github/workflows/README.md, package.json, empty diff, docs/../src/check.md -> never exempt.
+Docs-only rule (docs/proofs-design.md): nonempty trusted diff, every path `.md` at repo root or
+under docs/, no code/workflow/test/config, symlink/gitlink/mode/rename checked, fail closed.
+Motivating observation (PRs 62 and 67 had None supplied with green sdlc / gate) came from task
+text and was not re-verified here. Gate not implemented; spec only.
 
 ## REQ-PROOF-1 — one proof per requirement, no catch-all
 
@@ -84,7 +97,17 @@ No remote PR write occurred in that attempt. Recipe cleanup ran. Temporary orche
 corrected to unwrap receipt, without changing repository code. One corrected attempt permitted;
 second failure requires stop/report rather than further retries.
 
-## Real regression failure and remaining work
+Corrected publication completed with exit 0 via recipe-container App identity:
+PR https://github.com/JamesMillerBlog/agent-tools/pull/70, source head
+f38bf93fe699bbe198b6f4f06c673869f8159f70; `sdlc pr open` attested true,
+then explicit `sdlc pr attest 70 --json` attested true at the same head.
+Attached pre-publication snapshot:
+https://github.com/JamesMillerBlog/agent-tools/blob/4c220235c23373144fba0fc3851373907b9c7f9d/70/proof-proofs-spec.md
+Local file adds this publication receipt after snapshot upload; it is not the uploaded byte snapshot.
+Read-only PR verification shows App author, only three allowed added files, BLOCKED while CI
+is pending. `gh_pr checks` observed test, artifact publish and sdlc gate pending; no green claim.
+
+## Earlier regression failure (at f38bf93; superseded)
 
 Full suite exited 1. Captured tail shows existing `test/mergefix-grant-valid.test.js` failures:
 

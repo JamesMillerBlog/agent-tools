@@ -33,7 +33,8 @@ export async function loadTagConfig() {
  * @returns {Promise<{status: "skipped" | "exists" | "posted" | "failed"}>}
  */
 export async function tagCoderabbit({ api, repo, number, config, post }) {
-  if (!config.enabled || !config.repos.includes(repo)) return { status: "skipped" };
+  const wanted = repo.toLowerCase();
+  if (!config.enabled || !config.repos.some((r) => r.toLowerCase() === wanted)) return { status: "skipped" };
   const path = `/repos/${repo}/issues/${number}/comments`;
   try {
     const comments = await api.pages(path);

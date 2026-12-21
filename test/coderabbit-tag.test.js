@@ -54,6 +54,13 @@ describe("tagCoderabbit", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it("matches the allowlist case-insensitively", async () => {
+    const api = fakeApi([]);
+    const post = vi.fn(async () => ({}));
+    const result = await tagCoderabbit({ api, repo: "org/ALLOWED", number: 5, config, post });
+    expect(result).toEqual({ status: "posted" });
+  });
+
   it("skips everything when disabled", async () => {
     const api = fakeApi([]);
     const post = vi.fn();
@@ -168,5 +175,25 @@ describe("sdlc pr open wiring", () => {
     expect(result.exitCode).toBe(0);
     expect((/** @type {any} */ (result.data)).coderabbit).toBeUndefined();
     expect(postComment).not.toHaveBeenCalled();
+  });
+
+  it("keeps the tag status in the --wait result", async () => {
+    const postComment = vi.fn(async () => ({}));
+    const base = fetchImpl([]);
+    const wait = vi.fn(async (/** @type {any} */ url, /** @type {any} */ options) => {
+      const { pathname } = new URL(url);
+      if (pathname === "/repos/owner/repo/pulls/7" && options.method === "GET")
+        return json({ state: "open", head: { sha: head }, mergeable: true, mergeable_state: "clean", user: { login: "a" } });
+      if (pathname.endsWith("/check-runs")) return json({ check_runs: [{ name: "t", status: "completed", conclusion: "success" }] });
+      if (pathname.endsWith("/statuses") || pathname.endsWith("/reviews")) return json([]);
+      if (pathname === "/graphql")
+        return json({ data: { repository: { pullRequest: { reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } } });
+      return base(url, options);
+    });
+    const result = await runPr([...args, "--wait"], ctx, deps({
+      fetchImpl: wait, postComment, sleep: async () => {}, now: () => 0,
+      coderabbitConfig: { ...config, repos: ["owner/repo"] },
+    }));
+    expect((/** @type {any} */ (result.data)).coderabbit).toBe("posted");
   });
 });

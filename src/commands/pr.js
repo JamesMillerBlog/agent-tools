@@ -666,6 +666,7 @@ async function shepherd(api, repo, options, clock) {
  */
 export async function run(args, ctx, dependencies = {}) {
   let opened = null;
+  let waitTag = "";
   try {
     const options = parse(args);
     // Refuse empty body text before any git, token or network work.
@@ -915,14 +916,19 @@ export async function run(args, ctx, dependencies = {}) {
           attested: Boolean(attestation),
           ...(tag.status === "skipped" ? {} : { coderabbit: tag.status }),
         });
+      if (tag.status !== "skipped") waitTag = tag.status;
       options.number = pr.number;
     }
-    return await shepherd(api, repo, options, {
+    const settled = await shepherd(api, repo, options, {
       now: dependencies.now ?? Date.now,
       sleep:
         dependencies.sleep ??
         ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     });
+    // `open --wait` keeps the tagging status in every outcome; standalone shepherd is unchanged.
+    return options.action === "open" && waitTag
+      ? { ...settled, data: { ...(settled.data ?? {}), coderabbit: waitTag } }
+      : settled;
   } catch (error) {
     if (error instanceof PrivacyRefusal)
       return failure(error.message, 1, {

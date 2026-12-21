@@ -125,6 +125,16 @@ export function keithMounts(env) {
   ];
 }
 
+/** What credentials an instance receives, matched by exact instance name. keith-computer gets no
+ * provider key; authtest-computer (disposable, JAM-349) gets neither a provider key nor the git
+ * credential helper. It still receives the app token that create needs to clone. */
+export function credentialPlan(instance) {
+  return {
+    providerKey: instance !== KEITH_INSTANCE && instance !== "authtest-computer",
+    gitHelper: instance !== "authtest-computer",
+  };
+}
+
 export function dockerRunArgs({ name, instance, repo, image, publicKey, mounts = [] }) {
   return [
     "run",
@@ -365,7 +375,8 @@ async function create(env, dependencies, stderr) {
   let token;
   let opencode;
   let privateTerms;
-  const noProviderKey = config.instance === KEITH_INSTANCE;
+  const plan = credentialPlan(config.instance);
+  const noProviderKey = !plan.providerKey;
   if (!publicOnly) {
     // Validate permissions/content before minting credentials. Never log contents.
     await loadDenylist(env);
@@ -566,42 +577,44 @@ async function create(env, dependencies, stderr) {
         ASKPASS,
       );
       // tmpfs is noexec, so invoke helper explicitly with sh.
-      await execute(
-        "docker",
-        [
+      if (plan.gitHelper) {
+        await execute(
+          "docker",
+          [
+            "exec",
+            "-i",
+            "--user",
+            "agent",
+            id,
+            "sh",
+            "-c",
+            "umask 077; cat > /run/sdlc/git-credential",
+          ],
+          HELPER,
+        );
+        await execute("docker", [
           "exec",
-          "-i",
           "--user",
           "agent",
           id,
-          "sh",
-          "-c",
-          "umask 077; cat > /run/sdlc/git-credential",
-        ],
-        HELPER,
-      );
-      await execute("docker", [
-        "exec",
-        "--user",
-        "agent",
-        id,
-        "git",
-        "config",
-        "--global",
-        "credential.useHttpPath",
-        "true",
-      ]);
-      await execute("docker", [
-        "exec",
-        "--user",
-        "agent",
-        id,
-        "git",
-        "config",
-        "--global",
-        "credential.helper",
-        "!sh /run/sdlc/git-credential",
-      ]);
+          "git",
+          "config",
+          "--global",
+          "credential.useHttpPath",
+          "true",
+        ]);
+        await execute("docker", [
+          "exec",
+          "--user",
+          "agent",
+          id,
+          "git",
+          "config",
+          "--global",
+          "credential.helper",
+          "!sh /run/sdlc/git-credential",
+        ]);
+      }
       // Container-made PRs carry an attestation: ephemeral key made in the container, certified by
       // the host-held CA. No CA key: warn and continue; the gate fails this container's PRs.
       const attestation = await provisionAttestation({ execute, id, repo, secretWrite: SECRET_WRITE });
@@ -799,7 +812,8 @@ export async function restoreRuntimeSecrets(
     denylistPath(env),
     "utf8",
   );
-  const noProviderKey = config.instance === KEITH_INSTANCE;
+  const restorePlan = credentialPlan(config.instance);
+  const noProviderKey = !restorePlan.providerKey;
   const key = noProviderKey
     ? undefined
     : (
@@ -815,7 +829,7 @@ export async function restoreRuntimeSecrets(
     ["private-terms", terms],
     ...(noProviderKey ? [] : [["opencode-api-key", key]]),
     ["repo", repo],
-    ["git-credential", HELPER],
+    ...(restorePlan.gitHelper ? [["git-credential", HELPER]] : []),
   ]) {
     await execute(
       "docker",

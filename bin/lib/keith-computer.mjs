@@ -8,6 +8,7 @@ import { join } from "node:path";
 export const REPO = "JamesMillerBlog/agent-tools";
 export const SDLC_NAME = "sdlc-computer";
 export const KEITH_NAME = "keith-computer";
+export const AUTHTEST_NAME = "authtest-computer";
 export const APP_TOKEN_PATH = "/run/sdlc/token";
 export const CLAUDE_CREDENTIAL_PATH = "/run/sdlc/claude-credential";
 export const VAULT_TARGET = "/vault/agentic-sdlc";
@@ -102,6 +103,25 @@ export function profileFor(name = SDLC_NAME, base = configBase()) {
       receiptPath: join(
         base,
         "sdlc/ssh/instances/orca-mac-docker-keith-computer.json",
+      ),
+    };
+  }
+  if (name === AUTHTEST_NAME) {
+    // Disposable third computer (JAM-349). Own container, ports and state dir; no binds.
+    const stateDir = join(base, "sdlc/computers", name);
+    return {
+      name,
+      kind: "authtest",
+      container: "orca-mac-docker-authtest-computer",
+      instance: "authtest-computer",
+      transportPort: 17698,
+      controlPort: 17699,
+      stateDir,
+      statePath: join(stateDir, "state.json"),
+      proofPath: join(base, "sdlc/computers", `${name}.proof.json`),
+      receiptPath: join(
+        base,
+        "sdlc/ssh/instances/orca-mac-docker-authtest-computer.json",
       ),
     };
   }

@@ -1,0 +1,9 @@
+{
+  "idp": "otp",
+  "accountId": "REPLACE_WITH_32_HEX_ACCOUNT_ID",
+  "hostname": "REPLACE_WITH_GRANT_HOSTNAME",
+  "teamDomain": "REPLACE_WITH_TEAM_NAME.cloudflareaccess.com",
+  "email": "REPLACE_WITH_SINGLE_EMAIL",
+  "appName": "Private passkey grant page",
+  "sessionDuration": "24h"
+}

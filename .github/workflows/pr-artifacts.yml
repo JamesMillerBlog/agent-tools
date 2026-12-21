@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: pr-artifacts-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
 
 jobs:
   publish:

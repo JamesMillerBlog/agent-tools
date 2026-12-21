@@ -15,6 +15,9 @@ on:
 permissions:
   contents: read
   packages: read
+  # The live-PR step reads the current body and head; a reusable workflow cannot exceed its caller,
+  # so every caller must grant pull-requests: read as well.
+  pull-requests: read
 
 jobs:
   gate:
@@ -40,7 +43,32 @@ jobs:
           node-version: ${{ inputs.node-version }}
       - name: 'Trust the checkout for git (container user differs from checkout owner)'
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # A rerun replays the ORIGINAL event payload, so the payload body and head can be stale. Judge the
+      # live PR instead: one API read, same schema as the event's pull_request. If the head has moved,
+      # this run is superseded and fails (a newer run judges the current head).
+      - name: 'Read the live pull request (body and head from the API, not the event payload)'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const number = event.pull_request?.number;
+          if (!Number.isSafeInteger(number)) { console.error('live-pr: not a pull_request event'); process.exit(1); }
+          const api = process.env.GITHUB_API_URL || 'https://api.github.com';
+          const res = await fetch(`${api}/repos/${process.env.GITHUB_REPOSITORY}/pulls/${number}`, {
+            headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: 'application/vnd.github+json', 'user-agent': 'sdlc-gate' } });
+          if (!res.ok) { console.error(`live-pr: GET pulls/${number} failed: HTTP ${res.status}`); process.exit(1); }
+          const live = await res.json();
+          if (live.head?.sha !== event.pull_request.head?.sha) {
+            console.error(`live-pr: superseded: event head ${event.pull_request.head?.sha} but PR head is ${live.head?.sha}`);
+            process.exit(1);
+          }
+          writeFileSync(process.env.LIVE_EVENT_OUT, JSON.stringify({ ...event, pull_request: live }));
+          JS
       - name: 'Run S0 gate'
         env:
           SDLC_TEST_COMMAND: ${{ inputs.test-command }}
-        run: sdlc ci gate
+          LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json
+        run: GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" sdlc ci gate

@@ -117,7 +117,9 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
   // Compute first, then write one already-completed run, and only when it would change anything.
   const publish = async (conclusion, title, summary) => {
     const latest = await newestRun(api, root, pr.head.sha);
-    if (latest && latest.status === 'completed' && latest.conclusion === conclusion && latest.output?.summary === summary) return false;
+    // A valid grant is one check per head: a second valid comment (different summary) must not add a run.
+    const same = latest && latest.status === 'completed' && latest.conclusion === conclusion && (conclusion === 'success' || latest.output?.summary === summary);
+    if (same) return false;
     await api(`${root}/check-runs`, 'POST', { name: CONTEXT, head_sha: pr.head.sha, status: 'completed', conclusion,
       external_id: `grant-valid:${number}:${pr.head.sha}`, output: { title, summary } });
     return true;

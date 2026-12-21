@@ -6,6 +6,11 @@ on:
 permissions:
   contents: read
 
+# Same rule as the gate: only a new head cancels the older head's run.
+concurrency:
+  group: tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
+
 jobs:
   test:
     runs-on: ubuntu-latest

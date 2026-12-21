@@ -2,9 +2,10 @@
 
 Recorded 2026-12-21. Repo: JamesMillerBlog/agent-tools.
 Branch: `JamesMillerBlog/JAM-358-grant-job`.
-Commit: `2ecfaee90111087b4514442a4bff3c0b708128b9`.
+Current follow-up commit: `f9927986c8a1d77c7bf69f1b4e50e8f39a964ed1`.
+Previous PR head / publication lease: `2ecfaee90111087b4514442a4bff3c0b708128b9`.
 Delivery: `patches/grant-job/{agent-tools.patch,blog.patch,README.md}`.
-Status: committed; publication pending at this proof snapshot. No merge performed.
+Status: delivery PR https://github.com/JamesMillerBlog/agent-tools/pull/71 exists as app author; follow-up publication/re-attestation and gate/test wait pending at this snapshot. No merge or admin-bypass merge performed or authorized.
 
 ## Cause: UNPROVEN
 
@@ -36,11 +37,34 @@ Both patches add unconditional top-level `sdlc / grant-valid` job inside existin
 
 Job reads live PR/comments, trusted default-branch public credential, and existing passkey verifier. Invalid/expired/missing grant, API/config failure, shared-head ambiguity or head change fails actual job. Review-only fallback is intentionally tightened to passkey comments.
 
-Old synthetic workflow publisher is replaced atomically. Trusted default-branch trigger accepts issue_comment created/edited/deleted, first-attempt sdlc workflow_run completion, five-minute schedule and manual dispatch. With actions:write (not checks:write), it reruns only exact grant job on latest matching PR-head pull_request run. Skips running runs and legacy heads without native job; schedule recovers races and expired/deleted-grant state eventually. Completion of rerun attempts is ignored to prevent feedback loops. No pull_request_target; no privileged PR-code execution. Integration pinning stays 15368.
+Old synthetic workflow publisher is replaced atomically. Trusted default-branch trigger accepts grant-filtered issue_comment events, first-attempt sdlc workflow_run completion, schedule and manual dispatch. With actions:write (not checks:write), it retries only completed FAILURE/CANCELLED grant jobs on the matching PR-head pull_request run. SUCCESS IS NEVER RERUN for any trigger, including grant comments and cron: no repeated success-to-in_progress windows. Comment body is compared only by workflow expression; script never accesses it and selects only that PR. Running/legacy heads and other conclusions are skipped. Completion of rerun attempts is ignored to prevent loops. Expiry/deletion of a previously successful grant is revalidated only by the next real pull_request run (opened/synchronize/reopened/edited), not periodically; no unsigned comment expiry is parsed. No pull_request_target; pinning stays 15368.
 
 README specifies order, atomic workflow replacement, SAME-PUSH updates to historical git-apply tests, native landed-state assertions (new tests never git-apply new patch), and throwaway app PR acceptance requiring GraphQL CLEAN plus enabled merge box after grant in BOTH repos. Actual rollout/manual acceptance remain pending; never merge.
 
-## Real commands / exit codes
+## Follow-up requirements and real exit codes
+
+No admin-bypass merges by anyone. Both patched caller workflows explicitly include opened/synchronize/reopened/edited. Patricia can close/reopen each granted PR on unchanged head: current signed grant stays bound to that head, and new native job reads comments live. Tests execute native verification with the existing grant on reopened, execute actual live-PR gate step with equal live/event heads (not superseded), and run S0 gate with reopened unchanged-head event and valid existing attestation.
+
+Completed blog historical-test audit, not deferred: fresh public clone main `f717ea86d47a507d3f9a7632acfc0934d774d2c4`, 65 test files scanned; only `scripts/release/sdlc-workflow.test.mjs` asserts workflow text; zero tests apply/revert patches. Broader reverse/apply/process scan additionally found only a React reverse-layout false positive, inspected in full. Blog patch includes the test update itself atomically with workflows: original seven tests plus ten landed-state checks, no new git-apply tests. Details: patches/grant-job/BLOG-TEST-AUDIT.md.
+
+| Follow-up check | Real exit | Evidence |
+| --- | --- | --- |
+| Public blog main clone with credential.helper disabled | 0 | /tmp/gv-blog-main, exact main SHA above |
+| Complete test inventory / broad content audit | 0 | 65 test files, one workflow test candidate; no patch-applying tests |
+| Original blog release workflow tests | 0 | /tmp/gv-blog-baseline-tests.log, 7 passed |
+| git -C /tmp/gv-blog-main apply --check patches/grant-job/blog.patch | 0 | actual main clone, not synthetic workflow-only directory |
+| Blog clone git apply | 0 | workflows and release test changed together |
+| Blog clone node --test scripts/release/*.test.mjs | 0 | /tmp/gv-blog-landed-tests.log, 17 passed |
+| actionlint on actual blog clone's two changed workflows | 0 | default shellcheck integration, no disabled flag |
+| Focused own-repo tests | 0 | /tmp/gv-followup-focused.log, 210 passed, 2 pre-landing/live-blog skips |
+| Full npm test | 0 | /tmp/gv-followup-full.log, 39 files, 1110 passed, 3 skipped |
+| Scratch BOTH patch check/apply + actionlint + forced landed assertions | 0 each | /tmp/gv-followup-scratch.log, 65 passed across 4 suites |
+| Follow-up staged git diff --check | 0 | no locked root files changed |
+| Follow-up commit | 0 | f9927986c8a1d77c7bf69f1b4e50e8f39a964ed1 |
+
+Primary LSP on six follow-up JS source/test files: zero errors (structured tool result, not fabricated process exit). Optional --lease was added to push-from-container and sdlc pr open because neither previously supported the requested lease: exact 40-hex expected PR head, existing-head precheck, atomic git lease on this feature ref ONLY, default/proof branches refused, privacy checks before push, no host writes. Tests prove valid lease forwarding/scoping and malformed/stale refusal. Default publishing behavior stays non-forced.
+
+## Previous delivery commands / exit codes
 
 | Check | Real exit | Evidence |
 | --- | --- | --- |
@@ -76,4 +100,14 @@ Earlier PATH gh exit126 errors were environment failures; coordinator explicitly
 
 - Actual admin landing in either repository.
 - Throwaway grant-bearing PR and mergeStateStatus CLEAN acceptance.
-- Publication and CI at this proof snapshot; append actual outcome after command completes.
+- CI still pending at the post-publication check; no claim of green CI or merge readiness.
+
+## Previous publication outcome at 2ecfaee (real exit code)
+
+`PATH=/opt/homebrew/bin:/usr/bin:/bin:$PATH bin/push-from-container.sh JamesMillerBlog/JAM-358-grant-job --title 'fix(ci): native grant job admin patches (JAM-358)' --body-file /tmp/gv-pr-body.md --proof /tmp/proof-gv.md` exited **0**, returning https://github.com/JamesMillerBlog/agent-tools/pull/71. Log: `/tmp/gv-publish.log`. Writes occurred only via recipe-container app route; no host GitHub write credentials used.
+
+Read-only PR metadata confirms author `app/agent-sdlc-tools`, OPEN state, branch and exact head `2ecfaee90111087b4514442a4bff3c0b708128b9`, real Summary/Verification/Risks sections, container attestation and published proof link. Published proof snapshot: https://github.com/JamesMillerBlog/agent-tools/blob/df75f58969352134e5f781a7969ca2247fd3dacd/71/sdlc-proof-0.md (captured before this final publication appendix).
+
+`gh_pr checks` tool reports GitGuardian and artifact publish SUCCESS; test, gate, image smoke and Mergify still in progress at observation. Tool exposes structured status, not a shell exit code. Did not wait for CI/review, as worker contract requires reporting now.
+
+An initial background wrapper start failed with ENOENT after empty cached task directories were removed during cleanup; no publication log was created and its process had exited. Recreated directory, then the one replacement publication command succeeded. Its exit0 above, not failed wrapper's null exit, is publication proof. Final cleanup removes only owned task files, never directories.

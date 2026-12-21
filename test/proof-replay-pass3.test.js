@@ -118,108 +118,73 @@ describe("PR 108 Pass 3 security review regressions", () => {
       const r5 = makeRecord("REQ-PROOF-5");
       const url4 = `https://github.com/${REPO}/blob/${MAIN}/108/r4.json`;
       const url5 = `https://github.com/${REPO}/blob/${MAIN}/108/r5.json`;
+      const cr1 = {
+        repo: REPO,
+        ticket: "JAM-359",
+        hash: CONTRACT_HASH,
+        approvedAt: "2026-12-21T00:00:00.000Z",
+        requirements: [{ id: "REQ-PROOF-4", claim: "r4", check: r4.command.argv }],
+      };
+      const cr2 = {
+        ...cr1,
+        requirements: [
+          { id: "REQ-PROOF-4", claim: "r4", check: r4.command.argv },
+          { id: "REQ-PROOF-5", claim: "r5", check: r5.command.argv },
+        ],
+      };
 
-      // Invalid req ID must FAIL (never silently filter!)
-      const invalidReq = await prepareReplayInputs(
-        {
-          repo: REPO,
-          prNumber: 108,
-          ticket: "JAM-359",
-          contractHash: CONTRACT_HASH,
-          recordsDir: dir,
-          recordUrls: [url4],
-          contractRequirements: ["REQ-PROOF-4", "not-valid-id"],
-        },
-        { downloadRecord: async () => r4 },
-      );
-      expect(invalidReq.ok).toBe(false);
+      // Invalid req shape rejected by bindRecordsToContract
+      await expect(
+        prepareReplayInputs(
+          {
+            repo: REPO,
+            contractResult: { ...cr1, requirements: [{ id: "not-valid-id", claim: "x", check: [] }] },
+            recordsDir: dir,
+            recordUrls: [url4],
+            headSha: HEAD,
+          },
+          { downloadRecord: async () => r4 },
+        ),
+      ).rejects.toThrow();
 
       // Missing record for contract requirement -> FAIL
       const missing = await prepareReplayInputs(
-        {
-          repo: REPO,
-          prNumber: 108,
-          ticket: "JAM-359",
-          contractHash: CONTRACT_HASH,
-          recordsDir: dir,
-          recordUrls: [url4],
-          contractRequirements: ["REQ-PROOF-4", "REQ-PROOF-5"],
-        },
+        { repo: REPO, contractResult: cr2, recordsDir: dir, recordUrls: [url4], headSha: HEAD },
         { downloadRecord: async () => r4 },
       );
       expect(missing.ok).toBe(false);
 
       // Extra record not in contract -> FAIL
       const extra = await prepareReplayInputs(
-        {
-          repo: REPO,
-          prNumber: 108,
-          ticket: "JAM-359",
-          contractHash: CONTRACT_HASH,
-          recordsDir: dir,
-          recordUrls: [url4, url5],
-          contractRequirements: ["REQ-PROOF-4"],
-        },
+        { repo: REPO, contractResult: cr1, recordsDir: dir, recordUrls: [url4, url5], headSha: HEAD },
         { downloadRecord: async (u) => (u === url4 ? r4 : r5) },
       );
       expect(extra.ok).toBe(false);
 
       // Duplicate record for same req -> FAIL
       const dup = await prepareReplayInputs(
-        {
-          repo: REPO,
-          prNumber: 108,
-          ticket: "JAM-359",
-          contractHash: CONTRACT_HASH,
-          recordsDir: dir,
-          recordUrls: [url4, url5],
-          contractRequirements: ["REQ-PROOF-4"],
-        },
+        { repo: REPO, contractResult: cr1, recordsDir: dir, recordUrls: [url4, url5], headSha: HEAD },
         { downloadRecord: async () => r4 },
       );
       expect(dup.ok).toBe(false);
 
       // Wrong contract hash -> FAIL
       const badHash = await prepareReplayInputs(
-        {
-          repo: REPO,
-          prNumber: 108,
-          ticket: "JAM-359",
-          contractHash: CONTRACT_HASH,
-          recordsDir: dir,
-          recordUrls: [url4],
-          contractRequirements: ["REQ-PROOF-4"],
-        },
+        { repo: REPO, contractResult: cr1, recordsDir: dir, recordUrls: [url4], headSha: HEAD },
         { downloadRecord: async () => makeRecord("REQ-PROOF-4", { contractHash: "f".repeat(64) }) },
       );
       expect(badHash.ok).toBe(false);
 
       // Wrong ticket -> FAIL
       const badTicket = await prepareReplayInputs(
-        {
-          repo: REPO,
-          prNumber: 108,
-          ticket: "JAM-359",
-          contractHash: CONTRACT_HASH,
-          recordsDir: dir,
-          recordUrls: [url4],
-          contractRequirements: ["REQ-PROOF-4"],
-        },
+        { repo: REPO, contractResult: cr1, recordsDir: dir, recordUrls: [url4], headSha: HEAD },
         { downloadRecord: async () => makeRecord("REQ-PROOF-4", { ticket: "JAM-999" }) },
       );
       expect(badTicket.ok).toBe(false);
 
       // Exact 1:1 match with valid ticket and contract hash -> PASS
       const good = await prepareReplayInputs(
-        {
-          repo: REPO,
-          prNumber: 108,
-          ticket: "JAM-359",
-          contractHash: CONTRACT_HASH,
-          recordsDir: dir,
-          recordUrls: [url4],
-          contractRequirements: ["REQ-PROOF-4"],
-        },
+        { repo: REPO, contractResult: cr1, recordsDir: dir, recordUrls: [url4], headSha: HEAD },
         { downloadRecord: async () => r4 },
       );
       expect(good.ok).toBe(true);

@@ -228,16 +228,41 @@ describe("PR 108 Pass 2 security review regressions", () => {
     const dir = await mkdtemp(join(tmpdir(), "sdlc-replay-prep-"));
     try {
       const rec = makeRecord();
+      const contractResult = {
+        repo: REPO,
+        ticket: "JAM-359",
+        hash: "d".repeat(64),
+        approvedAt: "2026-12-21T00:00:00.000Z",
+        requirements: [
+          { id: "REQ-PROOF-4", claim: "Trusted CI replays every check in isolation.", check: rec.command.argv },
+        ],
+      };
+      const boundRec = signRecord(
+        {
+          v: 1,
+          requirement: rec.requirement,
+          claim: rec.claim,
+          repo: rec.repo,
+          head: rec.head,
+          image: rec.image,
+          createdAt: rec.createdAt,
+          command: rec.command,
+          result: rec.result,
+          contract: { ticket: "JAM-359", hash: "d".repeat(64), approvedAt: "2026-12-21T00:00:00.000Z" },
+          cert,
+        },
+        key,
+      );
       const happy = await prepareReplayInputs(
         {
           repo: REPO,
-          prNumber: 108,
+          contractResult,
           recordsDir: dir,
           recordUrls: [`https://github.com/${REPO}/blob/${MAIN}/108/REQ-PROOF-4.json`],
-          contractRequirements: ["REQ-PROOF-4"],
+          headSha: HEAD,
         },
         {
-          downloadRecord: async () => rec,
+          downloadRecord: async () => boundRec,
         },
       );
       expect(happy.ok).toBe(true);
@@ -249,27 +274,28 @@ describe("PR 108 Pass 2 security review regressions", () => {
       const zeroRecs = await prepareReplayInputs(
         {
           repo: REPO,
-          prNumber: 108,
+          contractResult,
           recordsDir: join(dir, "empty-rec"),
           recordUrls: [],
-          contractRequirements: ["REQ-PROOF-4"],
+          headSha: HEAD,
         },
-        { downloadRecord: async () => rec },
+        { downloadRecord: async () => boundRec },
       );
       expect(zeroRecs.ok).toBe(false);
 
-      // Zero reqs -> fail closed
-      const zeroReqs = await prepareReplayInputs(
-        {
-          repo: REPO,
-          prNumber: 108,
-          recordsDir: join(dir, "empty-req"),
-          recordUrls: [`https://github.com/${REPO}/blob/${MAIN}/108/REQ-PROOF-4.json`],
-          contractRequirements: [],
-        },
-        { downloadRecord: async () => rec },
-      );
-      expect(zeroReqs.ok).toBe(false);
+      // Zero reqs -> throws via bindRecordsToContract
+      await expect(
+        prepareReplayInputs(
+          {
+            repo: REPO,
+            contractResult: { ...contractResult, requirements: [] },
+            recordsDir: join(dir, "empty-req"),
+            recordUrls: [`https://github.com/${REPO}/blob/${MAIN}/108/REQ-PROOF-4.json`],
+            headSha: HEAD,
+          },
+          { downloadRecord: async () => boundRec },
+        ),
+      ).rejects.toThrow();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

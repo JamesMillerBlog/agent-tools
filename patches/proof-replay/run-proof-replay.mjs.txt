@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // run-proof-replay.mjs.txt — invoked by .github/workflows/proof-replay.yml (JAM-359).
-// Runs ONLY from trusted base-branch code. Requires --records-dir and fails closed on
-// zero records (MUST-2). Executes EVERY recorded proof command inside the pinned sdlc image
-// via `docker run --rm --pull never` (never on the CI runner host), with SAFE_PATH and no secrets.
-import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
+// Runs ONLY from trusted base-branch code. Requires --records-dir, checks lstat().isFile(),
+// and fails closed on zero records. Executes EVERY recorded proof command inside the pinned
+// sdlc image via `docker run --rm --pull never` (never on the CI runner host), with SAFE_PATH
+// and no secrets.
+import { lstat, readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parseRecord } from "../../src/lib/proof-record.js";
 import { loadAnchor } from "../../src/lib/attest.js";
@@ -19,6 +20,7 @@ const baseDir = arg("--base-dir");
 const outDir = arg("--out-dir");
 const recordsDir = arg("--records-dir");
 const image = arg("--image");
+const contractHash = arg("--contract-hash");
 const replayUrl = arg("--replay-url") ?? process.env.SDLC_REPLAY_URL;
 const repo = process.env.GITHUB_REPOSITORY;
 const prNumber = Number(arg("--pr") ?? process.env.PR_NUMBER);
@@ -27,7 +29,7 @@ const base = arg("--base") ?? process.env.PR_BASE_SHA;
 
 if (!headDir || !outDir || !image || !recordsDir) {
   console.error(
-    "usage: run-proof-replay.mjs --head-dir DIR --records-dir DIR --out-dir DIR --image DIGEST [--base-dir DIR] [--head SHA] [--base SHA] [--replay-url URL]",
+    "usage: run-proof-replay.mjs --head-dir DIR --records-dir DIR --out-dir DIR --image DIGEST [--contract-hash HEX] [--base-dir DIR] [--pr N] [--head SHA] [--base SHA] [--replay-url URL]",
   );
   process.exit(2);
 }
@@ -36,7 +38,10 @@ await mkdir(outDir, { recursive: true });
 const records = [];
 for (const name of (await readdir(recordsDir)).sort()) {
   if (!name.endsWith(".json")) continue;
-  records.push(parseRecord(await readFile(join(recordsDir, name))));
+  const fullPath = join(recordsDir, name);
+  const info = await lstat(fullPath);
+  if (!info.isFile()) continue;
+  records.push(parseRecord(await readFile(fullPath)));
 }
 if (records.length === 0) {
   console.error("proof replay refused: zero records found in --records-dir");
@@ -52,6 +57,7 @@ const summary = await replayRecords(records, {
   head,
   base,
   image,
+  contractHash,
   headDir,
   baseDir,
   outDir,
@@ -61,7 +67,7 @@ const summary = await replayRecords(records, {
 
 await writeFile(
   join(outDir, "replay-manifest.json"),
-  `${JSON.stringify({ v: 1, ok: summary.ok, pr: Number.isSafeInteger(prNumber) ? prNumber : null, replayUrl: replayUrl ?? null, head: head ?? null, base: base ?? null, count: summary.results.length, results: summary.results }, null, 2)}\n`,
+  `${JSON.stringify({ v: 1, ok: summary.ok, pr: Number.isSafeInteger(prNumber) ? prNumber : null, contractHash: contractHash ?? null, replayUrl: replayUrl ?? null, head: head ?? null, base: base ?? null, count: summary.results.length, results: summary.results }, null, 2)}\n`,
   "utf8",
 );
 

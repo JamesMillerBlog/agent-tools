@@ -3,6 +3,7 @@
 // workflow_dispatch is disallowed (MUST-1). Validates CR/LF-free outputs (NICE-3) and
 // paginates /actions/runs/{run_id}/jobs (NICE-8).
 import { parseReplayUrl } from "./proof-replay-verify.js";
+import { verifyTrustedBase } from "./contract-binding.js";
 
 const SHA40 = /^[a-f0-9]{40}$/;
 const SAFE_REF = /^[A-Za-z0-9._/-]+$/;
@@ -18,6 +19,7 @@ const SAFE_REF = /^[A-Za-z0-9._/-]+$/;
  *   eventName: string,
  *   event: any,
  *   repo: string,
+ *   defaultBranch?: string,
  *   expectedWorkflowPath?: string,
  *   expectedWorkflowName?: string,
  *   token?: string,
@@ -91,6 +93,16 @@ export async function resolveReplayTarget(input, deps = {}) {
     !SAFE_REF.test(pr.base.ref)
   ) {
     return { ok: false, message: `PR ${prNumber} base SHA/ref missing or invalid` };
+  }
+  if (input.defaultBranch !== undefined) {
+    const baseCheck = verifyTrustedBase({
+      baseRef: pr.base.ref,
+      defaultBranch: input.defaultBranch,
+      baseSha: pr.base.sha,
+    });
+    if (!baseCheck.ok) {
+      return { ok: false, message: baseCheck.reason };
+    }
   }
   return {
     ok: true,

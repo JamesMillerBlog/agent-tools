@@ -98,49 +98,65 @@ jobs:
           import { appendFile } from 'node:fs/promises';
           import { randomBytes } from 'node:crypto';
           import { parseProofMetadata } from './base-tools/src/lib/proof-gate.js';
-          import { loadApprovedContract, prepareReplayInputs } from './base-tools/src/lib/proof-replay-prepare.js';
+          import { loadApprovedContract, resolveTrustedTicket, verifyTrustedBase } from './base-tools/src/lib/contract-binding.js';
+          import { prepareReplayInputs } from './base-tools/src/lib/proof-replay-prepare.js';
           const api = process.env.GITHUB_API_URL || 'https://api.github.com';
           const repo = process.env.GITHUB_REPOSITORY;
           const prNumber = Number(process.env.PR_NUMBER);
-          const prRes = await fetch(`${api}/repos/${repo}/pulls/${prNumber}`, {
-            headers: {
-              authorization: `Bearer ${process.env.GH_TOKEN}`,
-              accept: 'application/vnd.github+json',
-              'user-agent': 'sdlc-proof-replay',
-            },
-          });
-          if (!prRes.ok) {
-            console.error(`PR metadata lookup failed (HTTP ${prRes.status})`);
+          const headers = {
+            authorization: `Bearer ${process.env.GH_TOKEN}`,
+            accept: 'application/vnd.github+json',
+            'user-agent': 'sdlc-proof-replay',
+          };
+          const [repoRes, prRes] = await Promise.all([
+            fetch(`${api}/repos/${repo}`, { headers }),
+            fetch(`${api}/repos/${repo}/pulls/${prNumber}`, { headers }),
+          ]);
+          if (!repoRes.ok || !prRes.ok) {
+            console.error(`GitHub metadata lookup failed (repo=${repoRes.status}, pr=${prRes.status})`);
             process.exit(1);
           }
+          const repoInfo = await repoRes.json();
           const pr = await prRes.json();
-          // PR body supplies ONLY ticket identifier and record URLs — NEVER requirements!
-          const meta = parseProofMetadata(pr.body ?? '');
-          const contract = await loadApprovedContract({
-            repo,
-            ticket: meta.ticket,
-            baseSha: process.env.PR_BASE_SHA,
-            linearKey: process.env.LINEAR_READ_KEY,
-          });
-          if (!contract.ok) {
-            console.error(`approved contract load failed: ${contract.message}`);
+          // Shared PR 98 contract-binding.js guarantees: ticket binding, trusted default-branch base,
+          // immutable github.sha trust root, Linear contract grant, and exact req.check/approvedAt binding.
+          const ticketRes = resolveTrustedTicket(pr);
+          if (!ticketRes.ok) {
+            console.error(`trusted ticket resolution failed: ${ticketRes.reason}`);
             process.exit(1);
           }
+          const baseRes = verifyTrustedBase({
+            baseRef: pr.base?.ref,
+            defaultBranch: repoInfo.default_branch,
+            baseSha: process.env.GITHUB_SHA,
+          });
+          if (!baseRes.ok) {
+            console.error(`trusted base verification failed: ${baseRes.reason}`);
+            process.exit(1);
+          }
+          const contractResult = await loadApprovedContract({
+            repo,
+            ticket: ticketRes.ticket,
+            trustedSha: process.env.GITHUB_SHA,
+            baseRef: pr.base?.ref,
+            defaultBranch: repoInfo.default_branch,
+            linearKey: process.env.LINEAR_READ_KEY,
+            githubToken: process.env.GH_TOKEN,
+          });
+          const meta = parseProofMetadata(pr.body ?? '');
           const res = await prepareReplayInputs({
             repo,
-            prNumber,
-            ticket: contract.ticket,
-            contractHash: contract.hash,
+            contractResult,
             recordsDir: process.env.SDLC_RECORDS_DIR,
             recordUrls: meta.urls,
-            contractRequirements: contract.requirements,
+            headSha: pr.head?.sha,
           });
           if (!res.ok) {
             console.error(`prepare replay inputs failed: ${res.message}`);
             process.exit(1);
           }
           const delim = `EOF_${randomBytes(8).toString('hex')}`;
-          await appendFile(process.env.GITHUB_OUTPUT, `reqs<<${delim}\n${res.reqs.join(',')}\n${delim}\ncontract_hash<<${delim}\n${contract.hash}\n${delim}\n`);
+          await appendFile(process.env.GITHUB_OUTPUT, `reqs<<${delim}\n${res.reqs.join(',')}\n${delim}\ncontract_hash<<${delim}\n${contractResult.hash}\n${delim}\n`);
           JS
 
       - name: 'Check out PR head as read-only data (exact verified SHA)'
@@ -200,6 +216,7 @@ jobs:
           SDLC_BASE_DIR: ${{ github.workspace }}/base-head
           SDLC_RECORDS_DIR: ${{ runner.temp }}/proof-records
           SDLC_REPLAY_OUT: ${{ runner.temp }}/replay-results
+          SDLC_CONTRACT_HASH: ${{ steps.prepare.outputs.contract_hash }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           PR_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           PR_BASE_SHA: ${{ steps.target.outputs.base_sha }}
@@ -211,6 +228,7 @@ jobs:
             --records-dir "$SDLC_RECORDS_DIR" \
             --out-dir "$SDLC_REPLAY_OUT" \
             --image "$SDLC_PROOF_IMAGE" \
+            --contract-hash "$SDLC_CONTRACT_HASH" \
             --pr "$PR_NUMBER" \
             --head "$PR_HEAD_SHA" \
             --base "$PR_BASE_SHA" \
@@ -231,10 +249,12 @@ jobs:
           SDLC_REPLAY_URL: ${{ steps.resolve_url.outputs.replay_url }}
           SDLC_REPLAY_OUT: ${{ runner.temp }}/replay-results
           SDLC_REQS: ${{ steps.prepare.outputs.reqs }}
+          SDLC_CONTRACT_HASH: ${{ steps.prepare.outputs.contract_hash }}
         run: |
           node base-tools/patches/proof-replay/gate-replay-verify.mjs.txt \
             --config base-tools/rules/proof-replay.json \
             --replay-dir "$SDLC_REPLAY_OUT" \
+            --contract-hash "$SDLC_CONTRACT_HASH" \
             --pr "$PR_NUMBER" \
             --head "$PR_HEAD_SHA" \
             --reqs "$SDLC_REQS" \

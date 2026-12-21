@@ -5,10 +5,13 @@ import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { createAttestation, BLOCK as ATTEST_BLOCK } from "../lib/attest.js";
 import { loadTagConfig, tagCoderabbit } from "../lib/coderabbit-tag.js";
-import { createGitHub, GitHubError, readToken } from "../lib/github.js";
+import { createGitHub, GitHubError, readAppToken, readToken } from "../lib/github.js";
+import { ALLOWED_REPOS } from "../lib/grant.js";
+import { existingReply, postReply, replyMarker, resolveThread } from "../lib/pr-threads.js";
 import { failure, success } from "../lib/json.js";
 import {
   checkBody,
+  isPlaceholderBody,
   parseSections,
   SECTION_TITLES,
   sectionProblem,
@@ -85,9 +88,9 @@ async function git(args, ctx) {
 /** @param {string[]} args */
 function parse(args) {
   const [action, ...rest] = args;
-  if (!["open", "shepherd", "attest"].includes(action))
+  if (!["open", "shepherd", "attest", "threads", "reply", "resolve"].includes(action))
     throw new UsageError(
-      "Usage: sdlc pr attest <number> | sdlc pr open --ticket JAM-123 --reqs REQ-... (--summary text --verification text --risks text | --body-file file) [--proof file ...] [--base branch] [--title text] [--lease expected-head-sha] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]",
+      "Usage: sdlc pr threads <number> | sdlc pr reply <number> --thread <threadId|commentId> --body-file <path> | sdlc pr resolve <number> --thread <threadId> | sdlc pr attest <number> | sdlc pr open --ticket JAM-123 --reqs REQ-... (--summary text --verification text --risks text | --body-file file) [--proof file ...] [--base branch] [--title text] [--lease expected-head-sha] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]",
     );
   const options = {
     action,
@@ -101,12 +104,13 @@ function parse(args) {
     verification: "",
     risks: "",
     bodyFile: "",
+    thread: "",
     lease: "",
     wait: false,
     timeout: 600,
     interval: 10,
   };
-  if (action === "shepherd" || action === "attest") {
+  if (action !== "open") {
     const number = rest.shift();
     if (
       !/^[1-9]\d*$/.test(number ?? "") ||
@@ -139,9 +143,13 @@ function parse(args) {
             "--timeout",
             "--interval",
           ]
-        : action === "attest"
-          ? []
-          : ["--timeout", "--interval"];
+        : action === "reply"
+          ? ["--thread", "--body-file"]
+          : action === "resolve"
+            ? ["--thread"]
+            : action === "shepherd"
+              ? ["--timeout", "--interval"]
+              : [];
     if (
       !allowed.includes(flag) ||
       (seen.has(flag) && !["--proof", "--reqs"].includes(flag))
@@ -167,6 +175,7 @@ function parse(args) {
     else if (flag === "--verification") options.verification = value;
     else if (flag === "--risks") options.risks = value;
     else if (flag === "--body-file") options.bodyFile = value;
+    else if (flag === "--thread") options.thread = value;
     else if (flag === "--lease") {
       if (!/^[a-f0-9]{40}$/.test(value))
         throw new UsageError(
@@ -195,6 +204,13 @@ function parse(args) {
     throw new UsageError(
       "open requires --ticket JAM-123 and --reqs REQ-AREA-01",
     );
+  if (["reply", "resolve"].includes(action)) {
+    const valid = action === "resolve"
+      ? /^PRRT_[A-Za-z0-9_-]+$/.test(options.thread)
+      : /^(?:PRRT_[A-Za-z0-9_-]+|PRRC_[A-Za-z0-9_-]+|[1-9]\d*)$/.test(options.thread);
+    if (!valid || options.thread.length > 256 || (action === "reply" && !options.bodyFile))
+      throw new UsageError("reply requires --thread threadId|commentId and --body-file; resolve requires --thread threadId");
+  }
   return options;
 }
 
@@ -324,6 +340,48 @@ async function resolveSections(options, ctx) {
       `open needs real PR body text: ${problems.join("; ")}`,
     );
   return sections;
+}
+
+/** Read reply prose before git/token/network work. Reuse existing placeholder rules.
+ * @param {string} path @param {import('../cli.js').CommandContext} ctx
+ */
+async function resolveReplyBody(path, ctx) {
+  let body;
+  try { body = await readFile(resolve(ctx.cwd, path), "utf8"); }
+  catch { throw new UsageError("Cannot read --body-file"); }
+  if (isPlaceholderBody(body) || /<!--\s*sdlc:review-reply\b/.test(body) || Buffer.byteLength(body, "utf8") > 60_000)
+    throw new UsageError("reply requires a nonempty, non-placeholder body file (at most 60000 UTF-8 bytes)");
+  return body;
+}
+
+/** Membership comes only from the requested PR's paginated reviewThreads connection.
+ * @param {ReturnType<typeof createGitHub>} api
+ * @param {{owner:string,name:string,repo:string}} repo
+ * @param {ReturnType<typeof parse>} options @param {string} body
+ * @param {import('../cli.js').CommandContext} ctx @param {typeof privacyScan} privacy
+ */
+async function reviewAction(api, repo, options, body, ctx, privacy) {
+  const threads = await api.reviewThreads(repo.owner, repo.name, options.number, true);
+  if (options.action === "threads") return success({ number: options.number, threads: threads.map(thread => ({
+    id: thread.id, path: thread.path, line: thread.line, resolved: thread.isResolved, outdated: thread.isOutdated,
+    author: thread.comments.nodes[0]?.author?.login ?? null,
+    snippet: (thread.comments.nodes[0]?.body ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
+  })) });
+  const thread = threads.find(thread => thread.id === options.thread ||
+    (options.action === "reply" && thread.comments.nodes.some((/** @type {any} */ comment) =>
+      comment.id === options.thread || String(comment.databaseId) === options.thread)));
+  if (!thread) throw new UsageError("Review thread does not belong to this PR");
+  if (options.action === "resolve") {
+    if (!thread.isResolved) await resolveThread(api, thread.id);
+    return success({ number: options.number, thread: thread.id, resolved: true });
+  }
+  const marker = replyMarker(thread.id, body);
+  const existing = existingReply(thread.comments.nodes, body, marker);
+  if (existing) return success({ number: options.number, thread: thread.id, comment: existing.id, url: existing.url, reused: true });
+  const published = `${body}\n\n${marker}`;
+  await privacy(ctx, { body: published });
+  const comment = await postReply(api, thread.id, published);
+  return success({ number: options.number, thread: thread.id, comment: comment.id, url: comment.url, reused: false });
 }
 
 const ATTEST_KEY = "/run/sdlc/attest.key";
@@ -672,12 +730,17 @@ export async function run(args, ctx, dependencies = {}) {
     // Refuse empty body text before any git, token or network work.
     const sections =
       options.action === "open" ? await resolveSections(options, ctx) : {};
+    const isReviewAction = ["threads", "reply", "resolve"].includes(options.action);
+    const replyBody = options.action === "reply" ? await resolveReplyBody(options.bodyFile, ctx) : "";
     const runGit = dependencies.git ?? git;
     const repo = repository(await runGit(["remote", "get-url", "origin"], ctx));
+    if (isReviewAction && !ALLOWED_REPOS.includes(repo.repo))
+      throw new UsageError("Review thread commands are limited to JamesMillerBlog/agent-tools and JamesMillerBlog/blog");
     const api = createGitHub({
-      token: await readToken(ctx.env, dependencies.readTokenFile),
+      token: isReviewAction ? await readAppToken(dependencies.readTokenFile) : await readToken(ctx.env, dependencies.readTokenFile),
       fetchImpl: dependencies.fetchImpl,
     });
+    if (isReviewAction) return await reviewAction(api, repo, options, replyBody, ctx, dependencies.privacy ?? privacyScan);
     const readAttest = dependencies.readAttestFile ?? readFile;
     if (options.action === "attest") {
       // Sign only a head this container itself holds and that is the PR's current head.

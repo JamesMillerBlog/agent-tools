@@ -19,7 +19,7 @@ export function parseOptions(args) {
     const flag = args.shift();
     if (["--model", "--agent", "--effort"].includes(flag))
       throw new Error(
-        "Agent, model and effort overrides forbidden; placement determines Pi model",
+        "Agent, model and effort overrides forbidden; placement determines model",
       );
     const key = names[flag];
     const value = args.shift();
@@ -38,15 +38,15 @@ export function parseOptions(args) {
     throw new Error("Target, repo, spec file and numeric item are required");
   return options;
 }
-// The coordinator's probe script writes one word, "codex" or "sonnet", to a
-// host state file; the launcher only ever reads it, never writes it.
+// The coordinator's probe script writes one word, "antigravity", "codex" or
+// "sonnet", to a host state file; the launcher only ever reads it, never writes it.
 export function hostModelStatePath(options, env = process.env) {
   return options?.hostModelState || env.START_AGENT_HOST_MODEL_STATE || null;
 }
 export async function readHostModelState(path) {
   if (!path)
     return {
-      state: "codex",
+      state: "antigravity",
       reason: "no host model state file configured; using primary",
     };
   let content;
@@ -54,32 +54,37 @@ export async function readHostModelState(path) {
     content = (await readFile(path, "utf8")).trim();
   } catch {
     return {
-      state: "codex",
+      state: "antigravity",
       reason: "host model state file missing or unreadable; using primary",
     };
   }
-  if (content === "codex" || content === "sonnet")
+  if (content === "antigravity" || content === "codex" || content === "sonnet")
     return { state: content, reason: content };
   return {
-    state: "codex",
-    reason: "host model state file value was not codex or sonnet; using primary",
+    state: "antigravity",
+    reason:
+      "host model state file value was not antigravity, codex or sonnet; using primary",
   };
 }
-// Claude is allowed only as the ChatGPT usage-limit fallback, with exactly
-// claude-sonnet-5-5 at medium effort; no other Claude model is ever chosen.
+// Until Pi + GLM 5.3 is proven in the container, host workers default to
+// antigravity gemini-helium at medium effort. Codex (pi openai-codex/gpt-6.1-sol
+// medium) and Claude (claude-sonnet-5-5 medium) are allowed only when explicitly
+// selected by the host state file; no other model is ever chosen.
 export function hostPlacement(hostState) {
+  if (hostState === "antigravity")
+    return { agent: "antigravity", model: "gemini-helium", effort: "medium" };
   if (hostState === "sonnet")
     return { agent: "claude", model: "claude-sonnet-5-5", effort: "medium" };
   if (hostState === "codex")
     return { agent: "pi", model: "openai-codex/gpt-6.1-sol", effort: "medium" };
-  throw new Error("Host model state must be codex or sonnet");
+  throw new Error("Host model state must be antigravity, codex or sonnet");
 }
 export function planWorkerStart(options, marker, remoteRepoId, hostState) {
   if (options.model || options.agent || options.effort)
     throw new Error("Agent, model and effort overrides forbidden");
   const host = options.target === "host";
   const placement = host
-    ? hostPlacement(hostState === undefined ? "codex" : hostState)
+    ? hostPlacement(hostState === undefined ? "antigravity" : hostState)
     : { agent: "pi", model: "opencode/glm-5.3", effort: "medium" };
   if (!host) validateMarker(marker, options.target);
   if (!host && !/^[a-f0-9-]+$/i.test(remoteRepoId || ""))

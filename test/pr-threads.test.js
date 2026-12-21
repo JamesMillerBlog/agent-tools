@@ -13,9 +13,9 @@ let cwd, ctx, state, fetchImpl, deps
 beforeEach(async () => {
   cwd = await mkdtemp(join(tmpdir(), 'pr-threads-'))
   ctx = { cwd, env: { GH_TOKEN: 'human-token' }, json: true, stdout: vi.fn(), stderr: vi.fn() }
-  state = { threads: [thread()], mutations: [], reads: [], failAfterPost: false }
+  state = { threads: [thread()], mutations: [], reads: [], failAfterPost: false, credential: 'ghs_test_installation' }
   fetchImpl = vi.fn(async (url, options) => {
-    expect(options.headers.Authorization).toBe('Bearer ghs_test_installation')
+    expect(options.headers.Authorization === `Bearer ${state.credential}`).toBe(true)
     expect(options.redirect).toBe('error')
     const path = new URL(url).pathname
     const body = options.body && JSON.parse(options.body)
@@ -37,7 +37,7 @@ beforeEach(async () => {
     state.reads.push(body)
     return response({ data: { repository: { pullRequest: { reviewThreads: connection(state.threads) } } } })
   })
-  deps = { fetchImpl, git: async () => 'git@github.com:JamesMillerBlog/agent-tools.git', readTokenFile: async () => 'ghs_test_installation', privacy: vi.fn(async () => {}) }
+  deps = { fetchImpl, git: async () => 'git@github.com:JamesMillerBlog/agent-tools.git', readTokenFile: async () => state.credential, privacy: vi.fn(async () => {}) }
   await writeFile(join(cwd, 'reply.md'), 'Fixed input validation in ce5d372; regression tests now pass.\n')
 })
 afterEach(async () => { await rm(cwd, { recursive: true, force: true }) })
@@ -129,7 +129,20 @@ describe('app-only review thread CLI', () => {
     expect((await invoke(['threads', '7'])).exitCode).toBe(0)
     expect(state.reads[0].variables.name).toBe('blog')
   })
-  it.each(['ghp_human', 'github_pat_human', 'ghu_user', ''])('rejects non-installation mounted token %j without network', async token => {
+  it.each(['threads', 'reply', 'resolve'])('accepts opaque mounted installation credentials for %s without a prefix assumption', async action => {
+    // Synthetic non-ghs credential shape; never inspect or copy a live credential.
+    state.credential = `fixture.v1.${'A'.repeat(80)}.opaque-installation`
+    deps.readTokenFile = vi.fn(async path => {
+      expect(path).toBe('/run/sdlc/token')
+      return state.credential
+    })
+    const args = action === 'reply' ? replyArgs('PRRT_one')
+      : action === 'resolve' ? [action, '7', '--thread', 'PRRT_one'] : [action, '7']
+    expect((await invoke(args)).exitCode).toBe(0)
+    expect(fetchImpl).toHaveBeenCalled()
+    expect(ctx.env.GH_TOKEN).toBe('human-token')
+  })
+  it.each(['', ' ', 'credential with spaces', 'credential\nline'])('rejects empty or whitespace-bearing mounted credentials %j without network', async token => {
     deps.readTokenFile = async () => token
     expect((await invoke(['threads', '7'])).exitCode).toBe(1)
     expect(fetchImpl).not.toHaveBeenCalled()

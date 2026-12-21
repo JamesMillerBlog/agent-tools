@@ -22,7 +22,8 @@ export async function readToken(env, read = readFile) {
   return token
 }
 
-/** Installation credentials only: never fall back to a human environment login.
+/** Trust recipe-provisioned mounted credentials, not a guessed token prefix.
+ * Reuse readToken validation; never fall back to a human environment login.
  * @param {(path: string, encoding: 'utf8') => Promise<string>} [read]
  */
 export async function readAppToken(read = readFile) {
@@ -30,7 +31,6 @@ export async function readAppToken(read = readFile) {
   try { token = await readToken({}, read) } catch {
     throw new GitHubError('Container app token required at /run/sdlc/token; no human login fallback')
   }
-  if (!/^ghs_[A-Za-z0-9_]+$/.test(token)) throw new GitHubError('Container token must be a GitHub App installation token')
   return token
 }
 

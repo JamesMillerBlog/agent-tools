@@ -4,7 +4,11 @@
 `image/gh-shim`. These commands support only `JamesMillerBlog/agent-tools` and
 `JamesMillerBlog/blog` and require the GitHub App installation token mounted at
 `/run/sdlc/token`. They never fall back to `GH_TOKEN`, `GITHUB_TOKEN`, or a human
-login. No token values should appear in commands, logs, or proof artifacts.
+login. The recipe provisioner supplies the mounted App credential; the CLI
+reuses `readToken` for non-empty, whitespace-free validation and treats token
+contents as opaque, without guessing a `ghs_` or other prefix. Repository
+allowlist, PR membership, fixed API origin, and reply attribution remain enforced.
+No token values should appear in commands, logs, or proof artifacts.
 
 ## Commands
 

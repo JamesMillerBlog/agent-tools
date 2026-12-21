@@ -65,7 +65,9 @@ const HOSTS = [
   "api.github.com",
   "api.linear.app",
   "github.com",
+  "login.onorca.dev",
   "relay.fixture.invalid",
+  "www.onorca.dev",
 ];
 const CHECKS = [
   ["REQ-KEITH-04-LINEAR", "linear-read", "keith-computer"],
@@ -428,6 +430,10 @@ describe("REQ-KEITH-03: exact reviewed egress, never inherited additive defaults
     "registry.npmjs.org",
     "opencode.ai",
     "*.github.com",
+    "*.onorca.dev",
+    "relay.onorca.dev",
+    "push.onorca.dev",
+    "share.onorca.dev",
     "example.com",
     "host.docker.internal",
   ])(
@@ -450,7 +456,7 @@ describe("REQ-KEITH-03: exact reviewed egress, never inherited additive defaults
       const result = await f.invoke("probe");
       expect(result).toMatchObject({
         exitCode: 0,
-        egress: { hosts: [...HOSTS, "slack.com"] },
+        egress: { hosts: [...HOSTS, "slack.com"].sort() },
       });
     },
   );

@@ -5,7 +5,15 @@ import { readFile } from "node:fs/promises";
 import { planComputer, evaluateProbe, allowedHosts, EGRESS_BASE_HOSTS, REPO } from "../bin/lib/keith-computer.mjs";
 import { loadInput } from "../bin/lib/keith-host.mjs";
 
-const FIXED = ["api.anthropic.com", "api.github.com", "api.linear.app", "github.com"];
+const BASE_FIXED = ["api.anthropic.com", "api.github.com", "api.linear.app", "github.com"];
+const FIXED = [
+  "api.anthropic.com",
+  "api.github.com",
+  "api.linear.app",
+  "github.com",
+  "login.onorca.dev",
+  "www.onorca.dev",
+];
 const base = { name: "keith-computer", botHome: "/b", vaultRoot: "/v", slackConnected: false };
 const planHosts = (extra) => planComputer({ ...base, ...extra });
 
@@ -19,7 +27,7 @@ describe("relay host is optional", () => {
     });
   }
   it("slack.com only when Slack is connected, still no relay", () => {
-    expect(planHosts({ slackConnected: true }).plan.egress.hosts).toEqual([...FIXED, "slack.com"]);
+    expect(planHosts({ slackConnected: true }).plan.egress.hosts).toEqual([...FIXED, "slack.com"].sort());
   });
   it("a real hostname is added exactly once", () => {
     const r = planHosts({ relayHost: "relay.example.invalid" });
@@ -27,8 +35,8 @@ describe("relay host is optional", () => {
     expect(r.plan.egress.hosts).toEqual([...FIXED, "relay.example.invalid"].sort());
     expect(allowedHosts({ relayHost: "api.github.com" })).toEqual(FIXED);
   });
-  it("fixed base list is unchanged", () => {
-    expect([...EGRESS_BASE_HOSTS].sort()).toEqual(FIXED);
+  it("fixed base list is unchanged (authtest stays untouched)", () => {
+    expect([...EGRESS_BASE_HOSTS].sort()).toEqual(BASE_FIXED);
   });
   for (const bad of ["*.example.com", "*", "1.2.3.4", "::1", "[::1]", "host.docker.internal", "localhost", "relay.onorca.dev", "onorca.dev", "a b", "https://x.example.com", "x.example.com:443", "x.example.com/path", "-bad.example.com", "x..example.com"]) {
     it(`explicit value ${JSON.stringify(bad)} is refused`, () => {
@@ -50,9 +58,11 @@ describe("probe egress check with and without a relay host", () => {
     ],
     egress: { hosts, ports: [443], enforce: true, dnsResolved: true, arbitraryPublicDenied: true, hostDenied: true, ipv6Denied: true },
   });
-  it("no relay: fixed hosts pass, an extra relay host fails EGRESS_BOUNDARY", () => {
+  it("no relay: fixed hosts pass, an extra relay/push/share host fails EGRESS_BOUNDARY", () => {
     expect(evaluateProbe(base, obs(FIXED)).exitCode).toBe(0);
     expect(evaluateProbe(base, obs([...FIXED, "relay.onorca.dev"]))).toMatchObject({ code: "EGRESS_BOUNDARY" });
+    expect(evaluateProbe(base, obs([...FIXED, "push.onorca.dev"]))).toMatchObject({ code: "EGRESS_BOUNDARY" });
+    expect(evaluateProbe(base, obs([...FIXED, "share.onorca.dev"]))).toMatchObject({ code: "EGRESS_BOUNDARY" });
     expect(evaluateProbe({ ...base, relayHost: "none" }, obs([...FIXED, "x.example.invalid"]))).toMatchObject({ code: "EGRESS_BOUNDARY" });
   });
   it("relay given: it must be present", () => {

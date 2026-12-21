@@ -67,7 +67,9 @@
           "api.anthropic.com",
           "api.github.com",
           "api.linear.app",
-          "github.com"
+          "github.com",
+          "login.onorca.dev",
+          "www.onorca.dev"
         ],
         "ports": [
           443
@@ -130,8 +132,10 @@
           "api.github.com",
           "api.linear.app",
           "github.com",
+          "login.onorca.dev",
           "relay.example.com",
-          "slack.com"
+          "slack.com",
+          "www.onorca.dev"
         ],
         "ports": [
           443

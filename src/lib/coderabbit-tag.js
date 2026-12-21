@@ -8,9 +8,14 @@ import { readFile } from "node:fs/promises";
 /** Config ships with the tool (src/lib/coderabbit-tag.json): allowlist, command and idempotency marker.
  * @returns {Promise<TagConfig>} */
 export async function loadTagConfig() {
-  const raw = JSON.parse(
-    await readFile(new URL("./coderabbit-tag.json", import.meta.url), "utf8"),
-  );
+  let raw;
+  try {
+    raw = JSON.parse(
+      await readFile(new URL("./coderabbit-tag.json", import.meta.url), "utf8"),
+    );
+  } catch {
+    throw new Error("Invalid coderabbit-tag config");
+  }
   if (
     typeof raw?.enabled !== "boolean" ||
     !Array.isArray(raw.repos) ||
@@ -21,6 +26,17 @@ export async function loadTagConfig() {
   )
     throw new Error("Invalid coderabbit-tag config");
   return raw;
+}
+
+/** Shared marker lookup. Review replies additionally require exact body and App attribution.
+ * @param {any[]} comments @param {string} marker
+ * @param {{author?: string, body?: string}} [expected]
+ */
+export function findMarkedComment(comments, marker, expected = {}) {
+  return comments.find((comment) => typeof comment?.body === "string" &&
+    comment.body.includes(marker) &&
+    (expected.author === undefined || comment.author?.login === expected.author) &&
+    (expected.body === undefined || comment.body === expected.body));
 }
 
 /**
@@ -38,7 +54,7 @@ export async function tagCoderabbit({ api, repo, number, config, post }) {
   const path = `/repos/${repo}/issues/${number}/comments`;
   try {
     const comments = await api.pages(path);
-    if (comments.some((c) => typeof c?.body === "string" && c.body.includes(config.marker)))
+    if (findMarkedComment(comments, config.marker))
       return { status: "exists" };
     const send = post ?? ((p, b) => api.request("POST", p, b));
     await send(path, { body: `${config.comment}\n\n${config.marker}` });

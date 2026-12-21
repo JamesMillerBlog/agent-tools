@@ -40,6 +40,16 @@ function stripComments(text) {
   return text.replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '')
 }
 
+/** Shared prose check for review replies; no PR-section length or command requirements.
+ * @param {string} raw
+ */
+export function isPlaceholderBody(raw) {
+  const text = stripComments(raw).trim()
+  if (!text || blank(text) || PLACEHOLDERS.has(plain(text))) return true
+  const lines = text.split('\n').map(plain).filter(Boolean)
+  return lines.every(line => TEMPLATE_PROMPTS.includes(line) || PLACEHOLDERS.has(line))
+}
+
 /** Normalised comparison form: lower-case, no list markers, emphasis or trailing punctuation.
  * @param {string} text */
 function plain(text) {

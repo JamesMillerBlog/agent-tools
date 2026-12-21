@@ -22,6 +22,18 @@ export async function readToken(env, read = readFile) {
   return token
 }
 
+/** Installation credentials only: never fall back to a human environment login.
+ * @param {(path: string, encoding: 'utf8') => Promise<string>} [read]
+ */
+export async function readAppToken(read = readFile) {
+  let token
+  try { token = await readToken({}, read) } catch {
+    throw new GitHubError('Container app token required at /run/sdlc/token; no human login fallback')
+  }
+  if (!/^ghs_[A-Za-z0-9_]+$/.test(token)) throw new GitHubError('Container token must be a GitHub App installation token')
+  return token
+}
+
 /** Fixed GitHub origin prevents credentials following caller-controlled URLs.
  * @param {{token: string, fetchImpl?: typeof fetch}} options
  */
@@ -54,7 +66,7 @@ export function createGitHub({ token, fetchImpl = fetch }) {
     throw new GitHubError('GitHub pagination limit exceeded')
   }
   /** @param {string} owner @param {string} name @param {number} number */
-  async function reviewThreads(owner, name, number) {
+  async function reviewThreads(owner, name, number, detailed = false) {
     const threads = []
     let cursor = null
     const seen = new Set()
@@ -62,7 +74,7 @@ export function createGitHub({ token, fetchImpl = fetch }) {
       const data = await request('POST', '/graphql', {
         query: `query($owner:String!,$name:String!,$number:Int!,$cursor:String) {
           repository(owner:$owner,name:$name) { pullRequest(number:$number) {
-            reviewThreads(first:100,after:$cursor) { nodes { isResolved comments(first:100) { nodes { url author { login } } } } pageInfo { hasNextPage endCursor } }
+            reviewThreads(first:100,after:$cursor) { nodes { ${detailed ? 'id path line isOutdated' : ''} isResolved comments(first:100) { nodes { ${detailed ? 'id databaseId body' : ''} url author { login } } ${detailed ? 'pageInfo { hasNextPage endCursor }' : ''} } } pageInfo { hasNextPage endCursor } }
           } }
         }`, variables: { owner, name, number, cursor },
       })
@@ -72,6 +84,37 @@ export function createGitHub({ token, fetchImpl = fetch }) {
           connection.nodes.some((/** @type {any} */ node) => typeof node?.isResolved !== 'boolean' || !Array.isArray(node?.comments?.nodes) ||
             node.comments.nodes.some((/** @type {any} */ comment) => typeof comment?.url !== 'string'))) {
         throw new GitHubError('Incomplete GitHub review thread response')
+      }
+      if (detailed) for (const thread of connection.nodes) {
+        if (typeof thread.id !== 'string' || !thread.id || typeof thread.path !== 'string' ||
+            !(thread.line === null || Number.isSafeInteger(thread.line)) || typeof thread.isOutdated !== 'boolean') {
+          throw new GitHubError('Incomplete GitHub review thread metadata')
+        }
+        // Replies and deduplication must see EVERY comment, not only the first 100.
+        let comments = thread.comments
+        const commentCursors = new Set()
+        for (let commentPage = 0; ; commentPage++) {
+          if (typeof comments?.pageInfo?.hasNextPage !== 'boolean' || !Array.isArray(comments?.nodes) ||
+              comments.nodes.some((/** @type {any} */ c) => typeof c?.id !== 'string' ||
+                !Number.isSafeInteger(c?.databaseId) || typeof c?.body !== 'string' || typeof c?.url !== 'string')) {
+            throw new GitHubError('Incomplete GitHub review comments')
+          }
+          if (!comments.pageInfo.hasNextPage) break
+          const after = comments.pageInfo.endCursor
+          if (commentPage >= 999 || typeof after !== 'string' || !after || commentCursors.has(after)) {
+            throw new GitHubError('Invalid GitHub comment pagination')
+          }
+          commentCursors.add(after)
+          const next = await request('POST', '/graphql', {
+            query: `query($id:ID!,$cursor:String!) { node(id:$id) { ... on PullRequestReviewThread {
+              comments(first:100,after:$cursor) { nodes { id databaseId body url author { login } } pageInfo { hasNextPage endCursor } }
+            } } }`, variables: { id: thread.id, cursor: after },
+          })
+          if (next?.errors?.length) throw new GitHubError('GitHub review comments query failed')
+          comments = next?.data?.node?.comments
+          if (!Array.isArray(comments?.nodes)) throw new GitHubError('Incomplete GitHub review comments')
+          thread.comments.nodes.push(...comments.nodes)
+        }
       }
       threads.push(...connection.nodes)
       if (!connection.pageInfo.hasNextPage) return threads

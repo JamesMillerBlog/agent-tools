@@ -33,6 +33,12 @@ Own the PR through checks and review feedback. Use sdlc pr shepherd <n> --json;
 report merge-ready only after exit 0 (READY), required proofs pass and all review
 threads are replied to and resolved. Shepherd also fails on a merge conflict or
 a changes-requested review and names what is outstanding.
+Find review IDs with sdlc pr threads <n> --json. Send substantive replies with
+sdlc pr reply <n> --thread <threadId|commentId> --body-file <path> --json;
+resolve addressed feedback with sdlc pr resolve <n> --thread <threadId> --json.
+Run these inside the recipe container as the App, never a human login. Never
+relax the gh shim, use inline shell reply text, submit/approve/request-changes
+reviews, dismiss reviews, or edit/delete another person's comments.
 If blocked, pending or a command is unavailable, report that honestly without
 bypassing sdlc pr or claiming completion.
 

@@ -1,11 +1,13 @@
 // @ts-check
-// JAM-359: trusted resolution of PR target and replay job-step URL for workflow_run
-// and workflow_dispatch replay jobs. Never falls back to main or hardcoded step numbers.
+// JAM-359: trusted resolution of PR target and replay job-step URL for workflow_run ONLY.
+// workflow_dispatch is disallowed (MUST-1). Validates CR/LF-free outputs (NICE-3) and
+// paginates /actions/runs/{run_id}/jobs (NICE-8).
+import { parseReplayUrl } from "./proof-replay-verify.js";
 
 const SHA40 = /^[a-f0-9]{40}$/;
+const SAFE_REF = /^[A-Za-z0-9._/-]+$/;
 
-/** Resolve { prNumber, headSha, baseSha, baseRef } from workflow_run or workflow_dispatch.
- * For workflow_run:
+/** Resolve { prNumber, headSha, baseSha, baseRef } strictly from workflow_run.
  * - upstream event must be pull_request
  * - upstream head_repository must match repo (no fork heads)
  * - upstream workflow path/name must match expected trusted workflow
@@ -31,50 +33,38 @@ export async function resolveReplayTarget(input, deps = {}) {
     ...(input.token ? { authorization: `Bearer ${input.token}` } : {}),
   };
 
-  let prNumber;
-  let expectedHeadSha;
-
-  if (input.eventName === "workflow_run") {
-    const wr = input.event?.workflow_run;
-    if (!wr) return { ok: false, message: "missing workflow_run payload" };
-    if (wr.event !== "pull_request") {
-      return { ok: false, message: `workflow_run event ${wr.event ?? "missing"} is not pull_request` };
-    }
-    if (wr.head_repository?.full_name !== input.repo) {
-      return {
-        ok: false,
-        message: `workflow_run head_repository ${wr.head_repository?.full_name ?? "missing"} does not match ${input.repo} (forks refused)`,
-      };
-    }
-    if (
-      (input.expectedWorkflowPath && wr.path !== input.expectedWorkflowPath) ||
-      (input.expectedWorkflowName && wr.name !== input.expectedWorkflowName)
-    ) {
-      return {
-        ok: false,
-        message: `workflow_run workflow (${wr.path ?? "missing"} / ${wr.name ?? "missing"}) does not match trusted upstream workflow`,
-      };
-    }
-    if (!SHA40.test(wr.head_sha ?? "")) {
-      return { ok: false, message: "workflow_run head_sha missing or invalid" };
-    }
-    const prs = wr.pull_requests;
-    if (!Array.isArray(prs) || prs.length !== 1 || !Number.isSafeInteger(prs[0]?.number)) {
-      return { ok: false, message: "workflow_run must reference exactly one PR" };
-    }
-    prNumber = prs[0].number;
-    expectedHeadSha = wr.head_sha;
-  } else if (input.eventName === "workflow_dispatch") {
-    const rawPr = Number(input.event?.inputs?.pr_number);
-    const rawHead = input.event?.inputs?.expected_head_sha;
-    if (!Number.isSafeInteger(rawPr) || rawPr < 1 || !SHA40.test(rawHead ?? "")) {
-      return { ok: false, message: "workflow_dispatch requires pr_number and 40-hex expected_head_sha" };
-    }
-    prNumber = rawPr;
-    expectedHeadSha = rawHead;
-  } else {
+  if (input.eventName !== "workflow_run") {
     return { ok: false, message: `unsupported replay trigger event: ${input.eventName}` };
   }
+  const wr = input.event?.workflow_run;
+  if (!wr) return { ok: false, message: "missing workflow_run payload" };
+  if (wr.event !== "pull_request") {
+    return { ok: false, message: `workflow_run event ${wr.event ?? "missing"} is not pull_request` };
+  }
+  if (wr.head_repository?.full_name !== input.repo) {
+    return {
+      ok: false,
+      message: `workflow_run head_repository ${wr.head_repository?.full_name ?? "missing"} does not match ${input.repo} (forks refused)`,
+    };
+  }
+  if (
+    (input.expectedWorkflowPath && wr.path !== input.expectedWorkflowPath) ||
+    (input.expectedWorkflowName && wr.name !== input.expectedWorkflowName)
+  ) {
+    return {
+      ok: false,
+      message: `workflow_run workflow (${wr.path ?? "missing"} / ${wr.name ?? "missing"}) does not match trusted upstream workflow`,
+    };
+  }
+  if (!SHA40.test(wr.head_sha ?? "")) {
+    return { ok: false, message: "workflow_run head_sha missing or invalid" };
+  }
+  const prs = wr.pull_requests;
+  if (!Array.isArray(prs) || prs.length !== 1 || !Number.isSafeInteger(prs[0]?.number)) {
+    return { ok: false, message: "workflow_run must reference exactly one PR" };
+  }
+  const prNumber = prs[0].number;
+  const expectedHeadSha = wr.head_sha;
 
   let pr;
   try {
@@ -94,7 +84,12 @@ export async function resolveReplayTarget(input, deps = {}) {
       message: `head SHA mismatch: run head ${expectedHeadSha} != PR ${prNumber} current head ${pr?.head?.sha ?? "missing"}`,
     };
   }
-  if (!SHA40.test(pr?.base?.sha ?? "") || !pr?.base?.ref) {
+  if (
+    !SHA40.test(pr?.base?.sha ?? "") ||
+    typeof pr?.base?.ref !== "string" ||
+    /[\r\n]/.test(pr.base.ref) ||
+    !SAFE_REF.test(pr.base.ref)
+  ) {
     return { ok: false, message: `PR ${prNumber} base SHA/ref missing or invalid` };
   }
   return {
@@ -106,7 +101,8 @@ export async function resolveReplayTarget(input, deps = {}) {
   };
 }
 
-/** Resolve the replay job URL with step number computed dynamically from the job steps API.
+/** Resolve the replay job URL with step number computed dynamically from paginated jobs API.
+ * Validates the resulting URL with parseReplayUrl (rejects CR/LF or malformed URLs).
  * @param {{
  *   repo: string,
  *   runId: string,
@@ -114,35 +110,55 @@ export async function resolveReplayTarget(input, deps = {}) {
  *   stepName: string,
  *   token?: string,
  *   apiUrl?: string,
+ *   maxPages?: number,
  * }} input
  * @param {{ fetch?: typeof globalThis.fetch }} [deps] */
 export async function resolveReplayJobUrl(input, deps = {}) {
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const apiUrl = input.apiUrl ?? "https://api.github.com";
-  let data;
-  try {
-    const res = await fetchFn(`${apiUrl}/repos/${input.repo}/actions/runs/${input.runId}/jobs`, {
-      headers: {
-        accept: "application/vnd.github+json",
-        "user-agent": "sdlc-proof-replay",
-        ...(input.token ? { authorization: `Bearer ${input.token}` } : {}),
-      },
-    });
-    if (!res.ok) return { ok: false, message: `jobs lookup failed (HTTP ${res.status})` };
-    data = await res.json();
-  } catch {
-    return { ok: false, message: "jobs API unavailable" };
-  }
-  const job = (data?.jobs ?? []).find((/** @type {any} */ j) => j?.name === input.jobName);
-  if (!job?.html_url) return { ok: false, message: `replay job ${input.jobName} not found` };
-  const step = (job.steps ?? []).find((/** @type {any} */ s) => s?.name === input.stepName);
-  if (!step || !Number.isSafeInteger(step.number)) {
-    return { ok: false, message: `replay step "${input.stepName}" not found in job ${input.jobName}` };
-  }
-  return {
-    ok: true,
-    url: `${job.html_url}#step:${step.number}:1`,
-    jobId: String(job.id),
-    stepNumber: step.number,
+  const maxPages = input.maxPages ?? 10;
+  const headers = {
+    accept: "application/vnd.github+json",
+    "user-agent": "sdlc-proof-replay",
+    ...(input.token ? { authorization: `Bearer ${input.token}` } : {}),
   };
+
+  let seen = 0;
+  for (let page = 1; page <= maxPages; page++) {
+    let data;
+    try {
+      const res = await fetchFn(
+        `${apiUrl}/repos/${input.repo}/actions/runs/${input.runId}/jobs?per_page=100&page=${page}`,
+        { headers },
+      );
+      if (!res.ok) return { ok: false, message: `jobs lookup failed (HTTP ${res.status})` };
+      data = await res.json();
+    } catch {
+      return { ok: false, message: "jobs API unavailable" };
+    }
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    const job = jobs.find((/** @type {any} */ j) => j?.name === input.jobName);
+    if (job?.html_url) {
+      const step = (job.steps ?? []).find((/** @type {any} */ s) => s?.name === input.stepName);
+      if (!step || !Number.isSafeInteger(step.number)) {
+        return { ok: false, message: `replay step "${input.stepName}" not found in job ${input.jobName}` };
+      }
+      const url = `${job.html_url}#step:${step.number}:1`;
+      if (/[\r\n]/.test(url) || !parseReplayUrl(url)) {
+        return { ok: false, message: "resolved replay URL is invalid" };
+      }
+      return {
+        ok: true,
+        url,
+        jobId: String(job.id),
+        stepNumber: step.number,
+      };
+    }
+    seen += jobs.length;
+    const total = Number(data?.total_count);
+    if (jobs.length === 0 || (Number.isFinite(total) && seen >= total)) {
+      break;
+    }
+  }
+  return { ok: false, message: `replay job ${input.jobName} not found` };
 }

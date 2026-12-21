@@ -53,7 +53,7 @@ try {
         repo,
         head,
         recordUrl: `https://github.com/${repo}/blob/${commit}/${pr}/${name}`,
-        replayUrl: replayUrl ?? replayResult?.runner?.replayUrl ?? undefined,
+        replayUrl,
         replayVerdict: replayResult?.verdict,
         replayResult,
       });

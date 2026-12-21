@@ -28,7 +28,8 @@ function mockFetch({ run = {}, job = {}, runStatus = 200, jobStatus = 200 } = {}
             id: Number(RUN_ID),
             path: WORKFLOW_PATH,
             event: "workflow_run",
-            head_sha: HEAD,
+            head_branch: "main",
+            head_sha: "b".repeat(40),
             repository: { full_name: REPO },
             status: "completed",
             conclusion: "success",
@@ -43,7 +44,7 @@ function mockFetch({ run = {}, job = {}, runStatus = 200, jobStatus = 200 } = {}
           json: async () => ({
             id: Number(JOB_ID),
             run_id: Number(RUN_ID),
-            name: "replay / REQ-PROOF-4",
+            name: "replay",
             status: "completed",
             conclusion: "success",
             html_url: `https://github.com/${REPO}/actions/runs/${RUN_ID}/job/${JOB_ID}`,
@@ -81,8 +82,11 @@ describe("verifyReplayRun", () => {
   const baseOpts = () => ({
     repo: REPO,
     headSha: HEAD,
+    manifestHeadSha: HEAD,
+    trustedRef: "refs/heads/main",
     workflowPath: WORKFLOW_PATH,
-    allowedEvents: ["workflow_run", "workflow_dispatch"],
+    jobNamePrefix: "replay",
+    allowedEvents: ["workflow_run"],
     token: "fake-token",
   });
 
@@ -102,9 +106,13 @@ describe("verifyReplayRun", () => {
     expect(res.message).toMatch(/repo/i);
   });
 
-  it("rejects replay URL when run belongs to a different head SHA", async () => {
-    const api = mockFetch({ run: { head_sha: "f".repeat(40) } });
-    const res = await verifyReplayRun(REPLAY_URL, baseOpts(), { fetch: api.fetch });
+  it("rejects replay URL when manifest head SHA differs from PR head", async () => {
+    const api = mockFetch();
+    const res = await verifyReplayRun(
+      REPLAY_URL,
+      { ...baseOpts(), manifestHeadSha: "f".repeat(40) },
+      { fetch: api.fetch },
+    );
     expect(res.ok).toBe(false);
     expect(res.message).toMatch(/head/i);
   });

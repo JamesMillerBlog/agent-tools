@@ -2,13 +2,15 @@
 // JAM-359: trusted CI proof replay runner.
 // Verifies signed machine records, re-executes recorded commands INSIDE the pinned sdlc image
 // container via `docker run --rm --pull never` with strict isolation flags (no network,
-// read-only root, --cap-drop ALL, no-new-privileges, pids/memory limits, non-root user,
-// read-only bind mount of head checkout, tmpfs scratch, allowlisted env only), optionally
-// performs an explicit second pass on the base checkout for main-comparison (EXCUSED only when
-// the same check fails on main too), and writes a per-requirement replay.json — never printing env.
+// read-only root, --cap-drop ALL, no-new-privileges, pids/memory limits, non-root numeric user,
+// single read-only bind mount of head checkout, tmpfs scratch, allowlisted env only, SAFE_PATH),
+// always awaits `docker rm -f <name>` on timeout/overflow/error, optionally performs an explicit
+// second pass on the base checkout for main-comparison (EXCUSED ONLY when base completed cleanly
+// and failed with the exact same exit code, signal, and stdout digest), and writes replay.json.
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { recordId, verifyRecord } from "./proof-record.js";
@@ -18,8 +20,10 @@ const exec = promisify(execFile);
 const DEFAULT_TIMEOUT_MS = 120000;
 const MAX_OUTPUT_BYTES = 65536;
 const IMAGE_REPO = "ghcr.io/jamesmillerblog/agent-tools/sdlc";
-const SAFE_PATH = "/opt/agent-tools/node_modules/.bin:/usr/local/bin:/usr/bin:/bin";
+export const SAFE_PATH = "/opt/agent-tools/node_modules/.bin:/usr/local/bin:/usr/bin:/bin";
 const IMAGE_DIGEST = /^sha256:[a-f0-9]{64}$/;
+const NON_ROOT_NUMERIC_USER = /^[1-9][0-9]*:[1-9][0-9]*$/;
+const SAFE_CONTAINER_NAME = /^sdlc-replay-[a-zA-Z0-9-]+$/;
 
 export const ALLOWED_REPLAY_ENV_KEYS = Object.freeze([
   "HOME",
@@ -30,17 +34,33 @@ export const ALLOWED_REPLAY_ENV_KEYS = Object.freeze([
   "PATH",
 ]);
 
-/** Build a minimal clean environment for replay execution. Never copies host secrets or tokens.
- * @param {NodeJS.ProcessEnv} [baseEnv]
+const SINGLE_VALUE_FLAGS = new Set([
+  "--pull",
+  "--network",
+  "--cap-drop",
+  "--security-opt",
+  "--pids-limit",
+  "--memory",
+  "--user",
+  "--mount",
+  "--tmpfs",
+  "--workdir",
+  "--name",
+]);
+
+const BOOL_FLAGS = new Set(["--rm", "--read-only"]);
+
+/** Build a minimal clean environment for replay execution. Always uses SAFE_PATH (never host PATH).
+ * @param {NodeJS.ProcessEnv} [_baseEnv]
  * @returns {NodeJS.ProcessEnv} */
-export function buildCleanEnv(baseEnv = {}) {
+export function buildCleanEnv(_baseEnv = {}) {
   return {
     HOME: "/tmp",
     CI: "1",
     NO_COLOR: "1",
     npm_config_offline: "true",
     npm_config_cache: "/tmp/npm",
-    PATH: typeof baseEnv.PATH === "string" && baseEnv.PATH ? baseEnv.PATH : SAFE_PATH,
+    PATH: SAFE_PATH,
   };
 }
 
@@ -68,6 +88,9 @@ export function buildDockerReplayArgs(opts) {
   }
   const cleanEnv = buildCleanEnv(opts.env);
   const containerName = opts.containerName ?? `sdlc-replay-${randomUUID()}`;
+  if (!SAFE_CONTAINER_NAME.test(containerName)) {
+    throw new Error("replay containerName invalid");
+  }
   const pidsLimit = String(opts.pidsLimit ?? 128);
   const memory = String(opts.memory ?? "1g");
   const user = String(opts.user ?? "1000:1000");
@@ -105,81 +128,124 @@ export function buildDockerReplayArgs(opts) {
     }
   }
   args.push("--entrypoint", opts.argv[0], `${IMAGE_REPO}@${opts.image}`, ...opts.argv.slice(1));
-  return validateDockerReplayArgs(args);
+  return validateDockerReplayArgs(args, opts.image);
 }
 
-/** Fail closed if ANY required isolation flag is missing, if an extra/writable/docker-socket
- * mount is present, or if any env var outside ALLOWED_REPLAY_ENV_KEYS is passed.
+/** Fail closed using exact sequential argv parsing (never indexOf first-match):
+ * - Rejects duplicate flags or duplicate --env keys
+ * - Rejects any --flag=value form
+ * - Rejects every unknown/privilege/namespace flag
+ * - Requires non-root numeric uid:gid (--user)
+ * - Requires exact single readonly bind mount at /work/repo (never docker.sock)
+ * - Requires exact pinned digest image reference (no tags)
  * @param {string[]} args
+ * @param {string} [expectedImage]
  * @returns {string[]} */
-export function validateDockerReplayArgs(args) {
+export function validateDockerReplayArgs(args, expectedImage) {
   if (!Array.isArray(args) || args.length < 20) {
     throw new Error("docker replay isolation args incomplete");
   }
   if (args[0] !== "run") throw new Error("docker replay must invoke run");
   const entryIdx = args.indexOf("--entrypoint");
   if (entryIdx < 0) throw new Error("docker replay missing --entrypoint");
-  const dockerFlags = args.slice(0, entryIdx);
-  if (!dockerFlags.includes("--rm")) throw new Error("docker replay missing --rm");
-  if (!dockerFlags.includes("--read-only")) throw new Error("docker replay missing --read-only");
+  if (entryIdx + 2 >= args.length) {
+    throw new Error("docker replay missing entrypoint command or image");
+  }
 
-  /** @param {string} flag */
-  const valueOf = (flag) => {
-    const idx = dockerFlags.indexOf(flag);
-    return idx >= 0 ? dockerFlags[idx + 1] : undefined;
-  };
-  /** @param {string} flag */
-  const valuesOf = (flag) => {
-    const out = [];
-    for (let i = 0; i < dockerFlags.length; i++) {
-      if (dockerFlags[i] === flag && dockerFlags[i + 1] !== undefined) out.push(dockerFlags[i + 1]);
+  /** @type {Set<string>} */
+  const seenBool = new Set();
+  /** @type {Map<string, string>} */
+  const seenSingle = new Map();
+  /** @type {Map<string, string>} */
+  const seenEnv = new Map();
+
+  for (let i = 1; i < entryIdx; i++) {
+    const token = args[i];
+    if (typeof token !== "string" || !token.startsWith("-")) {
+      throw new Error(`docker replay unexpected token before --entrypoint: ${token}`);
     }
-    return out;
-  };
+    if (token.includes("=")) {
+      throw new Error(`docker replay forbids --flag=value form: ${token}`);
+    }
+    if (BOOL_FLAGS.has(token)) {
+      if (seenBool.has(token)) throw new Error(`docker replay duplicate flag: ${token}`);
+      seenBool.add(token);
+      continue;
+    }
+    if (SINGLE_VALUE_FLAGS.has(token)) {
+      if (seenSingle.has(token)) throw new Error(`docker replay duplicate flag: ${token}`);
+      const val = args[++i];
+      if (val === undefined || i >= entryIdx) {
+        throw new Error(`docker replay missing value for ${token}`);
+      }
+      seenSingle.set(token, val);
+      continue;
+    }
+    if (token === "--env") {
+      const entry = args[++i];
+      if (typeof entry !== "string" || i >= entryIdx || !entry.includes("=")) {
+        throw new Error("docker replay invalid --env entry");
+      }
+      const key = entry.split("=")[0];
+      if (!ALLOWED_REPLAY_ENV_KEYS.includes(key)) {
+        throw new Error(`docker replay forbids non-allowlisted env var: ${key}`);
+      }
+      if (seenEnv.has(key)) {
+        throw new Error(`docker replay duplicate --env key: ${key}`);
+      }
+      seenEnv.set(key, entry.slice(key.length + 1));
+      continue;
+    }
+    throw new Error(`docker replay forbids flag: ${token}`);
+  }
 
-  if (valueOf("--pull") !== "never") throw new Error("docker replay must use --pull never");
-  if (valueOf("--network") !== "none") throw new Error("docker replay must use --network none");
-  if (valueOf("--cap-drop") !== "ALL") throw new Error("docker replay must use --cap-drop ALL");
-  if (valueOf("--security-opt") !== "no-new-privileges") {
+  for (const flag of BOOL_FLAGS) {
+    if (!seenBool.has(flag)) throw new Error(`docker replay missing ${flag}`);
+  }
+  for (const flag of SINGLE_VALUE_FLAGS) {
+    if (!seenSingle.has(flag)) throw new Error(`docker replay missing ${flag}`);
+  }
+
+  if (seenSingle.get("--pull") !== "never") throw new Error("docker replay must use --pull never");
+  if (seenSingle.get("--network") !== "none") throw new Error("docker replay must use --network none");
+  if (seenSingle.get("--cap-drop") !== "ALL") throw new Error("docker replay must use --cap-drop ALL");
+  if (seenSingle.get("--security-opt") !== "no-new-privileges") {
     throw new Error("docker replay must use --security-opt no-new-privileges");
   }
-  if (!valueOf("--pids-limit")) throw new Error("docker replay missing --pids-limit");
-  if (!valueOf("--memory")) throw new Error("docker replay missing --memory");
-  const user = valueOf("--user");
-  if (!user || user === "0" || user === "0:0" || user === "root") {
-    throw new Error("docker replay must run as a non-root --user");
+  if (!/^[1-9][0-9]*$/.test(seenSingle.get("--pids-limit") ?? "")) {
+    throw new Error("docker replay invalid --pids-limit");
   }
-  if (!valueOf("--tmpfs")) throw new Error("docker replay missing --tmpfs");
-  if (valueOf("--workdir") !== "/work/repo") {
-    throw new Error("docker replay must use fixed --workdir /work/repo");
+  if (!/^[1-9][0-9]*[kmgKMG]?$/.test(seenSingle.get("--memory") ?? "")) {
+    throw new Error("docker replay invalid --memory");
   }
-  if (!valueOf("--name")) throw new Error("docker replay missing --name");
-
-  // Exactly one bind mount, readonly, never docker.sock.
-  if (dockerFlags.includes("-v") || dockerFlags.includes("--volume")) {
-    throw new Error("docker replay forbids -v/--volume mounts");
+  const user = seenSingle.get("--user") ?? "";
+  if (!NON_ROOT_NUMERIC_USER.test(user)) {
+    throw new Error(`docker replay must run as non-root numeric uid:gid user, got: ${user}`);
   }
-  const mounts = valuesOf("--mount");
-  if (mounts.length !== 1) {
-    throw new Error("docker replay requires exactly one --mount");
-  }
-  const mount = mounts[0];
+  const mount = seenSingle.get("--mount") ?? "";
   if (/docker\.sock/i.test(mount)) {
     throw new Error("docker replay forbids docker.sock mount");
   }
-  if (!mount.endsWith(",readonly") || !mount.includes("dst=/work/repo,")) {
-    throw new Error("docker replay mount must be readonly at /work/repo");
+  if (
+    !mount.startsWith("type=bind,src=") ||
+    !mount.endsWith(",dst=/work/repo,readonly")
+  ) {
+    throw new Error("docker replay mount must be single readonly bind at /work/repo");
+  }
+  if (seenSingle.get("--workdir") !== "/work/repo") {
+    throw new Error("docker replay must use fixed --workdir /work/repo");
+  }
+  if (!SAFE_CONTAINER_NAME.test(seenSingle.get("--name") ?? "")) {
+    throw new Error("docker replay invalid --name");
   }
 
-  // Only allowlisted env vars may be passed to the container.
-  for (const envEntry of valuesOf("--env")) {
-    const key = envEntry.split("=")[0];
-    if (!ALLOWED_REPLAY_ENV_KEYS.includes(key)) {
-      throw new Error(`docker replay forbids non-allowlisted env var: ${key}`);
-    }
+  const imageRef = args[entryIdx + 2];
+  const expectedPrefix = `${IMAGE_REPO}@sha256:`;
+  if (!imageRef.startsWith(expectedPrefix) || !/^[a-f0-9]{64}$/.test(imageRef.slice(expectedPrefix.length))) {
+    throw new Error(`docker replay image must be pinned digest under ${IMAGE_REPO}`);
   }
-  if (dockerFlags.includes("-e") || dockerFlags.includes("--env-file")) {
-    throw new Error("docker replay forbids -e/--env-file flags");
+  if (expectedImage && imageRef !== `${IMAGE_REPO}@${expectedImage}`) {
+    throw new Error("docker replay image does not match expected pinned digest");
   }
 
   return args;
@@ -211,26 +277,35 @@ function runnerInfo(opts, at) {
   };
 }
 
-/** Default docker runner using `docker run` and enforcing timeout via `docker kill`.
- * @param {string[]} args @param {{cwd:string, timeoutMs:number, dockerKill?:(name:string)=>Promise<any>}} opts */
+/** Default docker runner using `docker run` with neutral trusted cwd and `docker rm -f` cleanup.
+ * @param {string[]} args @param {{cwd:string, timeoutMs:number, dockerRemove?:(name:string)=>Promise<any>}} opts */
 async function defaultDockerRunner(args, opts) {
   const name = args[args.indexOf("--name") + 1];
-  const killFn =
-    opts.dockerKill ??
+  const removeFn =
+    opts.dockerRemove ??
     (async (/** @type {string} */ cName) => {
-      await exec("docker", ["kill", cName], { timeout: 10000 }).catch(() => {});
+      await exec("docker", ["rm", "-f", cName], { timeout: 10000 }).catch(() => {});
     });
+  let timedOut = false;
   const timer = setTimeout(() => {
-    void killFn(name);
+    timedOut = true;
+    void removeFn(name);
   }, opts.timeoutMs);
   timer.unref();
   try {
-    return await defaultRunCommand(["docker", ...args], {
+    const res = await defaultRunCommand(["docker", ...args], {
       cwd: opts.cwd,
       env: { PATH: process.env.PATH ?? SAFE_PATH },
       maxOutputBytes: MAX_OUTPUT_BYTES,
       timeoutMs: opts.timeoutMs + 5000,
     });
+    if (timedOut || res.error || res.truncated) {
+      await removeFn(name);
+    }
+    return { ...res, error: res.error || timedOut };
+  } catch (err) {
+    await removeFn(name);
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -250,6 +325,7 @@ async function defaultDockerRunner(args, opts) {
  *   recordContractHash?: string,
  *   headDir: string,
  *   baseDir?: string,
+ *   trustedCwd?: string,
  *   timeoutMs?: number,
  *   env?: NodeJS.ProcessEnv,
  *   workflowRunId?: string,
@@ -259,6 +335,7 @@ async function defaultDockerRunner(args, opts) {
  * }} options
  * @param {{
  *   dockerRunner?: (args:string[], opts:any)=>Promise<any>,
+ *   dockerRemove?: (name:string)=>Promise<any>,
  *   dockerKill?: (name:string)=>Promise<any>,
  *   runCommand?: typeof defaultRunCommand,
  *   now?: () => number,
@@ -326,13 +403,16 @@ export async function replayRecord(record, options, deps = {}) {
 
   const cleanEnv = buildCleanEnv(options.env);
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const dockerKill =
+  const trustedCwd = options.trustedCwd ?? tmpdir();
+  const dockerRemove =
+    deps.dockerRemove ??
     deps.dockerKill ??
     (async (/** @type {string} */ cName) => {
-      await exec("docker", ["kill", cName], { timeout: 10000 }).catch(() => {});
+      await exec("docker", ["rm", "-f", cName], { timeout: 10000 }).catch(() => {});
     });
 
   /** Execute argv against a checkout dir either via hardened docker run or injected unit runCommand.
+   * Always awaits docker rm -f on timeout, truncation/overflow, or thrown error.
    * @param {string} sourceDir */
   const executeInDir = async (sourceDir) => {
     if (useDirectRunner) {
@@ -352,15 +432,24 @@ export async function replayRecord(record, options, deps = {}) {
       env: options.env,
     });
     const runner = deps.dockerRunner ?? defaultDockerRunner;
-    const res = await runner(args, {
-      cwd: sourceDir,
-      timeoutMs,
-      dockerKill,
-    });
-    if (res?.timedOut) {
-      await dockerKill(containerName);
+    let res;
+    let failed = false;
+    try {
+      res = await runner(args, {
+        cwd: trustedCwd,
+        timeoutMs,
+        dockerRemove,
+      });
+      if (res?.error || res?.truncated) failed = true;
+      return res;
+    } catch (err) {
+      failed = true;
+      throw err;
+    } finally {
+      if (failed) {
+        await dockerRemove(containerName);
+      }
     }
-    return res;
   };
 
   // 3. Re-execute the recorded command on the PR head checkout.
@@ -395,7 +484,9 @@ export async function replayRecord(record, options, deps = {}) {
     ? `observed exit ${observedExit ?? "none"} differs from expected ${expectedExit}`
     : "observed normalized stdout digest differs from recorded proof";
 
-  // 4. Explicit main-comparison second pass (item 81): EXCUSED only if the same check fails on main too.
+  // 4. Explicit main-comparison second pass (item 81):
+  // EXCUSED ONLY when base completed without truncation/error AND failed with the
+  // SAME exit code, signal, and stdout digest (when stdout is checked).
   if (options.baseDir) {
     let baseActual;
     try {
@@ -404,27 +495,27 @@ export async function replayRecord(record, options, deps = {}) {
       return finish("FAIL", `${failureReason}; main-comparison pass errored`, {
         observedExit,
         observedStdoutDigest,
-        mainComparison: { ran: true, cwd: options.baseDir, exitCode: null, failedOnMain: false, error: true },
+        mainComparison: { ran: true, exitCode: null, failedOnMain: false, error: true },
       });
     }
     const baseExit = baseActual.exitCode ?? null;
     const baseStdoutDigest = digestStdout(baseActual.stdout ?? "");
-    const baseMatchesExpected =
-      !baseActual.error &&
-      !baseActual.truncated &&
-      baseExit === expectedExit &&
-      baseActual.signal === null &&
-      (!checkStdout || baseStdoutDigest === expectedStdoutDigest);
-    const failedOnMain = !baseMatchesExpected && !baseActual.error;
+    const baseClean = !baseActual.error && !baseActual.truncated;
+    const sameFailure =
+      baseClean &&
+      baseExit === observedExit &&
+      (baseActual.signal ?? null) === (actual.signal ?? null) &&
+      (!checkStdout || baseStdoutDigest === observedStdoutDigest);
     const mainComparison = {
       ran: true,
-      cwd: options.baseDir,
       exitCode: baseExit,
       signal: baseActual.signal ?? null,
       stdoutDigest: baseStdoutDigest,
-      failedOnMain,
+      truncated: Boolean(baseActual.truncated),
+      error: Boolean(baseActual.error),
+      failedOnMain: sameFailure,
     };
-    if (failedOnMain) {
+    if (sameFailure) {
       return finish(
         "EXCUSED",
         `EXCUSED: ${failureReason}, and same check also failed on main (exit ${baseExit ?? "none"})`,
@@ -442,10 +533,14 @@ export async function replayRecord(record, options, deps = {}) {
 }
 
 /** Replay a batch of records and optionally write `<REQ-ID>.replay.json` files to outDir.
+ * Fails closed on zero records (MUST-2).
  * @param {any[]} records
  * @param {any} options
  * @param {any} [deps] */
 export async function replayRecords(records, options, deps = {}) {
+  if (!Array.isArray(records) || records.length === 0) {
+    return { ok: false, results: [], reason: "no proof records supplied; empty replay cannot pass" };
+  }
   const results = [];
   if (options.outDir) {
     await mkdir(options.outDir, { recursive: true });

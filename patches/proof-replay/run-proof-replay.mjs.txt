@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // run-proof-replay.mjs.txt — invoked by .github/workflows/proof-replay.yml (JAM-359).
-// Runs ONLY from trusted base-branch code. Executes EVERY recorded proof command inside
-// the pinned sdlc image via `docker run --rm --pull never` (never on the CI runner host),
-// and never forwards secrets, tokens, or runner env vars into the container.
+// Runs ONLY from trusted base-branch code. Requires --records-dir and fails closed on
+// zero records (MUST-2). Executes EVERY recorded proof command inside the pinned sdlc image
+// via `docker run --rm --pull never` (never on the CI runner host), with SAFE_PATH and no secrets.
 import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parseRecord } from "../../src/lib/proof-record.js";
@@ -24,18 +24,22 @@ const repo = process.env.GITHUB_REPOSITORY;
 const head = arg("--head") ?? process.env.PR_HEAD_SHA;
 const base = arg("--base") ?? process.env.PR_BASE_SHA;
 
-if (!headDir || !outDir || !image) {
-  console.error("usage: run-proof-replay.mjs --head-dir DIR --out-dir DIR --image DIGEST [--base-dir DIR] [--records-dir DIR] [--head SHA] [--base SHA] [--replay-url URL]");
+if (!headDir || !outDir || !image || !recordsDir) {
+  console.error(
+    "usage: run-proof-replay.mjs --head-dir DIR --records-dir DIR --out-dir DIR --image DIGEST [--base-dir DIR] [--head SHA] [--base SHA] [--replay-url URL]",
+  );
   process.exit(2);
 }
 
 await mkdir(outDir, { recursive: true });
 const records = [];
-if (recordsDir) {
-  for (const name of (await readdir(recordsDir)).sort()) {
-    if (!name.endsWith(".json")) continue;
-    records.push(parseRecord(await readFile(join(recordsDir, name))));
-  }
+for (const name of (await readdir(recordsDir)).sort()) {
+  if (!name.endsWith(".json")) continue;
+  records.push(parseRecord(await readFile(join(recordsDir, name))));
+}
+if (records.length === 0) {
+  console.error("proof replay refused: zero records found in --records-dir");
+  process.exit(1);
 }
 
 const anchor = await loadAnchor();

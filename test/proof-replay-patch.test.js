@@ -13,8 +13,8 @@ const LANDED_CONFIG = join(ROOT, "rules/proof-replay.json");
 function assertReplayWorkflowInvariants(text) {
   const wf = parse(text);
   expect(wf).toBeTruthy();
-  expect(wf.on).toHaveProperty("workflow_dispatch");
   expect(wf.on).toHaveProperty("workflow_run");
+  expect(wf.on?.workflow_dispatch).toBeUndefined();
   expect(wf.on?.pull_request_target).toBeUndefined();
   expect(wf.permissions).toEqual({ contents: "read", checks: "read" });
   expect(text).toContain("persist-credentials: false");
@@ -22,6 +22,10 @@ function assertReplayWorkflowInvariants(text) {
   expect(text).toContain("resolveReplayTarget");
   expect(text).toContain("resolveReplayJobUrl");
   expect(text).toContain("SDLC_REPLAY_URL");
+  expect(text).toContain("--records-dir");
+  expect(text).toContain("--reqs");
+  expect(text).toContain("concurrency:");
+  expect(text).toContain("ref: ${{ github.sha }}");
   // Never hardcode step number or fall back to main for PR head
   expect(text).not.toContain("#step:6:1");
   expect(text).not.toContain("github.event.pull_request.head.sha ||");

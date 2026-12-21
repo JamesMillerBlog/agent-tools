@@ -292,7 +292,11 @@ describe("sdlc proof replay CLI smoke test (real execution)", () => {
         },
         {
           loadAnchor: async () => ca.publicB64,
-          runCommand: directRunCommand,
+          runCommand: (argv, opts) =>
+            directRunCommand(argv, {
+              ...opts,
+              env: { ...opts.env, PATH: `${opts.env.PATH}:${process.env.PATH}` },
+            }),
           now: () => NOW + 1000,
         },
       );

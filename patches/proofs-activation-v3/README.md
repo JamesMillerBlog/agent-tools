@@ -20,14 +20,17 @@ Do **not** apply or stack the old activation bundles alongside this one.
 
 ## Exact apply order (admin only)
 
-1. **Provision the contract grants ledger issue** (once per repo: `agent-tools` and `blog`):
+> **Prerequisite:** Apply `patches/image-bump` (PR 102) **before** this bundle, and refresh any pinned image digests using `fill-digest` (`patches/proofs-activation/fill-digest.mjs` or the image-bump equivalent) so `image.lock` and workflow pins match the published digest before enabling `contract-gate.yml`.
+
+1. **Apply `patches/image-bump` (PR 102) first** and refresh digest pins with `fill-digest` on `main`.
+2. **Provision the contract grants ledger issue** (once per repo: `agent-tools` and `blog`):
    ```sh
    gh issue create --repo JamesMillerBlog/agent-tools \
      --title "SDLC contract grants ledger" \
      --body "Append-only ledger of passkey-signed SDLC contract approvals. Comments without a valid passkey signature against rules/grant-credential.json are ignored."
    ```
    Repeat for `JamesMillerBlog/blog`. Record each issue number.
-2. **Add `rules/contract-grants.json`** on `main` using `contract-grants.json.template`:
+3. **Add `rules/contract-grants.json`** on `main` using `contract-grants.json.template`:
    ```sh
    cp patches/proofs-activation-v3/contract-grants.json.template rules/contract-grants.json
    # Edit ledgerIssue to the integer issue number from step 1:
@@ -36,24 +39,24 @@ Do **not** apply or stack the old activation bundles alongside this one.
    git commit -m "chore(rules): configure contract grants ledger issue"
    ```
    (Locked path under `rules/**`; commit as admin on `main`.)
-3. **Confirm GitHub Environment `proofs`** exists with a `main`-only deployment branch policy and contains the secret `LINEAR_READ_KEY` (read-only Linear API key; stored by James; never printed or read by agents).
-4. **Deploy the updated relay and grant page** so `kind=contract` passkey approvals post signed comments to the ledger issue:
+4. **Confirm GitHub Environment `proofs`** exists with a `main`-only deployment branch policy and contains the secret `LINEAR_READ_KEY` (read-only Linear API key; stored by James; never printed or read by agents).
+5. **Deploy the updated relay and grant page** so `kind=contract` passkey approvals post signed comments to the ledger issue:
    ```sh
    node relay/build-assets.mjs
    node --test relay/private-page.acceptance.mjs
    cd relay && npx wrangler deploy
    ```
    (Builds `relay/assets/` from `grant-page-src/` including `contract.js` and `contract-format.js`, verifies all 7 relay acceptance tests pass, and deploys `relay/worker.js` with `relay/contract-grants.js` and `relay/contract-store.js`.)
-5. **Install the base-branch workflow** on `main`:
+6. **Install the base-branch workflow** on `main`:
    ```sh
    cp patches/proofs-activation-v3/contract-gate.yml.txt .github/workflows/contract-gate.yml
    git add .github/workflows/contract-gate.yml
    git commit -m "ci(proofs): enable base-branch Linear contract gate"
    ```
    The workflow uses `pull_request_target` with code checked out **only from `main`** (PR head is never checked out or executed), runs inside `environment: proofs`, and passes `LINEAR_READ_KEY` and read-only `GH_TOKEN`.
-6. **Approve contracts for in-flight tickets** (`JAM-359`, `JAM-362`, `JAM-363`, `JAM-349`):
+7. **Approve contracts for in-flight tickets** (`JAM-359`, `JAM-362`, `JAM-363`, `JAM-349`):
    Run `sdlc prework <TICKET> --repo <owner/repo> --file <ticket-export>` and approve with James's passkey.
-7. **Post-landing live verification (not run in this PR)**: run one PR event against the active workflow with the real `LINEAR_READ_KEY` after step 5. Workers never read or handle `LINEAR_READ_KEY`.
+8. **Post-landing live verification (not run in this PR)**: run one PR event against the active workflow with the real `LINEAR_READ_KEY` after step 6. Workers never read or handle `LINEAR_READ_KEY`.
 
 ## Workflow env and secret wiring
 

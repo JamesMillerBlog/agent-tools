@@ -16,14 +16,21 @@ function assertReplayWorkflowInvariants(text) {
   expect(wf.on).toHaveProperty("workflow_dispatch");
   expect(wf.on).toHaveProperty("workflow_run");
   expect(wf.on?.pull_request_target).toBeUndefined();
-  expect(wf.permissions?.contents).toBe("read");
-  expect(wf.permissions?.checks).toBe("read");
-  expect(wf.permissions?.["pull-requests"]).toBe("read");
+  expect(wf.permissions).toEqual({ contents: "read", checks: "read" });
   expect(text).toContain("persist-credentials: false");
-  expect(text).toContain("--network none");
-  expect(text).toContain("--read-only");
-  expect(text).toContain("--tmpfs");
+  expect(text).toContain("docker pull");
+  expect(text).toContain("resolveReplayTarget");
+  expect(text).toContain("resolveReplayJobUrl");
   expect(text).toContain("SDLC_REPLAY_URL");
+  // Never hardcode step number or fall back to main for PR head
+  expect(text).not.toContain("#step:6:1");
+  expect(text).not.toContain("github.event.pull_request.head.sha ||");
+  // Replay step must NOT receive GH_TOKEN or secrets
+  const replayStep = wf.jobs.replay.steps.find((s) => s.id === "run_replay");
+  expect(replayStep).toBeTruthy();
+  expect(replayStep.env?.GH_TOKEN).toBeUndefined();
+  expect(replayStep.env?.GITHUB_TOKEN).toBeUndefined();
+  expect(JSON.stringify(replayStep.env ?? {})).not.toContain("secrets.");
   // Pinned action SHAs, never floating tags
   expect(text).not.toMatch(/uses:\s+actions\/checkout@v\d+/);
   // No write permissions

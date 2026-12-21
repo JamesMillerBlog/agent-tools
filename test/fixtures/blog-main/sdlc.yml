@@ -1,0 +1,47 @@
+name: 'sdlc'
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  sdlc:
+    # Release PRs (release-please, create-release) have no ticket or PR marker,
+    # so the gate would always fail them. They take the release-bypass job instead.
+    if: >-
+      !(github.event.pull_request.head.repo.full_name == github.repository &&
+      (startsWith(github.head_ref, 'release-please--') || startsWith(github.head_ref, 'release/')))
+    uses: JamesMillerBlog/agent-tools/.github/workflows/gate.yml@845a11d920ee7cb8b8c1b99687b0df4eea542fcc
+    with:
+      test-command: 'pnpm install --frozen-lockfile && pnpm test'
+  release-bypass:
+    # The reusable-workflow caller reports its check as 'sdlc / gate'. A skipped caller
+    # job does not, which would leave the required check pending. So this job takes
+    # that exact name on release branches only (elsewhere it is named 'sdlc / release-bypass'
+    # and skipped, so it can never mask a failing gate).
+    name: ${{ (github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'release-please--') || startsWith(github.head_ref, 'release/'))) && 'sdlc / gate' || 'sdlc / release-bypass' }}
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (startsWith(github.head_ref, 'release-please--') || startsWith(github.head_ref, 'release/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: 'Allow only release-file changes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Branch name alone is spoofable, so also require the diff to touch only release files.
+          bad=$(gh api --paginate "repos/${REPO}/pulls/${PR}/files" --jq '.[].filename' \
+            | grep -vxE 'CHANGELOG\.md|web/CHANGELOG\.md|web/package\.json|\.release-please-manifest\.json' || true)
+          if [ -n "$bad" ]; then
+            echo 'Release branch touches non-release files; the full sdlc gate does not apply to it:'
+            echo "$bad"
+            exit 1
+          fi
+          echo 'Release PR: only release files changed; sdlc gate bypassed.'

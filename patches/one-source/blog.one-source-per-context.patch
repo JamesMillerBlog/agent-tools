@@ -1,0 +1,33 @@
+diff --git a/.github/workflows/sdlc.yml b/.github/workflows/sdlc.yml
+index ee4f50d..61306b3 100644
+--- a/.github/workflows/sdlc.yml
++++ b/.github/workflows/sdlc.yml
+@@ -5,6 +5,13 @@ on:
+ permissions:
+   contents: read
+   packages: read
++  pull-requests: read
++
++# One gate lineage per PR. Only a NEW head (synchronize, first attempt) cancels the older head's run;
++# edited/reopened/reruns never cancel a run on the same head, so a required name is never cancelled mid-flight.
++concurrency:
++  group: sdlc-gate-${{ github.event.pull_request.number }}
++  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
+ jobs:
+   sdlc:
+     # Release PRs (release-please, create-release) have no ticket or PR marker,
+diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
+index a567cb4..9b0f204 100644
+--- a/bin/grant-valid.mjs
++++ b/bin/grant-valid.mjs
+@@ -117,7 +117,9 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
+   // Compute first, then write one already-completed run, and only when it would change anything.
+   const publish = async (conclusion, title, summary) => {
+     const latest = await newestRun(api, root, pr.head.sha);
+-    if (latest && latest.status === 'completed' && latest.conclusion === conclusion && latest.output?.summary === summary) return false;
++    // A valid grant is one check per head: a second valid comment (different summary) must not add a run.
++    const same = latest && latest.status === 'completed' && latest.conclusion === conclusion && (conclusion === 'success' || latest.output?.summary === summary);
++    if (same) return false;
+     await api(`${root}/check-runs`, 'POST', { name: CONTEXT, head_sha: pr.head.sha, status: 'completed', conclusion,
+       external_id: `grant-valid:${number}:${pr.head.sha}`, output: { title, summary } });
+     return true;

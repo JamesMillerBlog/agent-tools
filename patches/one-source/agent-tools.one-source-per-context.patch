@@ -1,0 +1,110 @@
+diff --git a/.github/workflows/gate.yml b/.github/workflows/gate.yml
+index 323f735..4941e18 100644
+--- a/.github/workflows/gate.yml
++++ b/.github/workflows/gate.yml
+@@ -15,6 +15,9 @@ on:
+ permissions:
+   contents: read
+   packages: read
++  # The live-PR step reads the current body and head; a reusable workflow cannot exceed its caller,
++  # so every caller must grant pull-requests: read as well.
++  pull-requests: read
+ 
+ jobs:
+   gate:
+@@ -40,7 +43,32 @@ jobs:
+           node-version: ${{ inputs.node-version }}
+       - name: 'Trust the checkout for git (container user differs from checkout owner)'
+         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
++      # A rerun replays the ORIGINAL event payload, so the payload body and head can be stale. Judge the
++      # live PR instead: one API read, same schema as the event's pull_request. If the head has moved,
++      # this run is superseded and fails (a newer run judges the current head).
++      - name: 'Read the live pull request (body and head from the API, not the event payload)'
++        env:
++          GH_TOKEN: ${{ github.token }}
++          LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json
++        run: |
++          node --input-type=module <<'JS'
++          import { readFileSync, writeFileSync } from 'node:fs';
++          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
++          const number = event.pull_request?.number;
++          if (!Number.isSafeInteger(number)) { console.error('live-pr: not a pull_request event'); process.exit(1); }
++          const api = process.env.GITHUB_API_URL || 'https://api.github.com';
++          const res = await fetch(`${api}/repos/${process.env.GITHUB_REPOSITORY}/pulls/${number}`, {
++            headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: 'application/vnd.github+json', 'user-agent': 'sdlc-gate' } });
++          if (!res.ok) { console.error(`live-pr: GET pulls/${number} failed: HTTP ${res.status}`); process.exit(1); }
++          const live = await res.json();
++          if (live.head?.sha !== event.pull_request.head?.sha) {
++            console.error(`live-pr: superseded: event head ${event.pull_request.head?.sha} but PR head is ${live.head?.sha}`);
++            process.exit(1);
++          }
++          writeFileSync(process.env.LIVE_EVENT_OUT, JSON.stringify({ ...event, pull_request: live }));
++          JS
+       - name: 'Run S0 gate'
+         env:
+           SDLC_TEST_COMMAND: ${{ inputs.test-command }}
+-        run: sdlc ci gate
++          LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json
++        run: GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" sdlc ci gate
+diff --git a/.github/workflows/pr-artifacts.yml b/.github/workflows/pr-artifacts.yml
+index b0b4a04..644c098 100644
+--- a/.github/workflows/pr-artifacts.yml
++++ b/.github/workflows/pr-artifacts.yml
+@@ -19,7 +19,7 @@ permissions:
+ 
+ concurrency:
+   group: pr-artifacts-${{ github.event.pull_request.number }}
+-  cancel-in-progress: true
++  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
+ 
+ jobs:
+   publish:
+diff --git a/.github/workflows/self-gate.yml b/.github/workflows/self-gate.yml
+index 88affe3..6e22e60 100644
+--- a/.github/workflows/self-gate.yml
++++ b/.github/workflows/self-gate.yml
+@@ -7,6 +7,13 @@ on:
+ permissions:
+   contents: read
+   packages: read
++  pull-requests: read
++
++# One gate lineage per PR. Only a NEW head (synchronize, first attempt) cancels the older head's run;
++# edited/reopened/reruns never cancel a run on the same head, so a required name is never cancelled mid-flight.
++concurrency:
++  group: sdlc-gate-${{ github.event.pull_request.number }}
++  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
+ 
+ jobs:
+   sdlc:
+diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
+index cdde8d5..677e237 100644
+--- a/.github/workflows/test.yml
++++ b/.github/workflows/test.yml
+@@ -6,6 +6,11 @@ on:
+ permissions:
+   contents: read
+ 
++# Same rule as the gate: only a new head cancels the older head's run.
++concurrency:
++  group: tests-${{ github.event.pull_request.number }}
++  cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
++
+ jobs:
+   test:
+     runs-on: ubuntu-latest
+diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
+index ec52804..35e8967 100644
+--- a/bin/grant-valid.mjs
++++ b/bin/grant-valid.mjs
+@@ -117,7 +117,9 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
+   // Compute first, then write one already-completed run, and only when it would change anything.
+   const publish = async (conclusion, title, summary) => {
+     const latest = await newestRun(api, root, pr.head.sha);
+-    if (latest && latest.status === 'completed' && latest.conclusion === conclusion && latest.output?.summary === summary) return false;
++    // A valid grant is one check per head: a second valid comment (different summary) must not add a run.
++    const same = latest && latest.status === 'completed' && latest.conclusion === conclusion && (conclusion === 'success' || latest.output?.summary === summary);
++    if (same) return false;
+     await api(`${root}/check-runs`, 'POST', { name: CONTEXT, head_sha: pr.head.sha, status: 'completed', conclusion,
+       external_id: `grant-valid:${number}:${pr.head.sha}`, output: { title, summary } });
+     return true;

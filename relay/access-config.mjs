@@ -1,0 +1,59 @@
+// Render Access configuration only. No account access, authentication or deployment.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+let template;
+try {
+  template = JSON.parse(
+    readFileSync(new URL("./access.json", import.meta.url), "utf8"),
+  );
+} catch {
+  throw new Error("Access template is missing or malformed");
+}
+export function accessApplication(env) {
+  const id = env.ACCESS_GITHUB_IDP_ID;
+  const email = env.ACCESS_JAMES_EMAIL;
+  if (
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(
+      id ?? "",
+    )
+  ) {
+    throw new Error(
+      "ACCESS_GITHUB_IDP_ID must identify the GitHub IdP created by James",
+    );
+  }
+  if (
+    !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$/.test(
+      email ?? "",
+    )
+  ) {
+    throw new Error(
+      "ACCESS_JAMES_EMAIL must contain exactly one verified GitHub email",
+    );
+  }
+  if (template.identity_provider.type !== "github")
+    throw new Error("GitHub IdP required");
+  const rendered = structuredClone(template.application);
+  rendered.allowed_idps = [id];
+  rendered.policies[0].include = [{ email: { email } }];
+  rendered.policies[0].require = [{ login_method: { id } }];
+  if (
+    rendered.policies.length !== 1 ||
+    rendered.policies[0].decision !== "allow"
+  )
+    throw new Error("Exactly one allow policy required");
+  return rendered;
+}
+
+if (
+  process.argv[1] &&
+  pathToFileURL(resolve(process.argv[1])).href === import.meta.url
+) {
+  try {
+    console.log(JSON.stringify(accessApplication(process.env), null, 2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

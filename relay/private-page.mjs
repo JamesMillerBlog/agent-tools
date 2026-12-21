@@ -1,0 +1,172 @@
+// Private-host transport only. Grant verification and the legacy handler stay unchanged.
+export const PRIVATE_HOSTNAME = "grant.jamesmiller.blog";
+export const PRIVATE_ORIGIN = `https://${PRIVATE_HOSTNAME}`;
+export const CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const API_PREFIX = "/api/github";
+export const API_MAX_BYTES = 256 * 1024;
+export const API_PER_IP = 90;
+export const API_GLOBAL = 300;
+const hits = new Map();
+let total = { window: 0, count: 0 };
+export function resetApiLimits() {
+  hits.clear();
+  total = { window: 0, count: 0 };
+}
+
+function apiLimited(request, now) {
+  const window = Math.floor(now / 60_000);
+  if (total.window !== window) total = { window, count: 0 };
+  total.count += 1;
+  if (total.count > API_GLOBAL) return true;
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  let hit = hits.get(ip);
+  if (!hit || hit.window !== window) {
+    if (hits.size >= 10_000) hits.clear();
+    hit = { window, count: 0 };
+    hits.set(ip, hit);
+  }
+  hit.count += 1;
+  return hit.count > API_PER_IP;
+}
+
+async function boundedJson(upstream) {
+  if (Number(upstream.headers.get("Content-Length")) > API_MAX_BYTES) {
+    await upstream.body?.cancel();
+    throw new Error("upstream too large");
+  }
+  const reader = upstream.body?.getReader();
+  if (!reader) throw new Error("empty upstream");
+  const chunks = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > API_MAX_BYTES) throw new Error("upstream too large");
+      chunks.push(value);
+    }
+    const joined = new Uint8Array(bytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      joined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return JSON.parse(new TextDecoder().decode(joined));
+  } finally {
+    await reader.cancel();
+  }
+}
+const PUBLIC_READ =
+  /^\/repos\/JamesMillerBlog\/(?:agent-tools|blog)\/(?:pulls\/[1-9]\d*|commits\/[a-f0-9]{40}\/check-runs)$/;
+
+function response(body, status = 200) {
+  return new Response(body, {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+function secured(result) {
+  const headers = new Headers(result.headers);
+  for (const name of [...headers.keys()]) {
+    if (name.startsWith("access-control-") || name === "set-cookie")
+      headers.delete(name);
+  }
+  headers.set("Content-Security-Policy", CSP);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  // Assets include configuration and personalized Access gating. No shared browser cache.
+  headers.set("Cache-Control", "no-store");
+  return new Response(result.body, { status: result.status, headers });
+}
+
+async function publicGithub(request, url, fetchFn, now) {
+  const path = url.pathname.slice(API_PREFIX.length);
+  const validQuery =
+    url.search === "" ||
+    (path.endsWith("/check-runs") && url.search === "?per_page=100");
+  if (!PUBLIC_READ.test(path) || !validQuery)
+    return response('{"error":"not_found"}', 404);
+  if (request.method !== "GET")
+    return response('{"error":"method_not_allowed"}', 405);
+  if (apiLimited(request, now))
+    return response('{"error":"rate_limited"}', 429);
+  // Fixed public, read-only routes. No forwarding cookies, authorization, URLs, or
+  // browser headers; never expose the relay App token or create a general proxy.
+  const upstream = await fetchFn(`https://api.github.com${path}${url.search}`, {
+    method: "GET",
+    headers: {
+      Accept: "application/vnd.github+json",
+      "User-Agent": "sdlc-grant-page",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    redirect: "error",
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!upstream.ok) {
+    await upstream.body?.cancel();
+    return response(
+      '{"error":"github_unavailable"}',
+      upstream.status === 404 ? 404 : 502,
+    );
+  }
+  const data = await boundedJson(upstream);
+  // Project only fields the page reads. Never forward response headers, arbitrary
+  // JSON fields, pagination links, upstream error bodies or credential material.
+  const text = (value) =>
+    typeof value === "string" ? value.slice(0, 512) : "";
+  const projected = path.endsWith("/check-runs")
+    ? {
+        check_runs: (Array.isArray(data?.check_runs) ? data.check_runs : [])
+          .slice(0, 100)
+          .map((run) => ({
+            name: text(run?.name),
+            conclusion: text(run?.conclusion),
+            status: text(run?.status),
+          })),
+      }
+    : {
+        title: text(data?.title),
+        state: text(data?.state),
+        merged: data?.merged === true,
+        draft: data?.draft === true,
+        head: { sha: text(data?.head?.sha) },
+      };
+  return response(JSON.stringify(projected));
+}
+
+export async function serveRequest(request, env, deps = {}) {
+  try {
+    const url = new URL(request.url);
+    // Alternate Worker hostnames are disabled in wrangler too. Defense in depth:
+    // no route (including assets) is served from workers.dev/preview aliases.
+    if (url.origin !== PRIVATE_ORIGIN)
+      return secured(response('{"error":"wrong_host"}', 404));
+    let result;
+    if (url.pathname === "/grant") {
+      result = await deps.grant(request, {
+        ...env,
+        ALLOWED_ORIGIN: PRIVATE_ORIGIN,
+      });
+    } else if (url.pathname.startsWith(API_PREFIX + "/")) {
+      result = await publicGithub(
+        request,
+        url,
+        deps.fetch ?? globalThis.fetch,
+        deps.now?.() ?? Date.now(),
+      );
+    } else if (request.method === "GET" || request.method === "HEAD") {
+      result = env?.ASSETS
+        ? await env.ASSETS.fetch(request)
+        : response('{"error":"assets_unavailable"}', 503);
+    } else {
+      result = response('{"error":"method_not_allowed"}', 405);
+    }
+    return secured(result);
+  } catch {
+    // No exception bodies, upstream responses, cookies or credential material in logs.
+    return secured(response('{"error":"upstream_unavailable"}', 502));
+  }
+}

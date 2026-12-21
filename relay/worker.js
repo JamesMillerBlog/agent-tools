@@ -16,6 +16,7 @@ import {
   GRANT_PREFIX,
 } from '../src/lib/grant.js';
 import { formatGrantComment, extractGrantLine } from '../src/lib/grant-comment.js';
+import { serveRequest } from './private-page.mjs';
 
 export const ALLOWED_PATH = '/grant';
 export const MAX_BODY_BYTES = 16 * 1024;
@@ -401,6 +402,6 @@ export async function handleRequest(request, env, deps = {}) {
 
 export default {
   fetch(request, env) {
-    return handleRequest(request, env);
+    return serveRequest(request, env, { grant: handleRequest });
   },
 };

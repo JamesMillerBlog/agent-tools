@@ -75,3 +75,15 @@ describe("sdlc pr open emits summary-<pr>.md for machine records", () => {
     expect(withSummaryProof([{ name: "p.md", content: Buffer.from("x") }], ["REQ-A-01"], 5)).toHaveLength(1);
   });
 });
+
+describe("long multi-line requirement text", () => {
+  it("is flattened and capped in the table, and shown in full inside the details", () => {
+    const long = `${"word ".repeat(60)}\nsecond line`;
+    const out = renderSummaryReport(["REQ-A-01"], [{ ...rec("REQ-A-01", ""), requirement: { id: "REQ-A-01", text: long } }]);
+    const row = out.split("\n").find((line) => line.startsWith("| word"));
+    expect(row).toContain("...");
+    expect(row).not.toContain("&#10;");
+    expect(out).toContain("Requirement: word word");
+    expect(out).toContain("second line");
+  });
+});

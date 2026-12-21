@@ -135,8 +135,11 @@ export function renderSummaryReport(reqs, records) {
       : ref
         ? `record ${escapeProof(ref)} (in details)`
         : "no record";
+    const words = record
+      ? String(record.requirement.text).replace(/\s+/g, " ").trim()
+      : "";
     const requirement = record
-      ? escapeProof(record.requirement.text)
+      ? escapeProof(words.length > 110 ? `${words.slice(0, 107)}...` : words)
       : `${id}: no proof`;
     rows.push(
       `| ${requirement} | ${pass ? "✅ PASS" : "❌ FAIL"} | ${record ? escapeProof(howVerified(record)) : "missing proof or duplicate records"} | ${proof} |`,
@@ -150,7 +153,7 @@ export function renderSummaryReport(reqs, records) {
         ].join("\n\n")
       : "No proof recorded for this requirement.";
     details.push(
-      `<details>\n<summary>${id}: command and output</summary>\n\n${raw}\n\n</details>`,
+      `<details>\n<summary>${id}: command and output</summary>\n\n${record ? `Requirement: ${escapeProof(words)}\n\n` : ""}${raw}\n\n</details>`,
     );
   }
   return `| Requirement | PASS/FAIL | How verified | Signed record |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\nFiles changed: all within allowed scope: n/a (not enforced yet)\n\n${details.join("\n\n")}\n`;

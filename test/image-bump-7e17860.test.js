@@ -15,6 +15,32 @@ const PINNED_FILES = [
   '.github/workflows/self-gate.yml',
 ]
 
+async function isAlreadyApplied(repo) {
+  const lock = (await readFile(join(repo, 'image.lock'), 'utf8')).trim()
+  return lock === `digest: ${NEW_DIGEST}`
+}
+
+async function assertAppliedState(repo, patchPath) {
+  for (const file of PINNED_FILES) {
+    const content = await readFile(join(repo, file), 'utf8')
+    expect(content).not.toContain(OLD_DIGEST)
+    expect(content.split(NEW_DIGEST)).toHaveLength(2)
+  }
+
+  const oldRefs = spawnSync(
+    'git',
+    ['-C', repo, 'grep', '-l', OLD_DIGEST, '--', '.', ':!patches', ':!proofs', ':!test'],
+    { encoding: 'utf8' },
+  )
+  expect(oldRefs.stdout.trim(), `unexpected old digest refs in live files:\n${oldRefs.stdout}`).toBe('')
+  expect([0, 1]).toContain(oldRefs.status)
+
+  if (patchPath) {
+    const reverse = spawnSync('git', ['-C', repo, 'apply', '--reverse', '--check', patchPath], { encoding: 'utf8' })
+    expect(reverse.status, reverse.stderr).toBe(0)
+  }
+}
+
 describe('image-bump-7e17860 admin patch (JAM-349)', () => {
   it('applies cleanly on a scratch checkout of HEAD, replaces each pin exactly once, and changes nothing else', async () => {
     const scratch = await mkdtemp(join(tmpdir(), 'image-bump-'))
@@ -26,6 +52,14 @@ describe('image-bump-7e17860 admin patch (JAM-349)', () => {
       expect(checkout.status, checkout.stderr).toBe(0)
 
       const patchPath = join(BUNDLE, 'image-bump.patch')
+      const patchText = await readFile(patchPath, 'utf8')
+      expect(patchText).toContain(`+digest: ${NEW_DIGEST}`)
+
+      if (await isAlreadyApplied(repo)) {
+        await assertAppliedState(repo, patchPath)
+        return
+      }
+
       const check = spawnSync('git', ['-C', repo, 'apply', '--check', patchPath], { encoding: 'utf8' })
       expect(check.status, check.stderr).toBe(0)
       const apply = spawnSync('git', ['-C', repo, 'apply', patchPath], { encoding: 'utf8' })
@@ -41,11 +75,7 @@ describe('image-bump-7e17860 admin patch (JAM-349)', () => {
         expect(line).toMatch(/^1\t1\t/)
       }
 
-      for (const file of PINNED_FILES) {
-        const content = await readFile(join(repo, file), 'utf8')
-        expect(content).not.toContain(OLD_DIGEST)
-        expect(content.split(NEW_DIGEST)).toHaveLength(2)
-      }
+      await assertAppliedState(repo)
     } finally {
       await rm(scratch, { recursive: true, force: true })
     }
@@ -63,8 +93,12 @@ describe('image-bump-7e17860 admin patch (JAM-349)', () => {
         expect(checkout.status, checkout.stderr).toBe(0)
 
         const patchPath = join(BUNDLE, 'image-bump.patch')
-        const apply = spawnSync('git', ['-C', repo, 'apply', patchPath], { encoding: 'utf8' })
-        expect(apply.status, apply.stderr).toBe(0)
+        if (await isAlreadyApplied(repo)) {
+          await assertAppliedState(repo, patchPath)
+        } else {
+          const apply = spawnSync('git', ['-C', repo, 'apply', patchPath], { encoding: 'utf8' })
+          expect(apply.status, apply.stderr).toBe(0)
+        }
 
         await symlink(join(ROOT, 'node_modules'), join(repo, 'node_modules'))
 

@@ -1,5 +1,7 @@
 # Proof activation bundle — JAM-359 (Keith item 81)
 
+> **SUPERSEDED:** This v1 activation bundle targets the pre-bump digest (`a3b02e6` / `483ffb2`) and was never applied. It is superseded by `patches/proofs-activation-v3` (PR 98). The directory is retained only because `patches/image-bump-7e17860/fill-digest.mjs` imports `validateDigest` from `patches/proofs-activation/fill-digest.mjs`.
+
 Inert admin bundle. No live protected file changes in this PR. Never merge as a worker.
 Patricia must review and land **all activated files in one push, after a full green run**.
 James's host-worker hold remains in force; no Keith/container-worker cutover is authorized.

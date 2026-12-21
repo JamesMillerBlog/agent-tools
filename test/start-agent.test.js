@@ -229,12 +229,14 @@ describe("host model state file", () => {
   it("unreadable state file fails to the primary codex with a note", async () => {
     const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
     directories.push(base);
-    const path = join(base, "locked-state");
-    await writeFile(path, "sonnet");
-    await chmod(path, 0o000);
-    const resolved = await readHostModelState(path);
+    const parent = join(base, "not-a-directory");
+    await writeFile(parent, "sonnet");
+    // ENOTDIR is a real read error even when CI runs as root; chmod(000) is not.
+    const resolved = await readHostModelState(join(parent, "state"));
     expect(resolved.state).toBe("codex");
-    expect(resolved.reason).toMatch(/using primary/);
+    expect(resolved.reason).toBe(
+      "host model state file missing or unreadable; using primary",
+    );
   });
   it("takes the state path from the option, the env, or neither", () => {
     const env = { START_AGENT_HOST_MODEL_STATE: "/tmp/from-env" };

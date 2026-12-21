@@ -72,3 +72,86 @@ export function renderArtifacts(reqs, records, options = {}) {
       : "";
   return `### PR Artifacts\n${demo}\n| Requirement | Proof | PASS/FAIL | How verified |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\n${details.join("\n\n")}\n`;
 }
+
+const WIDTH = 90;
+/** Hard-wrap display text so nothing is cut off in the artifact viewer.
+ * @param {string} text @param {number} [width] */
+export function wrapLines(text, width = WIDTH) {
+  return text
+    .split("\n")
+    .flatMap((line) => {
+      if (line.length <= width) return [line];
+      const parts = [];
+      for (let at = 0; at < line.length; at += width)
+        parts.push(line.slice(at, at + width));
+      return parts;
+    })
+    .join("\n");
+}
+/** @param {string} text */
+const plain = (text) =>
+  // eslint-disable-next-line no-control-regex
+  String(text).replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
+/** Fenced display block: terminal colours removed, fence runs defused, long lines wrapped.
+ * @param {string} text @param {string} [lang] */
+function fenced(text, lang = "text") {
+  const clean = plain(text).replace(/\r/g, "").replace(/`{4,}/g, "'''").trimEnd();
+  return `\`\`\`\`${lang}\n${wrapLines(clean)}\n\`\`\`\``;
+}
+/** One short line (<= 100 chars) saying what was shown. @param {any} record */
+function howVerified(record) {
+  const tests = /Tests\s+(?:\d+ failed \| )?(\d+) passed[^\n(]*\((\d+)\)/.exec(
+    plain(record.result?.stdout ?? ""),
+  );
+  const file = record.command.argv.find((/** @type {string} */ arg) =>
+    /\.test\.[cm]?js$/.test(arg),
+  );
+  const name = file
+    ? file.replace(/^.*\//, "").replace(/\.test\.[cm]?js$/, "")
+    : null;
+  const line = tests
+    ? `${name ? `${name} tests` : "tests"}: ${tests[1]} of ${tests[2]} pass`
+    : String(record.claim ?? record.command.argv.join(" "));
+  const flat = line.replace(/\s+/g, " ").trim();
+  return flat.length > 100 ? `${flat.slice(0, 97)}...` : flat;
+}
+/** At-a-glance Markdown for the PR Artifacts tab (published unfenced as summary-<pr>.md): a table
+ * of one row per requirement first, then collapsed details with commands, output and signed
+ * records. Recording PASS is not trusted CI replay. The scope line is reserved for REQ-PROOF-7
+ * and stays "n/a" until it lands.
+ * @param {string[]} reqs @param {any[]} records */
+export function renderSummaryReport(reqs, records) {
+  const rows = [];
+  const details = [];
+  for (const id of [...new Set(reqs)].sort()) {
+    if (!REQ_ID.test(id)) throw new Error("artifact requirement invalid");
+    const matches = records.filter((record) => record?.requirement?.id === id);
+    const record = matches.length === 1 ? matches[0] : null;
+    const pass = record?.result?.status === "PASS";
+    const url = safeProofUrl(record?.url);
+    const ref = record?.recordId ? String(record.recordId).slice(0, 12) : "";
+    const proof = url
+      ? `[record ${escapeProof(ref)}](${url})`
+      : ref
+        ? `record ${escapeProof(ref)} (in details)`
+        : "no record";
+    const requirement = record
+      ? escapeProof(record.requirement.text)
+      : `${id}: no proof`;
+    rows.push(
+      `| ${requirement} | ${pass ? "✅ PASS" : "❌ FAIL"} | ${record ? escapeProof(howVerified(record)) : "missing proof or duplicate records"} | ${proof} |`,
+    );
+    const raw = record
+      ? [
+          fenced(
+            `$ ${record.command.argv.join(" ")}\nexit code: ${record.result.exitCode}\nstatus: ${record.result.status} (recording only; CI replay PENDING)\n\n--- stdout ---\n${record.result.stdout ?? ""}${record.result.stderr ? `\n--- stderr ---\n${record.result.stderr}` : ""}`,
+          ),
+          `Signed record (pretty-printed and wrapped for display):\n\n${fenced(JSON.stringify(record.record ?? record, null, 2), "json")}`,
+        ].join("\n\n")
+      : "No proof recorded for this requirement.";
+    details.push(
+      `<details>\n<summary>${id}: command and output</summary>\n\n${raw}\n\n</details>`,
+    );
+  }
+  return `| Requirement | PASS/FAIL | How verified | Signed record |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\nFiles changed: all within allowed scope: n/a (not enforced yet)\n\n${details.join("\n\n")}\n`;
+}

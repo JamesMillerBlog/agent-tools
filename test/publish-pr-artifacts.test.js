@@ -82,6 +82,62 @@ describe('JAM-355 PR artifact publisher', () => {
     expect(result.stdout + result.stderr).not.toContain('SECRET_SENTINEL')
   })
 
+  describe('summary-*.md is inlined as real Markdown above the fenced sections', () => {
+    const table = '| Requirement | Proof | PASS/FAIL | How verified |\n| --- | --- | --- | --- |\n| Do the thing | record | PASS | cmd |\n'
+    it('puts the unfenced summary at the top and keeps other files fenced', async () => {
+      await writeFile(join(proofs, 'a-proof.md'), '# evidence\n')
+      await writeFile(join(proofs, 'summary-7.md'), table)
+      const result = run([URL_OK, HEAD, proofs])
+      expect(result.status).toBe(0)
+      const report = await readFile(join(root, 'report.md'), 'utf8')
+      const summaryAt = report.indexOf('| Requirement | Proof |')
+      expect(summaryAt).toBeGreaterThan(-1)
+      expect(summaryAt).toBeLessThan(report.indexOf('## a-proof.md'))
+      expect(report).not.toContain('## summary-7.md')
+      expect(report).not.toMatch(/````text\n\| Requirement/)
+      expect(report).toMatch(/## a-proof\.md\n\n````text\n# evidence/)
+      expect(result.stdout).toContain('published 2 proof(s)')
+    })
+    it('a summary-looking file with raw HTML or images stays fenced', async () => {
+      await writeFile(join(proofs, 'summary-8.md'), '<img src=x onerror=1>\n')
+      await writeFile(join(proofs, 'summary-9.md'), '![x](https://example.test/p.png)\n')
+      expect(run([URL_OK, HEAD, proofs]).status).toBe(0)
+      const report = await readFile(join(root, 'report.md'), 'utf8')
+      expect(report).toMatch(/## summary-8\.md\n\n````text\n<img/)
+      expect(report).toMatch(/## summary-9\.md\n\n````text\n!\[x\]/)
+    })
+    it('keeps details/summary tags and fenced raw output (even with < inside) as real markdown', async () => {
+      const body = `${table}\n<details>\n<summary>REQ-A-01: command and output</summary>\n\n\`\`\`\`text\n<b>raw</b> & output\n\`\`\`\`\n\n</details>\n`
+      await writeFile(join(proofs, 'summary-7.md'), body)
+      expect(run([URL_OK, HEAD, proofs]).status).toBe(0)
+      const report = await readFile(join(root, 'report.md'), 'utf8')
+      expect(report).toContain('<details>\n<summary>REQ-A-01: command and output</summary>')
+      expect(report).toContain('<b>raw</b> & output')
+      expect(report).not.toContain('## summary-7.md')
+    })
+    it('other HTML outside fences, or an unclosed fence, keeps the file fenced', async () => {
+      await writeFile(join(proofs, 'summary-8.md'), `${table}\n<details onclick=x>\n`)
+      await writeFile(join(proofs, 'summary-9.md'), `${table}\n\`\`\`\`text\n<details>\n`)
+      expect(run([URL_OK, HEAD, proofs]).status).toBe(0)
+      const report = await readFile(join(root, 'report.md'), 'utf8')
+      expect(report).toMatch(/## summary-8\.md\n\n````text\n\| Requirement/)
+      expect(report).toMatch(/## summary-9\.md\n\n````text\n\| Requirement/)
+    })
+    it('unsafe summary names are skipped', async () => {
+      await writeFile(join(proofs, 'summary-x y.md'), table)
+      await writeFile(join(proofs, 'summary-;x.md'), table)
+      const result = run([URL_OK, HEAD, proofs])
+      expect(result.stdout).toContain('nothing to publish')
+      expect(await gh()).toBe('')
+    })
+    it('no summary file leaves the report exactly as before', async () => {
+      await writeFile(join(proofs, 'proof.md'), '# result\nexit 0\n')
+      expect(run([URL_OK, HEAD, proofs]).status).toBe(0)
+      const report = await readFile(join(root, 'report.md'), 'utf8')
+      expect(report).toBe('# SDLC proofs\n\nPublished from CI for commit `aaaaaaaaaaaa`.\n\n## proof.md\n\n````text\n# result\nexit 0\n\n````\n\n')
+    })
+  })
+
   it('workflow patch is a valid admin handoff: head-bound, same-repo only, no untrusted interpolation', async () => {
     const text = await readFile(new URL('../patches/cp5/pr-artifacts.yml.txt', import.meta.url), 'utf8')
     expect(text).toContain('github.event.pull_request.head.sha')

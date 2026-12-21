@@ -20,9 +20,13 @@ import {
   scanHistory,
   scanText,
 } from "../lib/privacy.js";
-import { machineAttachment, verifyRecord } from "../lib/proof-record.js";
+import {
+  machineAttachment,
+  recordId,
+  verifyRecord,
+} from "../lib/proof-record.js";
 import { loadAnchor } from "../lib/attest.js";
-import { renderArtifacts } from "../lib/proof-summary.js";
+import { renderArtifacts, renderSummaryReport } from "../lib/proof-summary.js";
 
 const exec = promisify(execFile);
 const MARKER = "<!-- sdlc:pr v1 -->";
@@ -358,6 +362,24 @@ function sha(value) {
   if (typeof value !== "string" || !/^[0-9a-f]{40,64}$/.test(value))
     throw new GitHubError("Incomplete GitHub SHA response");
   return value;
+}
+
+/** Machine records get an at-a-glance summary-<pr>.md, which the artifact publisher inlines as
+ * real Markdown at the top of the report. An explicitly supplied summary-<pr>.md wins.
+ * @param {{name:string,content:Buffer,record?:any}[]} proofs @param {string[]} reqs @param {number} number */
+export function withSummaryProof(proofs, reqs, number) {
+  const name = `summary-${number}.md`;
+  const machine = proofs.flatMap((proof) =>
+    proof.record
+      ? [{ ...proof.record, recordId: recordId(proof.record), record: proof.record }]
+      : [],
+  );
+  if (machine.length && !proofs.some((proof) => proof.name === name))
+    proofs.push({
+      name,
+      content: Buffer.from(renderSummaryReport(reqs, machine)),
+    });
+  return proofs;
 }
 
 /** @param {ReturnType<typeof createGitHub>} api @param {string} repo @param {number} number @param {{name:string, content:Buffer}[]} proofs */
@@ -812,6 +834,7 @@ export async function run(args, ctx, dependencies = {}) {
       const source = existing.length ? pr.body : template;
       if (typeof source !== "string")
         throw new GitHubError("Incomplete GitHub pull request body");
+      withSummaryProof(proofs, options.reqs, pr.number);
       const links = await uploadProofs(api, repo.repo, pr.number, proofs);
       const records = proofs.flatMap((proof, index) =>
         proof.record

@@ -53,11 +53,14 @@ runtime digest and trusted-base image.lock are compared by the runtime loader.
   remain aligned rather than weakening grant workflow assertions. Prints per-file pin changes,
   supports idempotent fill/re-pin, rejects malformed and repeated-character placeholder
   digests before writing. It does not prove a digest exists or contains approved code.
+- `workflow-env.patch`: apply FIRST. Only `.github/workflows/pr-artifacts.yml`: two added lines exporting
+  `SDLC_PROOFS_COMMIT` (`git rev-parse FETCH_HEAD` of the fetched `sdlc-proofs` commit) to the publish step. No replay URL, no gate
+  change, no digest. It applies alone to main (tested). Without it every PR carrying machine proof records fails the publish job
+  with `SDLC_PROOFS_COMMIT missing`. After landing it, rerun the publish job on PR 89 to see the Artifacts table.
 - `layout.patch`: REQ-PROOF-8 wiring, applied AFTER `gate.patch` (same push). Equivalent to PR 93's
   `patches/proofs-scope/layout-on-proofs.patch` (import and `proofLayoutCheck` push in `ci.js`, the
-  `test/ci.test.js` extra `skip` and the `test/proof-gate.test.js` layout mock) PLUS the admin
-  `pr-artifacts.yml` step that exports `SDLC_PROOFS_COMMIT` (`git rev-parse FETCH_HEAD` of the fetched
-  `sdlc-proofs` commit; the renderer refuses to publish without it) and `test/proof-layout-landed.test.js`.
+  `test/ci.test.js` extra `skip` and the `test/proof-gate.test.js` layout mock) PLUS
+  `test/proof-layout-landed.test.js`, which also asserts the `workflow-env.patch` export is present (it must land first, not duplicated).
   It contains no digest. `patches/proof-layout/gate.patch` does not apply after `gate.patch` (both edit `run(...)`),
   so use this file instead; do NOT also apply `layout-on-proofs.patch`.
   `SDLC_REPLAY_URL` is deliberately NOT set: the trusted replay job lives in the reusable gate workflow, so the
@@ -87,6 +90,8 @@ reviewed **admin** checkout of current main (not a worker checkout):
 npm ci --offline --ignore-scripts
 node patches/proofs-activation/verify-bundle.mjs --base main --digest sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
 node patches/proofs-activation/fill-digest.mjs sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
+git apply --check patches/proofs-activation/workflow-env.patch   # FIRST (can land alone)
+git apply patches/proofs-activation/workflow-env.patch
 git apply --check patches/proofs-activation/gate.patch
 git apply patches/proofs-activation/gate.patch
 git apply --check patches/proofs-activation/layout.patch

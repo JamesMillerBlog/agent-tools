@@ -96,10 +96,9 @@ describe('proof activation bundle', () => {
   it('layout.patch carries only layout wiring, same-push test updates and no digest token', async () => {
     const text = await readFile(join(BUNDLE, 'layout.patch'), 'utf8')
     const files = [...text.matchAll(/^diff --git a\/(\S+) b\//gm)].map(match => match[1]).sort()
-    expect(files).toEqual(['.github/workflows/pr-artifacts.yml', 'src/commands/ci.js', 'test/ci.test.js', 'test/proof-gate.test.js', 'test/proof-layout-landed.test.js'])
+    expect(files).toEqual(['src/commands/ci.js', 'test/ci.test.js', 'test/proof-gate.test.js', 'test/proof-layout-landed.test.js'])
     expect(text).not.toMatch(/sha256:|PROOFS_ACTIVATION_DIGEST/)
     expect(text).toContain("+  checks.push(await proofLayoutCheck(context, /** @type {any} */ (dependencies.layout)))")
-    expect(text).toContain('+            printf \'SDLC_PROOFS_COMMIT=%s\\n\' "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"')
   })
 
   it('verifier applies gate.patch then layout.patch on a scratch checkout (dummy digest, DRY-RUN ONLY)', async () => {
@@ -111,6 +110,29 @@ describe('proof activation bundle', () => {
       expect(ci).toContain('proofChecks(context, dependencies)')
       expect(await readFile(join(result.checkout, 'test/proof-layout-landed.test.js'), 'utf8')).toContain('proof layout gate is activated')
       expect(await readFile(join(result.checkout, '.sdlc/proof-enrollment.json'), 'utf8')).toContain('"JAM-359"')
+    } finally { await rm(join(result.checkout, '..'), { recursive: true, force: true }) }
+  }, 60000)
+  it('workflow-env.patch is only the SDLC_PROOFS_COMMIT export, applies alone on main, then the rest stack', async () => {
+    const text = await readFile(join(BUNDLE, 'workflow-env.patch'), 'utf8')
+    expect([...text.matchAll(/^diff --git a\/(\S+) b\//gm)].map(match => match[1])).toEqual(['.github/workflows/pr-artifacts.yml'])
+    expect(text.split('\n').filter(line => /^\+(?!\+\+)/.test(line))).toHaveLength(2)
+    expect(text.split('\n').filter(line => /^-(?!--)/.test(line))).toHaveLength(0)
+    expect(text).toContain('SDLC_PROOFS_COMMIT=%s')
+    expect(text).not.toMatch(/REPLAY_URL|sha256:/)
+    // Alone, on an untouched scratch checkout of HEAD (no gate/layout patch applied first).
+    const dir = await mkdtemp(join(tmpdir(), 'wf-env-'))
+    try {
+      const clone = spawnSync('git', ['clone', '-q', '--shared', ROOT, dir], { encoding: 'utf8' })
+      expect(clone.status).toBe(0)
+      const check = spawnSync('git', ['apply', '--check', join(BUNDLE, 'workflow-env.patch')], { cwd: dir, encoding: 'utf8' })
+      expect(check.status, check.stderr).toBe(0)
+    } finally { await rm(dir, { recursive: true, force: true }) }
+    // Stack: env, then gate, then layout (layout must not duplicate the export).
+    const { verifyBundle } = await import('../patches/proofs-activation/verify-bundle.mjs')
+    const result = await verifyBundle({ dryRun: true, applyOnly: true, quiet: true, base: 'HEAD', keep: true })
+    try {
+      const workflow = await readFile(join(result.checkout, '.github/workflows/pr-artifacts.yml'), 'utf8')
+      expect(workflow.match(/SDLC_PROOFS_COMMIT=/g)).toHaveLength(1)
     } finally { await rm(join(result.checkout, '..'), { recursive: true, force: true }) }
   }, 60000)
 })

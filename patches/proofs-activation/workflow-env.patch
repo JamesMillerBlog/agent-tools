@@ -1,0 +1,13 @@
+diff --git a/.github/workflows/pr-artifacts.yml b/.github/workflows/pr-artifacts.yml
+index 644c098..c89bebb 100644
+--- a/.github/workflows/pr-artifacts.yml
++++ b/.github/workflows/pr-artifacts.yml
+@@ -45,6 +45,8 @@ jobs:
+           cd "$RUNNER_TEMP/proofs-repo"
+           git remote add origin "https://github.com/${REPO}.git"
+           if git -c "http.extraHeader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch -q --depth 1 origin sdlc-proofs; then
++            # Immutable record links are built from this commit; the renderer refuses to publish without it.
++            printf 'SDLC_PROOFS_COMMIT=%s\n' "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
+             git checkout -q FETCH_HEAD -- "${PR_NUMBER}" 2>/dev/null && cp -R "${PR_NUMBER}/." "$RUNNER_TEMP/proofs/" || true
+           fi
+       - name: 'Publish as a PR artifact bound to the head commit'

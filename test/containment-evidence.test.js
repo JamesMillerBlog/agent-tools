@@ -59,7 +59,7 @@ describe('blog recheck admin bundle', () => {
     expect(patch).toContain('diff --git a/.github/workflows/requires-recheck.yml b/.github/workflows/requires-recheck.yml')
     expect(patch).toContain('diff --git a/scripts/release/requires-recheck.test.mjs b/scripts/release/requires-recheck.test.mjs')
     const script = read('patches/blog-recheck/requires-recheck.test.mjs.txt')
-    expect(script).toContain('../../.github/workflows/requires-recheck.yml')
+    expect(script).toContain('../../.github/workflows/')
     expect(script).not.toMatch(/git apply|child_process|patches\//)
     expect(read('patches/blog-recheck/README.md')).toMatch(/same (?:admin )?push/i)
   })

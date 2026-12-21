@@ -50,9 +50,10 @@ export async function publish(args, dependencies = {}) {
   delete env.ORCA_REPO_REF
   const run = dependencies.execute ?? ((command, argv, input) => execute(command, argv, input, env))
   const branch = args.shift()
-  if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--image-lock path] [--proof file ...] (--summary text --verification text --risks text | --body-file file)')
+  if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--image-lock path] [--proof file ...] [--lease expected-head-sha] (--summary text --verification text --risks text | --body-file file)')
   let title
   let imageLock
+  let lease = ''
   const proofPaths = []
   /** @type {{summary: string, verification: string, risks: string}} */
   const sections = { summary: '', verification: '', risks: '' }
@@ -61,7 +62,7 @@ export async function publish(args, dependencies = {}) {
   while (args.length) {
     const flag = args.shift()
     const value = args.shift()
-    if (!flag || !['--title', '--image-lock', '--proof', '--summary', '--verification', '--risks', '--body-file'].includes(flag) || (seen.has(flag) && flag !== '--proof') || !value) throw new Error('Invalid or repeated publish option')
+    if (!flag || !['--title', '--image-lock', '--proof', '--summary', '--verification', '--risks', '--body-file', '--lease'].includes(flag) || (seen.has(flag) && flag !== '--proof') || !value) throw new Error('Invalid or repeated publish option')
     seen.add(flag)
     if (flag === '--title') title = value
     else if (flag === '--proof') proofPaths.push(value)
@@ -69,8 +70,10 @@ export async function publish(args, dependencies = {}) {
     else if (flag === '--verification') sections.verification = value
     else if (flag === '--risks') sections.risks = value
     else if (flag === '--body-file') bodyFile = value
+    else if (flag === '--lease') lease = value
     else imageLock = value
   }
+  if (lease && !/^[a-f0-9]{40}$/.test(lease)) throw new Error('Lease requires the expected 40-character remote head SHA')
   // Real PR body text is mandatory (same rules as the gate). Check before any container work.
   if (bodyFile) {
     const parsed = parseSections(await readFile(resolve(bodyFile), 'utf8'))
@@ -122,7 +125,7 @@ export async function publish(args, dependencies = {}) {
     }
     // Run checked-out CLI so bootstrapping does not depend on stale image tools.
     // Its privacy gate scans proofs before any remote publication.
-    const result = JSON.parse(await inside(['node', 'bin/sdlc', 'pr', 'open', '--ticket', tickets[0], '--reqs', 'REQ-CONT-01', '--summary', sections.summary, '--verification', sections.verification, '--risks', sections.risks, ...(title ? ['--title', title] : []), ...proofArgs, '--json']))
+    const result = JSON.parse(await inside(['node', 'bin/sdlc', 'pr', 'open', '--ticket', tickets[0], '--reqs', 'REQ-CONT-01', '--summary', sections.summary, '--verification', sections.verification, '--risks', sections.risks, ...(title ? ['--title', title] : []), ...(lease ? ['--lease', lease] : []), ...proofArgs, '--json']))
     if (!result.ok || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(result.data?.url ?? '')) throw new Error('PR command did not return a PR URL')
     return result.data.url
   } finally {

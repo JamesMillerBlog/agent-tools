@@ -27,7 +27,7 @@ const file = repo => repo === 'agent-tools' ? 'self-gate.yml' : 'sdlc.yml';
 
 // Evaluate only checked-in GitHub expressions with synthetic contexts; never PR content.
 function expression(value, github) {
-  return Function('github', 'startsWith', `return (${value.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(github, (s, prefix) => s.startsWith(prefix));
+  return Function('github', 'startsWith', 'contains', `return (${value.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(github, (s, prefix) => s.startsWith(prefix), (s, text) => s.includes(text));
 }
 function context(repo, branch = 'feature', author = 'agent-sdlc-tools[bot]', fork = false) {
   const full = `JamesMillerBlog/${repo}`;
@@ -163,24 +163,41 @@ describe('native job glue uses existing verifier, live data, and no write API', 
       await expect(execute(native, { pull_request: pr }, 'pull_request', grantApi({ comments: [{ id: 1, body: grant() }], ...options }).api)).rejects.toThrow(/Ambiguous|changed/);
     }
   });
+  it('reopened event on unchanged head accepts the existing signed grant', async () => {
+    const f = grantApi({ comments: [{ id: 1, body: grant() }] });
+    await execute(native, { action: 'reopened', pull_request: pr }, 'pull_request', f.api);
+    expect(f.calls.every(call => call.method === 'GET')).toBe(true);
+  });
+  it('live-PR gate step accepts reopened event when live and event heads match', async () => {
+    const gate = yaml(join(root, '.github/workflows/gate.yml')).jobs.gate;
+    const step = gate.steps.find(step => step.name.startsWith('Read the live pull request'));
+    const code = step.run.match(/<<'JS'\n([\s\S]*)\nJS\s*$/)[1].replace(/^import .*;\n/gm, '');
+    const run = new AsyncFunction('process', 'readFileSync', 'writeFileSync', 'fetch', 'console', code);
+    const event = { action: 'reopened', pull_request: pr };
+    let written;
+    await run({ env: { GITHUB_EVENT_PATH: 'event.json', GITHUB_REPOSITORY: 'JamesMillerBlog/agent-tools', LIVE_EVENT_OUT: 'live.json' }, exit: () => { throw new Error('Gate called reopened head superseded'); } },
+      () => JSON.stringify(event), (_path, text) => { written = JSON.parse(text); },
+      async () => ({ ok: true, json: async () => pr }), { error() {} });
+    expect(written).toEqual(event);
+  });
   it('rejects missing trusted credential and API errors', async () => {
     await expect(execute(native, { pull_request: pr }, 'pull_request', grantApi().api, { credential: null })).rejects.toThrow('credential unavailable');
     await expect(execute(native, { pull_request: pr }, 'pull_request', grantApi({ fail: true }).api)).rejects.toThrow('API unavailable');
   });
 });
 const recheck = fixtures['agent-tools']['grant-valid.yml'].jobs.recheck;
-function recheckApi({ status = 'completed', jobs, changed = false } = {}) {
+function recheckApi({ status = 'completed', conclusion = 'failure', jobs, changed = false, moreOpen = false } = {}) {
   const calls = [];
   const api = async (path, method = 'GET') => {
     calls.push({ path, method });
     if (method === 'POST') return null;
     if (path.endsWith('/pulls/7')) return changed ? { ...pr, head: { sha: 'b'.repeat(40) } } : pr;
-    if (path.includes('/pulls?')) return [pr];
+    if (path.includes('/pulls?')) return moreOpen ? [pr, { ...pr, number: 8, head: { sha: 'c'.repeat(40) } }] : [pr];
     if (path.includes('/workflows/self-gate.yml/runs?')) return { workflow_runs: [
       { id: 100, event: 'pull_request', head_sha: 'b'.repeat(40), path: '.github/workflows/self-gate.yml', status, pull_requests: [{ number: 7 }] },
       { id: 42, event: 'pull_request', head_sha: head, path: '.github/workflows/self-gate.yml', status, pull_requests: [{ number: 7 }] },
     ] };
-    if (path.includes('/runs/42/jobs?')) return { jobs: jobs ?? [{ id: 99, name: 'sdlc / grant-valid', status: 'completed' }, { id: 98, name: 'sdlc / gate', status: 'completed' }] };
+    if (path.includes('/runs/42/jobs?')) return { jobs: jobs ?? [{ id: 99, name: 'sdlc / grant-valid', status: 'completed', conclusion }, { id: 98, name: 'sdlc / gate', status: 'completed' }] };
     throw new Error(`Unexpected request ${path}`);
   };
   return { api, calls };
@@ -190,6 +207,25 @@ describe('trusted job rerun glue', () => {
     const f = recheckApi();
     await execute(recheck, { workflow_run: { run_attempt: 1 }, issue: { number: 7, pull_request: {} } }, kind, f.api);
     expect(f.calls.filter(call => call.method !== 'GET')).toEqual([{ path: '/repos/JamesMillerBlog/agent-tools/actions/jobs/99/rerun', method: 'POST' }]);
+  });
+  it.each(['schedule', 'workflow_dispatch', 'workflow_run', 'issue_comment'])('%s never requeues a successful grant, even after another grant comment', async kind => {
+    const f = recheckApi({ conclusion: 'success' });
+    await execute(recheck, { workflow_run: { run_attempt: 1 }, issue: { number: 7, pull_request: {} } }, kind, f.api);
+    expect(f.calls.every(call => call.method === 'GET')).toBe(true);
+  });
+  it.each(['failure', 'cancelled'])('schedule retries a %s grant job', async conclusion => {
+    const f = recheckApi({ conclusion });
+    await execute(recheck, {}, 'schedule', f.api);
+    expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(1);
+  });
+  it('a grant comment reruns that PR once without enumerating other open PRs', async () => {
+    const f = recheckApi({ moreOpen: true });
+    const event = { issue: { number: 7, pull_request: {} }, comment: { body: '<!-- sdlc-grant-v2 synthetic -->' } };
+    expect(expression(recheck.if, { event_name: 'issue_comment', event })).toBe(true);
+    await execute(recheck, event, 'issue_comment', f.api);
+    expect(f.calls.some(call => call.path.includes('/pulls?'))).toBe(false);
+    expect(f.calls.filter(call => call.method === 'POST')).toEqual([{ path: '/repos/JamesMillerBlog/agent-tools/actions/jobs/99/rerun', method: 'POST' }]);
+    expect(expression(recheck.if, { event_name: 'issue_comment', event: { ...event, comment: { body: 'ordinary comment' } } })).toBe(false);
   });
   it('ignores rerun completion and non-PR comments (no feedback loop)', async () => {
     for (const [event, kind] of [[{ workflow_run: { run_attempt: 2 } }, 'workflow_run'], [{ issue: { number: 7 } }, 'issue_comment']]) {

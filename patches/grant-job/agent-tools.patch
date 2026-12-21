@@ -60,7 +60,7 @@ diff --git a/.github/workflows/self-gate.yml b/.github/workflows/self-gate.yml
 diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
 --- a/.github/workflows/grant-valid.yml
 +++ b/.github/workflows/grant-valid.yml
-@@ -1,45 +1,81 @@
+@@ -1,45 +1,85 @@
 -name: SDLC human merge grant
 -# pull_request_target is refused on public repos by default ("GitHub restricts
 -# pull_request_target on public repositories by default"), which made every PR run
@@ -102,7 +102,8 @@ diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.y
      if: >-
 -      github.event_name != 'issue_comment' ||
 -      (github.event.issue.pull_request != null && startsWith(github.event.comment.body, 'sdlc-grant-v2 '))
-+      (github.event_name != 'issue_comment' || github.event.issue.pull_request != null) &&
++      (github.event_name != 'issue_comment' ||
++      (github.event.issue.pull_request != null && contains(github.event.comment.body, 'sdlc-grant-v2 '))) &&
 +      (github.event_name != 'workflow_run' || github.event.workflow_run.run_attempt == 1)
      runs-on: ubuntu-latest
      timeout-minutes: 10
@@ -162,6 +163,9 @@ diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.y
 +            const job = grants[0];
 +            if (!Number.isSafeInteger(job.id)) throw new Error('Invalid native grant job ID');
 +            if (job.status !== 'completed') continue;
++            // Never reset a successful required check to in_progress, even for comments.
++            // Expiry is revalidated by the next real pull_request run, not this retry loop.
++            if (!['failure', 'cancelled'].includes(job.conclusion)) continue;
 +            const current = await api(`${root}/pulls/${pr.number}`);
 +            if (current.state !== 'open' || current.base?.ref !== 'main' || current.head?.sha !== head) continue;
 +            await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');

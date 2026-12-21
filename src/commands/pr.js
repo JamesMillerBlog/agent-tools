@@ -47,8 +47,8 @@ async function git(args, ctx) {
 /** @param {string[]} args */
 function parse(args) {
   const [action, ...rest] = args
-  if (!['open', 'shepherd', 'attest'].includes(action)) throw new UsageError('Usage: sdlc pr attest <number> | sdlc pr open --ticket JAM-123 --reqs REQ-... (--summary text --verification text --risks text | --body-file file) [--proof file ...] [--base branch] [--title text] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]')
-  const options = { action, number: 0, ticket: '', reqs: /** @type {string[]} */ ([]), proofs: /** @type {string[]} */ ([]), base: '', title: '', summary: '', verification: '', risks: '', bodyFile: '', wait: false, timeout: 600, interval: 10 }
+  if (!['open', 'shepherd', 'attest'].includes(action)) throw new UsageError('Usage: sdlc pr attest <number> | sdlc pr open --ticket JAM-123 --reqs REQ-... (--summary text --verification text --risks text | --body-file file) [--proof file ...] [--base branch] [--title text] [--lease expected-head-sha] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]')
+  const options = { action, number: 0, ticket: '', reqs: /** @type {string[]} */ ([]), proofs: /** @type {string[]} */ ([]), base: '', title: '', summary: '', verification: '', risks: '', bodyFile: '', lease: '', wait: false, timeout: 600, interval: 10 }
   if (action === 'shepherd' || action === 'attest') {
     const number = rest.shift()
     if (!/^[1-9]\d*$/.test(number ?? '') || !Number.isSafeInteger(Number(number))) throw new UsageError('PR number must be a positive integer')
@@ -58,7 +58,7 @@ function parse(args) {
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i]
     if (flag === '--wait' && action === 'open' && !seen.has(flag)) { options.wait = true; seen.add(flag); continue }
-    const allowed = action === 'open' ? ['--ticket', '--reqs', '--proof', '--base', '--title', '--summary', '--verification', '--risks', '--body-file', '--timeout', '--interval'] : action === 'attest' ? [] : ['--timeout', '--interval']
+    const allowed = action === 'open' ? ['--ticket', '--reqs', '--proof', '--base', '--title', '--summary', '--verification', '--risks', '--body-file', '--lease', '--timeout', '--interval'] : action === 'attest' ? [] : ['--timeout', '--interval']
     if (!allowed.includes(flag) || (seen.has(flag) && !['--proof', '--reqs'].includes(flag))) throw new UsageError('Unknown or repeated PR option')
     seen.add(flag)
     const values = []
@@ -74,6 +74,10 @@ function parse(args) {
     else if (flag === '--verification') options.verification = value
     else if (flag === '--risks') options.risks = value
     else if (flag === '--body-file') options.bodyFile = value
+    else if (flag === '--lease') {
+      if (!/^[a-f0-9]{40}$/.test(value)) throw new UsageError('Lease requires the expected 40-character remote head SHA')
+      options.lease = value
+    }
     else {
       if (!/^\d+(\.\d+)?$/.test(value) || !Number.isFinite(Number(value)) || Number(value) > 86400 || (flag === '--interval' && Number(value) === 0)) throw new UsageError('Polling seconds must be bounded non-negative numbers; interval must be positive')
       options[flag === '--timeout' ? 'timeout' : 'interval'] = Number(value)
@@ -343,7 +347,13 @@ export async function run(args, ctx, dependencies = {}) {
       await gate(ctx, { title, body, proofs, revs })
       const existing = await api.pages(`/repos/${repo.repo}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${branch}`)}&base=${encodeURIComponent(base)}`)
       if (existing.length > 1) throw new GitHubError('Multiple matching pull requests')
-      await runGit(['push', '--', 'origin', `HEAD:refs/heads/${branch}`], ctx)
+      // Lease is opt-in and scoped to this existing PR branch only: never main,
+      // another ref, or a moving remote head. Git enforces the same check atomically.
+      if (options.lease && (existing.length !== 1 || existing[0].head?.sha !== options.lease)) {
+        throw new UsageError('Lease does not match the existing PR branch head')
+      }
+      const lease = options.lease ? [`--force-with-lease=refs/heads/${branch}:${options.lease}`] : []
+      await runGit(['push', ...lease, '--', 'origin', `HEAD:refs/heads/${branch}`], ctx)
       let pr = existing[0]
       if (!pr) {
         try { pr = await api.request('POST', `/repos/${repo.repo}/pulls`, { title, head: branch, base, body }) }

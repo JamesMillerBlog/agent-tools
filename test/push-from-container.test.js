@@ -46,6 +46,18 @@ describe('CP1 container publication', () => {
     expect(calls.some(([command, args]) => command === 'git' && args.includes('push'))).toBe(false)
     expect(JSON.stringify(calls)).not.toMatch(/--mount|--volume/)
   })
+  it('forwards an exact head lease only to the container and rejects malformed leases before work', async () => {
+    const execute = fixture()
+    const lease = 'c'.repeat(40)
+    await publish(['topic', ...BODY, '--lease', lease], { execute, env: {} })
+    const open = execute.mock.calls.find(([, args]) => args.includes('pr') && args.includes('open'))
+    expect(open[0]).toBe('docker')
+    expect(open[1]).toEqual(expect.arrayContaining(['--lease', lease]))
+    expect(execute.mock.calls.some(([command, args]) => command === 'git' && args.includes('push'))).toBe(false)
+    const invalid = fixture()
+    await expect(publish(['topic', ...BODY, '--lease', 'refs/heads/main'], { execute: invalid, env: {} })).rejects.toThrow('40-character remote head')
+    expect(invalid).not.toHaveBeenCalled()
+  })
   it('transfers repeated proofs through stdin and passes private paths to container PR CLI', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'sdlc-publish-proof-'))
     try {

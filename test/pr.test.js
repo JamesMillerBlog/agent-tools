@@ -134,6 +134,24 @@ describe('REQ-TOOLS-02 AC-1 PR open and proofs', () => {
     expect(Buffer.from(blob.content, 'base64').toString()).toBe(template)
   })
 
+  it('scopes an explicit lease to this existing PR branch only', async () => {
+    const api = openNetwork({ request: ({ path, method }) => {
+      if (path === '/repos/owner/repo/pulls' && method === 'GET') return reply([{ number: 7, head: { sha: other }, body: goodBody }])
+    } })
+    expect((await invoke([...openArgs, '--lease', other], api)).exitCode).toBe(0)
+    expect(git).toHaveBeenCalledWith(['push', `--force-with-lease=refs/heads/feature/demo:${other}`, '--', 'origin', 'HEAD:refs/heads/feature/demo'], ctx)
+  })
+  it('refuses a stale or malformed lease before any push', async () => {
+    const before = git.mock.calls.filter(([args]) => args[0] === 'push').length
+    const api = openNetwork({ request: ({ path, method }) => {
+      if (path === '/repos/owner/repo/pulls' && method === 'GET') return reply([{ number: 7, head: { sha: other }, body: goodBody }])
+    } })
+    const result = await invoke([...openArgs, '--lease', head], api)
+    expect(result.exitCode).toBe(2)
+    expect(result.errors).toContain('Lease does not match the existing PR branch head')
+    expect((await invoke([...openArgs, '--lease', 'refs/heads/main'], api)).exitCode).toBe(2)
+    expect(git.mock.calls.filter(([args]) => args[0] === 'push')).toHaveLength(before)
+  })
   it('updates proof branch without force and preserves other proof files through base_tree', async () => {
     const api = openNetwork({ request: ({ path, method }) => {
       if (path.endsWith('/git/ref/heads/sdlc-proofs')) return reply({ object: { sha: head } })

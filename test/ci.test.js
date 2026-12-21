@@ -102,6 +102,12 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
     expect(result.json.errors.find((/** @type {string} */ error) => error.startsWith('pr-body'))).toMatch(/^pr-body: Summary: section is empty; .*Verification: section is empty; .*Risks: section is empty/)
     expect(result.json.data.checks.find((/** @type {any} */ check) => check.name === 'pr-body').status).toBe('fail')
   })
+  it('passes reopened pull_request event on unchanged head with existing attestation', async () => {
+    const event = JSON.parse(prEvent(eventBase))
+    event.action = 'reopened'
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify(event))
+    expect((await invoke()).exitCode).toBe(0)
+  })
   it('passes a good body and reports pr-body pass', async () => {
     const result = await invoke()
     expect(result.json.data.checks.find((/** @type {any} */ check) => check.name === 'pr-body')).toMatchObject({ status: 'pass' })

@@ -38,6 +38,12 @@ import {
   VAULT_TARGET,
   BOT_HOME_TARGET,
 } from "./lib/keith-computer.mjs";
+import {
+  authtestEgressHosts,
+  ownedVolumes,
+  cleanupAuthtest,
+  usageForAuthtest,
+} from "./lib/authtest-computer.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 export const NAME = "sdlc-computer";
@@ -235,6 +241,24 @@ async function installKeith(kin) {
     ]);
 }
 
+// authtest-computer only (JAM-349): exact egress allowlist and its own host transport port.
+// No observer scripts, no provider config, no credential of any kind.
+async function writeAuthtestEgress(hosts) {
+  await run(
+    "docker",
+    ["exec", "-i", P.container, "sh", "-c", "set -eu; install -d -m 755 /etc/sdlc; cat >/etc/sdlc/egress-allow; chmod 644 /etc/sdlc/egress-allow", "sh"],
+    `${hosts.join("\n")}\n`,
+  );
+}
+async function installAuthtest(hosts) {
+  await writeAuthtestEgress(hosts);
+  await run(
+    "docker",
+    ["exec", "-i", P.container, "sh", "-c", "set -eu; cat >/opt/sdlc-orca/transport-port; chmod 644 /opt/sdlc-orca/transport-port", "sh"],
+    String(P.transportPort),
+  );
+}
+
 async function install(state, resources, nodeBinary, kin) {
   const arch = (await run("docker", ["exec", P.container, "uname", "-m"])).trim();
   const stage = await mkdtemp(join(tmpdir(), "sdlc-computer-"));
@@ -398,6 +422,7 @@ async function install(state, resources, nodeBinary, kin) {
       "/usr/local/bin/sdlc-entrypoint",
     ]);
     if (P.kind === "keith") await installKeith(kin);
+    else if (P.kind === "authtest") await installAuthtest(authtestEgressHosts(process.env));
     else
       // No host auth.json or extensions cross this boundary.
       await run("docker", [
@@ -506,6 +531,8 @@ export async function syncScripts() {
 async function restart(state) {
   await inspect(state);
   await syncScripts();
+  // The allowlist is re-written from the current environment so a human can widen it on restart.
+  if (P.kind === "authtest") await writeAuthtestEgress(authtestEgressHosts(process.env));
   await run("docker", ["restart", P.container]);
   await refresh(state);
   await ready();
@@ -539,7 +566,8 @@ export function createAction(state, running) {
 const LIFECYCLE = ["create", "status", "restart", "destroy", "refresh", "prove"];
 const KEITH_OPS = ["plan", "probe", "checks", "rollback"];
 const USAGE =
-  "Usage: bin/container-computer.mjs [--name sdlc-computer|keith-computer] create [--resources PATH] [--node-binary PATH] | status | restart | refresh | prove | destroy | (keith-computer only) plan | probe | checks [--docker-exec] | rollback --host-confirmed [--dry-run]. keith-computer env: SDLC_KEITH_BOT_HOME, SDLC_KEITH_VAULT_ROOT required; SDLC_KEITH_RELAY_HOST optional (unset or none adds no host)";
+  "Usage: bin/container-computer.mjs [--name sdlc-computer|keith-computer|authtest-computer] create [--resources PATH] [--node-binary PATH] | status | restart | refresh | prove | destroy | (keith-computer only) plan | probe | checks [--docker-exec] | rollback --host-confirmed [--dry-run]. keith-computer env: SDLC_KEITH_BOT_HOME, SDLC_KEITH_VAULT_ROOT required; SDLC_KEITH_RELAY_HOST optional (unset or none adds no host). " +
+  usageForAuthtest();
 // Host bind sources for keith-computer create, handed to the recipe via env (never argv).
 let keithBinds = {};
 
@@ -598,6 +626,17 @@ export async function main(args, deps = {}) {
   }
   P = profileFor(options["--name"] || NAME);
   keithBinds = {};
+  if (P.kind === "authtest") {
+    // Disposable computer: no host binds and no keith-only operations, ever.
+    if (
+      KEITH_OPS.includes(operation) ||
+      operation === "prove" ||
+      options["--bot-home"] ||
+      options["--vault-root"]
+    )
+      throw new Error(`Usage: ${usageForAuthtest()}`);
+    authtestEgressHosts(process.env); // validate before any docker call
+  }
   if (KEITH_OPS.includes(operation) && P.kind !== "keith") throw new Error(USAGE);
   if (P.kind === "keith" && operation === "prove")
     throw new Error(
@@ -618,6 +657,26 @@ export async function main(args, deps = {}) {
     state = JSON.parse(await readFile(P.statePath, "utf8"));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
+  }
+  if (operation === "destroy" && P.kind === "authtest") {
+    // Only this container's own volumes, state dir, marker and watcher log; never another profile's.
+    // Identity is checked by ownedVolumes (name + label) and by the recipe's own label-filtered
+    // destroy, which refuses any container outside this instance.
+    let volumes = [];
+    if (state)
+      try {
+        volumes = ownedVolumes(parseJson(await run("docker", ["inspect", P.container]))[0], P);
+      } catch {}
+    if (state?.paired)
+      await run(orca, ["environment", "rm", "--environment", P.name, "--json"]);
+    try {
+      await fetch(`http://127.0.0.1:${P.controlPort}/stop`, { method: "POST", body: state?.id ?? "" });
+    } catch {}
+    const result = await recipe(["destroy", "mac-docker"], { env: procEnv(), json: true });
+    if (result.exitCode) throw new Error(result.errors.join("; "));
+    await rm(markerPath(P.name), { force: true });
+    await cleanupAuthtest({ profile: P, volumes, execute: run, remove: rm });
+    return { name: P.name, removed: result.data.removed };
   }
   if (operation === "destroy") {
     if (!state) return { name: P.name, removed: 0 };

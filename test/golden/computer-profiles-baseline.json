@@ -1,0 +1,264 @@
+{
+  "sdlc": {
+    "name": "sdlc-computer",
+    "kind": "sdlc",
+    "container": "orca-mac-docker-computer",
+    "instance": "computer",
+    "transportPort": 17678,
+    "controlPort": 17679,
+    "stateDir": "/cfg/sdlc/computer",
+    "statePath": "/cfg/sdlc/computer/state.json",
+    "proofPath": "/cfg/sdlc/computers/sdlc-computer.proof.json",
+    "receiptPath": "/cfg/sdlc/ssh/instances/orca-mac-docker-computer.json"
+  },
+  "keith": {
+    "name": "keith-computer",
+    "kind": "keith",
+    "container": "orca-mac-docker-keith-computer",
+    "instance": "keith-computer",
+    "transportPort": 17688,
+    "controlPort": 17689,
+    "stateDir": "/cfg/sdlc/computers/keith-computer",
+    "statePath": "/cfg/sdlc/computers/keith-computer/state.json",
+    "proofPath": "/cfg/sdlc/computers/keith-computer.proof.json",
+    "receiptPath": "/cfg/sdlc/ssh/instances/orca-mac-docker-keith-computer.json"
+  },
+  "keithPlan": {
+    "exitCode": 0,
+    "plan": {
+      "name": "keith-computer",
+      "container": "orca-mac-docker-keith-computer",
+      "instance": "keith-computer",
+      "transportPort": 17688,
+      "controlPort": 17689,
+      "statePath": "/cfg/sdlc/computers/keith-computer/state.json",
+      "profile": "keith",
+      "proofPath": "/cfg/sdlc/computers/keith-computer.proof.json",
+      "receiptPath": "/cfg/sdlc/ssh/instances/orca-mac-docker-keith-computer.json",
+      "userData": "/cfg/sdlc/computers/keith-computer",
+      "volumes": [],
+      "envNames": [
+        "ORCA_VM_INSTANCE_ID",
+        "SDLC_REPO",
+        "SDLC_EGRESS"
+      ],
+      "mounts": [
+        {
+          "type": "bind",
+          "source": "/v/Projects/agentic-sdlc",
+          "destination": "/vault/agentic-sdlc",
+          "writable": false,
+          "recursiveReadOnly": true
+        },
+        {
+          "type": "bind",
+          "source": "/b",
+          "destination": "/home/agent/bot-home",
+          "writable": true,
+          "credentialScan": "required-before-mount"
+        },
+        {
+          "type": "tmpfs",
+          "destination": "/run/sdlc"
+        }
+      ],
+      "egress": {
+        "hosts": [
+          "api.anthropic.com",
+          "api.github.com",
+          "api.linear.app",
+          "github.com"
+        ],
+        "ports": [
+          443
+        ]
+      },
+      "provider": {
+        "kind": "claude",
+        "status": "approved-design-only",
+        "injection": "stdin-to-tmpfs",
+        "path": "/run/sdlc/claude-credential",
+        "mode": 256,
+        "uid": 1001,
+        "implemented": false
+      },
+      "autoStartBot": false
+    }
+  },
+  "keithPlanSlack": {
+    "exitCode": 0,
+    "plan": {
+      "name": "keith-computer",
+      "container": "orca-mac-docker-keith-computer",
+      "instance": "keith-computer",
+      "transportPort": 17688,
+      "controlPort": 17689,
+      "statePath": "/cfg/sdlc/computers/keith-computer/state.json",
+      "profile": "keith",
+      "proofPath": "/cfg/sdlc/computers/keith-computer.proof.json",
+      "receiptPath": "/cfg/sdlc/ssh/instances/orca-mac-docker-keith-computer.json",
+      "userData": "/cfg/sdlc/computers/keith-computer",
+      "volumes": [],
+      "envNames": [
+        "ORCA_VM_INSTANCE_ID",
+        "SDLC_REPO",
+        "SDLC_EGRESS"
+      ],
+      "mounts": [
+        {
+          "type": "bind",
+          "source": "/v/Projects/agentic-sdlc",
+          "destination": "/vault/agentic-sdlc",
+          "writable": false,
+          "recursiveReadOnly": true
+        },
+        {
+          "type": "bind",
+          "source": "/b",
+          "destination": "/home/agent/bot-home",
+          "writable": true,
+          "credentialScan": "required-before-mount"
+        },
+        {
+          "type": "tmpfs",
+          "destination": "/run/sdlc"
+        }
+      ],
+      "egress": {
+        "hosts": [
+          "api.anthropic.com",
+          "api.github.com",
+          "api.linear.app",
+          "github.com",
+          "relay.example.com",
+          "slack.com"
+        ],
+        "ports": [
+          443
+        ]
+      },
+      "provider": {
+        "kind": "claude",
+        "status": "approved-design-only",
+        "injection": "stdin-to-tmpfs",
+        "path": "/run/sdlc/claude-credential",
+        "mode": 256,
+        "uid": 1001,
+        "implemented": false
+      },
+      "autoStartBot": false
+    }
+  },
+  "runArgs": {
+    "sdlc-computer": [
+      "run",
+      "-d",
+      "--name",
+      "orca-mac-docker-computer",
+      "--cap-drop",
+      "ALL",
+      "--cap-add",
+      "CHOWN",
+      "--cap-add",
+      "DAC_OVERRIDE",
+      "--cap-add",
+      "FOWNER",
+      "--cap-add",
+      "KILL",
+      "--cap-add",
+      "NET_ADMIN",
+      "--cap-add",
+      "SETGID",
+      "--cap-add",
+      "SETPCAP",
+      "--cap-add",
+      "SETUID",
+      "--cap-add",
+      "SYS_CHROOT",
+      "--security-opt",
+      "no-new-privileges",
+      "--security-opt",
+      "seccomp=<profile>",
+      "--pids-limit",
+      "1024",
+      "--memory",
+      "4g",
+      "--memory-swap",
+      "4g",
+      "--label",
+      "dev.sdlc.recipe=mac-docker",
+      "--label",
+      "dev.sdlc.instance=computer",
+      "--label",
+      "dev.sdlc.repo=o/r",
+      "-p",
+      "127.0.0.1::22",
+      "--tmpfs",
+      "/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700",
+      "-e",
+      "ORCA_SSH_PUBLIC_KEY=ssh-ed25519 AAAA",
+      "-e",
+      "SDLC_EGRESS=enforce",
+      "-e",
+      "SDLC_PRIVATE_TERMS=/run/sdlc/private-terms",
+      "img"
+    ],
+    "keith-computer": [
+      "run",
+      "-d",
+      "--name",
+      "orca-mac-docker-keith-computer",
+      "--cap-drop",
+      "ALL",
+      "--cap-add",
+      "CHOWN",
+      "--cap-add",
+      "DAC_OVERRIDE",
+      "--cap-add",
+      "FOWNER",
+      "--cap-add",
+      "KILL",
+      "--cap-add",
+      "NET_ADMIN",
+      "--cap-add",
+      "SETGID",
+      "--cap-add",
+      "SETPCAP",
+      "--cap-add",
+      "SETUID",
+      "--cap-add",
+      "SYS_CHROOT",
+      "--security-opt",
+      "no-new-privileges",
+      "--security-opt",
+      "seccomp=<profile>",
+      "--pids-limit",
+      "1024",
+      "--memory",
+      "4g",
+      "--memory-swap",
+      "4g",
+      "--label",
+      "dev.sdlc.recipe=mac-docker",
+      "--label",
+      "dev.sdlc.instance=keith-computer",
+      "--label",
+      "dev.sdlc.repo=o/r",
+      "-p",
+      "127.0.0.1::22",
+      "--tmpfs",
+      "/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700",
+      "--mount",
+      "type=bind,source=/v/Projects/agentic-sdlc,target=/vault/agentic-sdlc,readonly,bind-recursive=readonly,bind-propagation=rprivate",
+      "--mount",
+      "type=bind,source=/b,target=/home/agent/bot-home",
+      "-e",
+      "ORCA_SSH_PUBLIC_KEY=ssh-ed25519 AAAA",
+      "-e",
+      "SDLC_EGRESS=enforce",
+      "-e",
+      "SDLC_PRIVATE_TERMS=/run/sdlc/private-terms",
+      "img"
+    ]
+  }
+}

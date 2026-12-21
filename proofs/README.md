@@ -1,4 +1,3 @@
 # Proofs
 
-`containment.json` is deliberately absent until the containment tests pass against the current
-image. Schema and verifier: see [docs/requires.md](../docs/requires.md).
+`containment.json` is **retired** (JAM-350 follow-up) and is no longer required or checked by the gate. See [patches/retire-containment/README.md](../patches/retire-containment/README.md) and [docs/requires.md](../docs/requires.md).

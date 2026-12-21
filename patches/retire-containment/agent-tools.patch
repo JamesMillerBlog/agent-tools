@@ -1,0 +1,722 @@
+diff --git a/.github/workflows/requires-recheck.yml b/.github/workflows/requires-recheck.yml
+deleted file mode 100644
+index 2b0b73b..0000000
+--- a/.github/workflows/requires-recheck.yml
++++ /dev/null
+@@ -1,58 +0,0 @@
+-name: 'SDLC requires recheck'
+-
+-# Reusable. A PR does not re-trigger when agent-tools main changes, so a PR
+-# held by `<!-- sdlc:requires containment-proof -->` would stay red after the
+-# proof lands. The CALLER repo schedules this (plus workflow_dispatch); it
+-# re-runs the latest failed `sdlc` run of each open PR that declares a
+-# sdlc:requires marker, but only once `sdlc proof verify containment` passes.
+-# Re-running reads the same PR body as that run; a body edit already starts a
+-# fresh run via the `edited` trigger. Idempotent: passing runs are not re-run.
+-
+-on:
+-  workflow_call:
+-    inputs:
+-      workflow-name:
+-        description: 'Name of the caller gate workflow whose failed runs are re-run'
+-        type: string
+-        default: 'sdlc'
+-
+-permissions:
+-  contents: read
+-  actions: write
+-  pull-requests: read
+-
+-jobs:
+-  recheck:
+-    runs-on: ubuntu-latest
+-    timeout-minutes: 10
+-    steps:
+-      - name: 'Check out agent-tools main (public, no secrets)'
+-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+-        with:
+-          repository: JamesMillerBlog/agent-tools
+-          persist-credentials: false
+-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+-        with:
+-          node-version: '22'
+-      - name: 'Re-run failed gates once the containment proof is met'
+-        env:
+-          GH_TOKEN: ${{ github.token }}
+-          REPO: ${{ github.repository }}
+-          WORKFLOW_NAME: ${{ inputs.workflow-name }}
+-        run: |
+-          set -euo pipefail
+-          if ! node bin/sdlc proof verify containment --json > /dev/null; then
+-            echo "containment-proof not met yet; nothing to re-run"
+-            exit 0
+-          fi
+-          gh pr list --repo "$REPO" --state open --limit 200 --json number,body,headRefOid \
+-            --jq '.[] | select(.body | test("sdlc:requires")) | "\(.number) \(.headRefOid)"' |
+-          while read -r number sha; do
+-            run_id=$(gh run list --repo "$REPO" --workflow "$WORKFLOW_NAME" --event pull_request \
+-              --commit "$sha" --limit 1 --json databaseId,conclusion \
+-              --jq '.[] | select(.conclusion == "failure") | .databaseId')
+-            if [ -n "$run_id" ]; then
+-              echo "re-running gate run $run_id for PR #$number"
+-              gh run rerun "$run_id" --repo "$REPO" --failed
+-            fi
+-          done
+diff --git a/.github/workflows/self-requires-recheck.yml b/.github/workflows/self-requires-recheck.yml
+deleted file mode 100644
+index 0b4c56c..0000000
+--- a/.github/workflows/self-requires-recheck.yml
++++ /dev/null
+@@ -1,18 +0,0 @@
+-name: 'sdlc requires recheck'
+-
+-on:
+-  schedule:
+-    - cron: '*/15 * * * *'
+-  push:
+-    branches: [main]
+-    paths: ['proofs/containment.json', 'image.lock']
+-  workflow_dispatch:
+-
+-permissions:
+-  contents: read
+-  actions: write
+-  pull-requests: read
+-
+-jobs:
+-  recheck:
+-    uses: ./.github/workflows/requires-recheck.yml
+diff --git a/patches/cp5/requires-recheck.yml.txt b/patches/cp5/requires-recheck.yml.txt
+deleted file mode 100644
+index 2b0b73b..0000000
+--- a/patches/cp5/requires-recheck.yml.txt
++++ /dev/null
+@@ -1,58 +0,0 @@
+-name: 'SDLC requires recheck'
+-
+-# Reusable. A PR does not re-trigger when agent-tools main changes, so a PR
+-# held by `<!-- sdlc:requires containment-proof -->` would stay red after the
+-# proof lands. The CALLER repo schedules this (plus workflow_dispatch); it
+-# re-runs the latest failed `sdlc` run of each open PR that declares a
+-# sdlc:requires marker, but only once `sdlc proof verify containment` passes.
+-# Re-running reads the same PR body as that run; a body edit already starts a
+-# fresh run via the `edited` trigger. Idempotent: passing runs are not re-run.
+-
+-on:
+-  workflow_call:
+-    inputs:
+-      workflow-name:
+-        description: 'Name of the caller gate workflow whose failed runs are re-run'
+-        type: string
+-        default: 'sdlc'
+-
+-permissions:
+-  contents: read
+-  actions: write
+-  pull-requests: read
+-
+-jobs:
+-  recheck:
+-    runs-on: ubuntu-latest
+-    timeout-minutes: 10
+-    steps:
+-      - name: 'Check out agent-tools main (public, no secrets)'
+-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+-        with:
+-          repository: JamesMillerBlog/agent-tools
+-          persist-credentials: false
+-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+-        with:
+-          node-version: '22'
+-      - name: 'Re-run failed gates once the containment proof is met'
+-        env:
+-          GH_TOKEN: ${{ github.token }}
+-          REPO: ${{ github.repository }}
+-          WORKFLOW_NAME: ${{ inputs.workflow-name }}
+-        run: |
+-          set -euo pipefail
+-          if ! node bin/sdlc proof verify containment --json > /dev/null; then
+-            echo "containment-proof not met yet; nothing to re-run"
+-            exit 0
+-          fi
+-          gh pr list --repo "$REPO" --state open --limit 200 --json number,body,headRefOid \
+-            --jq '.[] | select(.body | test("sdlc:requires")) | "\(.number) \(.headRefOid)"' |
+-          while read -r number sha; do
+-            run_id=$(gh run list --repo "$REPO" --workflow "$WORKFLOW_NAME" --event pull_request \
+-              --commit "$sha" --limit 1 --json databaseId,conclusion \
+-              --jq '.[] | select(.conclusion == "failure") | .databaseId')
+-            if [ -n "$run_id" ]; then
+-              echo "re-running gate run $run_id for PR #$number"
+-              gh run rerun "$run_id" --repo "$REPO" --failed
+-            fi
+-          done
+diff --git a/patches/cp5/self-requires-recheck.yml.txt b/patches/cp5/self-requires-recheck.yml.txt
+deleted file mode 100644
+index 0b4c56c..0000000
+--- a/patches/cp5/self-requires-recheck.yml.txt
++++ /dev/null
+@@ -1,18 +0,0 @@
+-name: 'sdlc requires recheck'
+-
+-on:
+-  schedule:
+-    - cron: '*/15 * * * *'
+-  push:
+-    branches: [main]
+-    paths: ['proofs/containment.json', 'image.lock']
+-  workflow_dispatch:
+-
+-permissions:
+-  contents: read
+-  actions: write
+-  pull-requests: read
+-
+-jobs:
+-  recheck:
+-    uses: ./.github/workflows/requires-recheck.yml
+diff --git a/patches/proof-layout/gate.patch b/patches/proof-layout/gate.patch
+index 6d7906f..51400c7 100644
+--- a/patches/proof-layout/gate.patch
++++ b/patches/proof-layout/gate.patch
+@@ -2,15 +2,14 @@ diff --git a/src/commands/ci.js b/src/commands/ci.js
+ index a625404..c6a9715 100644
+ --- a/src/commands/ci.js
+ +++ b/src/commands/ci.js
+-@@ -9,6 +9,7 @@ import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
++@@ -9,5 +9,6 @@ import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
+  import { checkBody } from '../lib/pr-body.js'
+- import { evaluateRequires, parseRequires } from '../lib/requires.js'
+  import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
+ +import { proofLayoutCheck } from '../lib/proof-layout-gate.js'
+  
+  const exec = promisify(execFile)
+  
+-@@ -209,8 +210,9 @@ async function bodyCheck(context) {
++@@ -190,8 +191,9 @@ async function bodyCheck(context) {
+   * S0 marker semantics: exact v1 literal anywhere in body; duplicates harmless.
+   * @param {string[]} args
+   * @param {import('../cli.js').CommandContext} context
+@@ -21,9 +20,8 @@ index a625404..c6a9715 100644
+    if (args.length !== 1 || args[0] !== 'gate') return failure('usage: sdlc ci gate [--json]', 2)
+    /** @type {{name: string, status: string, message: string}[]} */
+    const checks = []
+-@@ -231,6 +233,7 @@ export async function run(args, context) {
++@@ -212,5 +215,6 @@ export async function run(args, context) {
+    checks.push(await secretsCheck(context))
+-   checks.push(...await requiresChecks(context))
+    checks.push(await bodyCheck(context))
+ +  checks.push(await proofLayoutCheck(context, /** @type {any} */ (dependencies.layout)))
+  
+diff --git a/src/cli.js b/src/cli.js
+index 7760f3e..b3f8788 100644
+--- a/src/cli.js
++++ b/src/cli.js
+@@ -54,7 +54,7 @@ export const commands = [
+   {
+     name: "proof",
+     slice: "S0",
+-    description: "Record and verify requirement proofs; verify containment",
++    description: "Record and verify requirement proofs",
+   },
+   {
+     name: "status",
+diff --git a/src/commands/ci.js b/src/commands/ci.js
+index a625404..6cc951d 100644
+--- a/src/commands/ci.js
++++ b/src/commands/ci.js
+@@ -7,7 +7,6 @@ import { failure, success } from '../lib/json.js'
+ import { loadAnchor, verifyAttestation } from '../lib/attest.js'
+ import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
+ import { checkBody } from '../lib/pr-body.js'
+-import { evaluateRequires, parseRequires } from '../lib/requires.js'
+ import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
+ 
+ const exec = promisify(execFile)
+@@ -168,24 +167,6 @@ async function attestationCheck(context) {
+   }
+ }
+ 
+-/**
+- * `<!-- sdlc:requires NAME -->` markers in the PR body block the gate until each
+- * named dependency is met. No markers: skipped. Unreadable event: the pr-marker
+- * check already fails, so this stays a skip rather than a duplicate failure.
+- * @param {import('../cli.js').CommandContext} context
+- * @returns {Promise<{name: string, status: string, message: string}[]>}
+- */
+-async function requiresChecks(context) {
+-  let body = ''
+-  try {
+-    const value = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request?.body
+-    if (typeof value === 'string') body = value
+-  } catch { /* pr-marker reports it */ }
+-  const names = parseRequires(body)
+-  if (!names.length) return [{ name: 'requires', status: 'skip', message: 'no sdlc:requires dependencies declared' }]
+-  return evaluateRequires(names)
+-}
+-
+ /**
+  * Summary, Verification and Risks must hold real text (see src/lib/pr-body.js).
+  * An unreadable event or non-string body is the pr-marker check's failure, so skip here.
+@@ -229,7 +210,6 @@ export async function run(args, context) {
+ 
+   checks.push(await attestationCheck(context))
+   checks.push(await secretsCheck(context))
+-  checks.push(...await requiresChecks(context))
+   checks.push(await bodyCheck(context))
+ 
+   const command = context.env.SDLC_TEST_COMMAND || ''
+diff --git a/src/commands/proof.js b/src/commands/proof.js
+index cb2ee82..a44202a 100644
+--- a/src/commands/proof.js
++++ b/src/commands/proof.js
+@@ -3,7 +3,6 @@ import { readFile, realpath } from "node:fs/promises";
+ import { join } from "node:path";
+ import { tmpdir } from "node:os";
+ import { failure, success } from "../lib/json.js";
+-import { verifyContainment } from "../lib/proof.js";
+ import { loadAnchor } from "../lib/attest.js";
+ import {
+   bounded,
+@@ -109,10 +108,6 @@ function parseRun(args) {
+  * @param {string[]} args @param {import('../cli.js').CommandContext} context
+  * @param {any} [dependencies] */
+ export async function run(args, context, dependencies = {}) {
+-  if (args.length === 2 && args[0] === "verify" && args[1] === "containment") {
+-    const result = await verifyContainment();
+-    return result.met ? success(result) : failure(result.problems, 1, result);
+-  }
+   try {
+     const now = dependencies.now ?? Date.now;
+     const read = dependencies.readAttestFile ?? readFile;
+diff --git a/src/lib/proof.js b/src/lib/proof.js
+deleted file mode 100644
+index 0bf5770..0000000
+--- a/src/lib/proof.js
++++ /dev/null
+@@ -1,113 +0,0 @@
+-// @ts-check
+-
+-/**
+- * Containment proof: proofs/containment.json on the default branch of
+- * JamesMillerBlog/agent-tools. The repo is public, so raw.githubusercontent.com
+- * serves it with no token. Fixed origin and repo; HEAD resolves the default
+- * branch. Redirects are refused, bodies capped, requests time out.
+- */
+-const RAW = 'https://raw.githubusercontent.com/JamesMillerBlog/agent-tools/HEAD'
+-export const PROOF_URL = `${RAW}/proofs/containment.json`
+-export const LOCK_URL = `${RAW}/image.lock`
+-const MAX_BYTES = 64 * 1024
+-
+-export const LAYERS = ['launch', 'credentials', 'merge_backstop', 'detection']
+-const DIGEST = /^sha256:[0-9a-f]{64}$/
+-
+-/**
+- * Fetch text. Returns {status:'ok',text} | {status:'missing'} | {status:'error',message}.
+- * @param {typeof fetch} fetchImpl @param {string} url
+- * @returns {Promise<{status: 'ok', text: string} | {status: 'missing'} | {status: 'error', message: string}>}
+- */
+-async function fetchText(fetchImpl, url) {
+-  let response
+-  try {
+-    response = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { 'Cache-Control': 'no-cache' } })
+-  } catch { return { status: 'error', message: 'request failed' } }
+-  if (response.status === 404) return { status: 'missing' }
+-  if (!response.ok) return { status: 'error', message: `HTTP ${response.status}` }
+-  let text
+-  try { text = await response.text() } catch { return { status: 'error', message: 'unreadable response' } }
+-  if (text.length > MAX_BYTES) return { status: 'error', message: 'response too large' }
+-  return { status: 'ok', text }
+-}
+-
+-/**
+- * Schema (strict, unknown keys rejected):
+- * {schema: 1, image_digest: 'sha256:<64 hex>', test_commit: '<40-64 hex>', date: ISO date,
+- *  layers: {launch, credentials, merge_backstop, detection}: {status: 'pass'|'fail', evidence?: string}}
+- * @param {unknown} value @returns {string[]} problems, empty when valid
+- */
+-export function validateContainmentProof(value) {
+-  if (!value || typeof value !== 'object' || Array.isArray(value)) return ['proof must be a JSON object']
+-  const proof = /** @type {Record<string, any>} */ (value)
+-  const problems = []
+-  for (const key of Object.keys(proof)) {
+-    if (!['schema', 'image_digest', 'test_commit', 'date', 'layers'].includes(key)) problems.push(`unknown key ${key}`)
+-  }
+-  if (proof.schema !== 1) problems.push('schema must be 1')
+-  if (typeof proof.image_digest !== 'string' || !DIGEST.test(proof.image_digest)) problems.push('image_digest must be sha256:<64 hex>')
+-  if (typeof proof.test_commit !== 'string' || !/^[0-9a-f]{40,64}$/.test(proof.test_commit)) problems.push('test_commit must be a commit SHA')
+-  if (typeof proof.date !== 'string' || !/^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2}))?$/.test(proof.date) || Number.isNaN(Date.parse(proof.date))) {
+-    problems.push('date must be an ISO date')
+-  }
+-  const layers = proof.layers
+-  if (!layers || typeof layers !== 'object' || Array.isArray(layers)) {
+-    problems.push('layers must be an object')
+-  } else {
+-    for (const key of Object.keys(layers)) if (!LAYERS.includes(key)) problems.push(`unknown layer ${key}`)
+-    for (const name of LAYERS) {
+-      const layer = layers[name]
+-      if (!layer || typeof layer !== 'object' || Array.isArray(layer)) { problems.push(`layer ${name} missing`); continue }
+-      if (layer.status !== 'pass' && layer.status !== 'fail') problems.push(`layer ${name} status must be pass or fail`)
+-      if (layer.evidence !== undefined && (typeof layer.evidence !== 'string' || layer.evidence.length > 2000)) problems.push(`layer ${name} evidence must be a string up to 2000 chars`)
+-      for (const key of Object.keys(layer)) if (key !== 'status' && key !== 'evidence') problems.push(`layer ${name} has unknown key ${key}`)
+-    }
+-  }
+-  return problems
+-}
+-
+-/**
+- * @param {typeof fetch} [fetchImpl]
+- * @returns {Promise<{proof: 'containment', met: boolean, problems: string[], image_digest: string | null, lock_digest: string | null, layers: Record<string, string> | null}>}
+- */
+-export async function verifyContainment(fetchImpl = fetch) {
+-  /** @type {string[]} */
+-  const problems = []
+-  let imageDigest = null
+-  let lockDigest = null
+-  let layers = null
+-
+-  const lock = await fetchText(fetchImpl, LOCK_URL)
+-  if (lock.status !== 'ok') {
+-    problems.push(`cannot read image.lock on agent-tools main (${lock.status === 'missing' ? 'not found' : lock.message})`)
+-  } else {
+-    const match = /^digest:\s*(sha256:[0-9a-f]{64})\s*$/m.exec(lock.text)
+-    if (match) lockDigest = match[1]
+-    else problems.push('image.lock on agent-tools main has no valid digest')
+-  }
+-
+-  const file = await fetchText(fetchImpl, PROOF_URL)
+-  if (file.status === 'missing') {
+-    problems.push('proofs/containment.json not found on agent-tools main')
+-  } else if (file.status === 'error') {
+-    problems.push(`cannot read proofs/containment.json on agent-tools main (${file.message})`)
+-  } else {
+-    let parsed
+-    try { parsed = JSON.parse(file.text) } catch { problems.push('proofs/containment.json is not valid JSON') }
+-    if (parsed !== undefined) {
+-      const schemaProblems = validateContainmentProof(parsed)
+-      if (schemaProblems.length) {
+-        problems.push(...schemaProblems.map(problem => `proof schema: ${problem}`))
+-      } else {
+-        imageDigest = parsed.image_digest
+-        layers = Object.fromEntries(LAYERS.map(name => [name, parsed.layers[name].status]))
+-        for (const name of LAYERS) if (parsed.layers[name].status !== 'pass') problems.push(`layer ${name} is ${parsed.layers[name].status}, must be pass`)
+-        if (lockDigest && imageDigest !== lockDigest) {
+-          problems.push(`proof image_digest does not match the current image.lock digest (proof ${imageDigest}, lock ${lockDigest}); re-run the proof against the current image`)
+-        }
+-      }
+-    }
+-  }
+-  return { proof: 'containment', met: problems.length === 0, problems, image_digest: imageDigest, lock_digest: lockDigest, layers }
+-}
+diff --git a/src/lib/requires.js b/src/lib/requires.js
+deleted file mode 100644
+index 95c2c97..0000000
+--- a/src/lib/requires.js
++++ /dev/null
+@@ -1,50 +0,0 @@
+-// @ts-check
+-import { verifyContainment } from './proof.js'
+-
+-/**
+- * PR body markers: `<!-- sdlc:requires NAME [NAME...] -->`, repeatable. Anything
+- * between the keyword and `-->` is taken as names; an empty marker yields ''
+- * so it fails closed as an unknown dependency.
+- * @param {string} body @returns {string[]}
+- */
+-export function parseRequires(body) {
+-  const names = []
+-  for (const match of body.matchAll(/<!--\s*sdlc:requires(?![\w-])([^]*?)-->/g)) {
+-    const tokens = match[1].trim().split(/\s+/).filter(Boolean)
+-    for (const token of tokens.length ? tokens : ['']) if (!names.includes(token)) names.push(token)
+-  }
+-  return names
+-}
+-
+-/**
+- * Registry: dependency name -> how to decide it is met and what satisfies it.
+- * @type {Record<string, {satisfiedBy: string, check: (fetchImpl: typeof fetch) => Promise<{met: boolean, problems: string[]}>}>}
+- */
+-export const registry = {
+-  'containment-proof': {
+-    satisfiedBy: 'proofs/containment.json on agent-tools main with schema 1, all four layers pass, and image_digest equal to the current image.lock digest (check with: sdlc proof verify containment)',
+-    check: fetchImpl => verifyContainment(fetchImpl),
+-  },
+-}
+-
+-/**
+- * @param {string[]} names @param {typeof fetch} [fetchImpl]
+- * @returns {Promise<{name: string, status: string, message: string}[]>}
+- */
+-export async function evaluateRequires(names, fetchImpl = fetch) {
+-  return Promise.all(names.map(async name => {
+-    const checkName = `requires:${name}`
+-    const entry = Object.hasOwn(registry, name) ? registry[name] : undefined
+-    if (!entry) {
+-      return { name: checkName, status: 'fail', message: `unknown dependency "${name}" (known: ${Object.keys(registry).join(', ')}); failing closed` }
+-    }
+-    try {
+-      const result = await entry.check(fetchImpl)
+-      return result.met
+-        ? { name: checkName, status: 'pass', message: `dependency ${name} met` }
+-        : { name: checkName, status: 'fail', message: `dependency ${name} not met: ${result.problems.join('; ')}. Satisfied by: ${entry.satisfiedBy}` }
+-    } catch {
+-      return { name: checkName, status: 'fail', message: `dependency ${name} could not be checked; failing closed` }
+-    }
+-  }))
+-}
+diff --git a/test/ci.test.js b/test/ci.test.js
+index 7275d62..715b08d 100644
+--- a/test/ci.test.js
++++ b/test/ci.test.js
+@@ -80,8 +80,8 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
+     expect(result.exitCode).toBe(0)
+     expect(Object.keys(result.json)).toEqual(['ok', 'command', 'data', 'errors'])
+     expect(result.json).toMatchObject({ ok: true, command: 'ci', errors: [] })
+-    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'pass', 'pass', 'skip', 'pass', 'skip'])
+-    expect(result.json.data.checks.find((/** @type {{name: string}} */ check) => check.name === 'requires')).toMatchObject({ status: 'skip' })
++    expect(result.json.data.checks.map((/** @type {{status: string}} */ check) => check.status)).toEqual(['pass', 'pass', 'pass', 'pass', 'pass', 'pass', 'skip'])
++    expect(result.json.data.checks.find((/** @type {{name: string}} */ check) => check.name === 'requires')).toBeUndefined()
+     expect(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).toContain('| pr-marker | pass |')
+   })
+ 
+@@ -187,7 +187,7 @@ describe('REQ-CI-05, REQ-TOOLS-02 AC-2: S0 gate', () => {
+     expect(result.stdout.trim().split('\n')).toHaveLength(1)
+     expect(result.stderr).toBe('test output')
+     expect(await readFile(join(cwd, 'proof file'), 'utf8')).toBe('quoted value')
+-    expect(result.json.data.checks[6].status).toBe('pass')
++    expect(result.json.data.checks.find((/** @type {{name: string}} */ check) => check.name === 'tests')).toMatchObject({ status: 'pass' })
+   })
+ 
+   it.each([['exit 7', 'exited 7'], ['kill -TERM $$', 'terminated by SIGTERM']])('fails test command %s', async (command, message) => {
+diff --git a/test/golden/help-s0.txt b/test/golden/help-s0.txt
+index ad6b774..2814e1a 100644
+--- a/test/golden/help-s0.txt
++++ b/test/golden/help-s0.txt
+@@ -9,7 +9,7 @@ Shipped in S0:
+   attest       Manage the container attestation CA (host)
+   ci           Run the CI gate
+   privacy      Scan for secrets and private terms
+-  proof        Record and verify requirement proofs; verify containment
++  proof        Record and verify requirement proofs
+   status       Show version, config and image digest
+   skills       Link agent skills from skills/manifest.yaml
+ 
+diff --git a/test/requires.test.js b/test/requires.test.js
+deleted file mode 100644
+index 7a588f4..0000000
+--- a/test/requires.test.js
++++ /dev/null
+@@ -1,214 +0,0 @@
+-// @ts-check
+-import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises'
+-import { tmpdir } from 'node:os'
+-import { join } from 'node:path'
+-import { execFileSync } from 'node:child_process'
+-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+-import { runCli } from '../src/cli.js'
+-import { parseRequires, evaluateRequires } from '../src/lib/requires.js'
+-import { APP_LOGIN, createAttestation, generateKeyPair, issueCert } from '../src/lib/attest.js'
+-import { validateContainmentProof, verifyContainment } from '../src/lib/proof.js'
+-import { goodBody, goodSections, sectionArgs } from './fixtures/pr-body.js'
+-
+-const digest = `sha256:${'a'.repeat(64)}`
+-const layer = { status: 'pass', evidence: 'ok' }
+-const goodProof = () => ({
+-  schema: 1, image_digest: digest, test_commit: 'b'.repeat(40), date: '2026-12-19',
+-  layers: { launch: layer, credentials: layer, merge_backstop: layer, detection: layer },
+-})
+-const PROOF_URL = 'https://raw.githubusercontent.com/JamesMillerBlog/agent-tools/HEAD/proofs/containment.json'
+-const LOCK_URL = 'https://raw.githubusercontent.com/JamesMillerBlog/agent-tools/HEAD/image.lock'
+-
+-/** @param {Record<string, {status?: number, body?: string} | 'throw'>} routes */
+-function fakeFetch(routes) {
+-  return vi.fn(async (/** @type {string} */ url) => {
+-    const route = routes[url]
+-    if (!route || route === 'throw') throw new Error('network')
+-    const status = route.status ?? 200
+-    return new Response(status === 200 ? route.body ?? '' : 'x', { status })
+-  })
+-}
+-const okRoutes = () => ({
+-  [PROOF_URL]: { body: JSON.stringify(goodProof()) },
+-  [LOCK_URL]: { body: `digest: ${digest}\n` },
+-})
+-
+-describe('parseRequires', () => {
+-  it('returns nothing without markers', () => {
+-    expect(parseRequires('Summary\n<!-- sdlc:pr v1 -->')).toEqual([])
+-  })
+-  it('collects multiple markers, de-duplicated, order kept', () => {
+-    expect(parseRequires('<!-- sdlc:requires containment-proof -->\n<!--sdlc:requires other-thing  containment-proof-->'))
+-      .toEqual(['containment-proof', 'other-thing'])
+-  })
+-  it('reports an empty marker as an empty name (fails closed later)', () => {
+-    expect(parseRequires('<!-- sdlc:requires -->')).toEqual([''])
+-  })
+-})
+-
+-describe('validateContainmentProof', () => {
+-  it('accepts a good proof', () => expect(validateContainmentProof(goodProof())).toEqual([]))
+-  it.each([
+-    ['non-object', null], ['array', []], ['wrong schema', { ...goodProof(), schema: 2 }],
+-    ['bad digest', { ...goodProof(), image_digest: 'sha256:xyz' }],
+-    ['bad commit', { ...goodProof(), test_commit: 'nope' }],
+-    ['bad date', { ...goodProof(), date: 'yesterday' }],
+-    ['extra key', { ...goodProof(), extra: 1 }],
+-    ['missing layer', { ...goodProof(), layers: { launch: layer } }],
+-    ['extra layer', { ...goodProof(), layers: { ...goodProof().layers, bonus: layer } }],
+-    ['bad status', { ...goodProof(), layers: { ...goodProof().layers, launch: { status: 'maybe' } } }],
+-    ['bad evidence', { ...goodProof(), layers: { ...goodProof().layers, launch: { status: 'pass', evidence: 5 } } }],
+-  ])('rejects %s', (_name, value) => expect(validateContainmentProof(value).length).toBeGreaterThan(0))
+-  it('accepts a layer without evidence', () => {
+-    const proof = goodProof(); proof.layers.launch = { status: 'pass' }
+-    expect(validateContainmentProof(proof)).toEqual([])
+-  })
+-})
+-
+-describe('verifyContainment', () => {
+-  it('met when proof valid, all pass and digest matches lock', async () => {
+-    const result = await verifyContainment(fakeFetch(okRoutes()))
+-    expect(result).toMatchObject({ met: true, problems: [], image_digest: digest, lock_digest: digest })
+-  })
+-  it('not met when proof file absent on main', async () => {
+-    const routes = { ...okRoutes(), [PROOF_URL]: { status: 404 } }
+-    const result = await verifyContainment(fakeFetch(routes))
+-    expect(result.met).toBe(false)
+-    expect(result.problems[0]).toContain('proofs/containment.json not found')
+-  })
+-  it('not met when a layer fails', async () => {
+-    const proof = goodProof(); proof.layers.detection = { status: 'fail', evidence: 'x' }
+-    const result = await verifyContainment(fakeFetch({ ...okRoutes(), [PROOF_URL]: { body: JSON.stringify(proof) } }))
+-    expect(result.met).toBe(false)
+-    expect(result.problems.join()).toContain('detection')
+-  })
+-  it('not met on stale digest', async () => {
+-    const result = await verifyContainment(fakeFetch({ ...okRoutes(), [LOCK_URL]: { body: `digest: sha256:${'c'.repeat(64)}\n` } }))
+-    expect(result.met).toBe(false)
+-    expect(result.problems.join()).toContain('does not match')
+-  })
+-  it.each(['not json', '{"schema":1}'])('not met on bad proof %j', async body => {
+-    expect((await verifyContainment(fakeFetch({ ...okRoutes(), [PROOF_URL]: { body } }))).met).toBe(false)
+-  })
+-  it('fails closed on network error and on bad image.lock', async () => {
+-    expect((await verifyContainment(fakeFetch({ ...okRoutes(), [PROOF_URL]: 'throw' }))).met).toBe(false)
+-    expect((await verifyContainment(fakeFetch({ ...okRoutes(), [LOCK_URL]: { body: 'digest:\n' } }))).met).toBe(false)
+-    expect((await verifyContainment(fakeFetch({ ...okRoutes(), [LOCK_URL]: { status: 500 } }))).met).toBe(false)
+-  })
+-  it('never follows redirects and has a size cap', async () => {
+-    const fetchImpl = fakeFetch({ ...okRoutes(), [PROOF_URL]: { body: 'x'.repeat(200_000) } })
+-    expect((await verifyContainment(fetchImpl)).met).toBe(false)
+-    expect(fetchImpl.mock.calls[0][1]).toMatchObject({ redirect: 'error' })
+-  })
+-})
+-
+-describe('evaluateRequires', () => {
+-  it('unknown dependency fails closed', async () => {
+-    const [check] = await evaluateRequires(['mystery'], fakeFetch({}))
+-    expect(check).toMatchObject({ name: 'requires:mystery', status: 'fail' })
+-    expect(check.message).toContain('unknown dependency')
+-  })
+-  it('names the dependency and what satisfies it when unmet', async () => {
+-    const [check] = await evaluateRequires(['containment-proof'], fakeFetch({ ...okRoutes(), [PROOF_URL]: { status: 404 } }))
+-    expect(check.status).toBe('fail')
+-    expect(check.message).toContain('containment-proof')
+-    expect(check.message).toContain('proofs/containment.json')
+-  })
+-  it('passes when met', async () => {
+-    expect((await evaluateRequires(['containment-proof'], fakeFetch(okRoutes())))[0].status).toBe('pass')
+-  })
+-})
+-
+-describe('sdlc proof verify containment', () => {
+-  /** @param {string[]} args */
+-  async function invoke(args) {
+-    let stdout = ''
+-    const exitCode = await runCli(args, { stdout: t => { stdout += t }, stderr: () => {} })
+-    return { exitCode, json: JSON.parse(stdout) }
+-  }
+-  afterEach(() => vi.unstubAllGlobals())
+-  it('exit 0 and JSON when met', async () => {
+-    vi.stubGlobal('fetch', fakeFetch(okRoutes()))
+-    const { exitCode, json } = await invoke(['proof', 'verify', 'containment', '--json'])
+-    expect(exitCode).toBe(0)
+-    expect(json).toMatchObject({ ok: true, command: 'proof', data: { proof: 'containment', met: true } })
+-  })
+-  it('exit 1 when not met', async () => {
+-    vi.stubGlobal('fetch', fakeFetch({ ...okRoutes(), [PROOF_URL]: { status: 404 } }))
+-    const { exitCode, json } = await invoke(['proof', 'verify', 'containment', '--json'])
+-    expect(exitCode).toBe(1)
+-    expect(json.data.met).toBe(false)
+-  })
+-  it.each([[['proof']], [['proof', 'verify']], [['proof', 'verify', 'other']], [['proof', 'verify', 'containment', 'x']]])('exit 2 on usage %j', async args => {
+-    expect((await invoke([...args, '--json'])).exitCode).toBe(2)
+-  })
+-})
+-
+-// Trust anchor is baked into the image in production; tests inject their own CA.
+-const ca = generateKeyPair()
+-const container = generateKeyPair()
+-vi.mock('../src/lib/attest.js', async importOriginal => ({ ...await importOriginal(), loadAnchor: async () => ca.publicB64 }))
+-/** @param {string} head */
+-function attest(head) {
+-  const cert = issueCert({ caPem: ca.privatePem, repo: 'owner/repo', cid: 'd'.repeat(64), pub: container.publicB64, now: Date.now() })
+-  return createAttestation({ keyPem: container.privatePem, cert, repo: 'owner/repo', head })
+-}
+-
+-describe('gate requires check', () => {
+-  /** @type {string} */ let cwd
+-  /** @type {NodeJS.ProcessEnv} */ let env
+-  /** @param {string} body */
+-  async function gate(body) {
+-    const git = (/** @type {string[]} */ ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...a], { cwd, encoding: 'utf8' }).trim()
+-    const base = git('rev-parse', 'HEAD~1')
+-    const head = git('rev-parse', 'HEAD')
+-    await writeFile(env.GITHUB_EVENT_PATH ?? '', JSON.stringify({ pull_request: { title: 'feat: x', body: `${body}\n${attest(head)}\n`, user: { login: APP_LOGIN }, updated_at: new Date().toISOString(), base: { sha: base, repo: { full_name: 'owner/repo' } }, head: { sha: head } } }))
+-    let stdout = ''
+-    const exitCode = await runCli(['ci', 'gate', '--json'], { cwd, env, stdout: t => { stdout += t }, stderr: () => {} })
+-    return { exitCode, json: JSON.parse(stdout) }
+-  }
+-  beforeEach(async () => {
+-    cwd = await mkdtemp(join(tmpdir(), 'sdlc-req-'))
+-    await mkdir(join(cwd, '.sdlc'))
+-    await writeFile(join(cwd, '.sdlc/protected-paths'), '.sdlc/**\n')
+-    env = { PATH: process.env.PATH, GITHUB_EVENT_PATH: join(cwd, 'event.json') }
+-    const git = (/** @type {string[]} */ ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...a], { cwd })
+-    git('init', '-q'); await writeFile(join(cwd, 'a'), 'a'); git('add', 'a', '.sdlc/protected-paths'); git('commit', '-qm', 'base')
+-    await writeFile(join(cwd, 'b'), 'b'); git('add', 'b'); git('commit', '-qm', 'feat: x')
+-  })
+-  afterEach(async () => { vi.unstubAllGlobals(); await rm(cwd, { recursive: true, force: true }) })
+-  /** @param {any} json @param {string} name */
+-  const find = (json, name) => json.data.checks.find((/** @type {any} */ c) => c.name === name)
+-
+-  it('skips when no marker and never touches the network', async () => {
+-    const fetchMock = fakeFetch({}); vi.stubGlobal('fetch', fetchMock)
+-    const { exitCode, json } = await gate(goodBody)
+-    expect(exitCode).toBe(0)
+-    expect(find(json, 'requires').status).toBe('skip')
+-    expect(fetchMock).not.toHaveBeenCalled()
+-  })
+-  it('fails while the dependency is unmet, naming it', async () => {
+-    vi.stubGlobal('fetch', fakeFetch({ ...okRoutes(), [PROOF_URL]: { status: 404 } }))
+-    const { exitCode, json } = await gate(`${goodBody}\n<!-- sdlc:requires containment-proof -->`)
+-    expect(exitCode).toBe(1)
+-    expect(json.errors.join()).toContain('requires:containment-proof')
+-  })
+-  it('passes once the proof is met', async () => {
+-    vi.stubGlobal('fetch', fakeFetch(okRoutes()))
+-    const { exitCode, json } = await gate(`${goodBody}\n<!-- sdlc:requires containment-proof -->`)
+-    expect(exitCode).toBe(0)
+-    expect(find(json, 'requires:containment-proof').status).toBe('pass')
+-  })
+-  it('fails closed on unknown dependency', async () => {
+-    vi.stubGlobal('fetch', fakeFetch({}))
+-    const { exitCode } = await gate(`${goodBody}\n<!-- sdlc:requires nonsense -->`)
+-    expect(exitCode).toBe(1)
+-  })
+-})
+-
+-describe('requires-recheck workflow', () => {
+-  it('exists, is scheduled/dispatchable and reusable', async () => {
+-    const text = await readFile(new URL('../patches/cp5/requires-recheck.yml.txt', import.meta.url), 'utf8')
+-    for (const needle of ['workflow_call', 'actions: write', 'sdlc proof verify containment', 'gh run rerun']) expect(text).toContain(needle)
+-  })
+-})

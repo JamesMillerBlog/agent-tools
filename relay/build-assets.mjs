@@ -13,6 +13,8 @@ const names = [
   "style.css",
   "challenge.js",
   "grant.js",
+  "contract.js",
+  "contract-format.js",
 ];
 
 export async function buildAssets({
@@ -35,7 +37,16 @@ export async function buildAssets({
     );
   }
   for (const name of names) {
-    let text = await readFile(new URL(name, source), "utf8");
+    const input =
+      name === "contract-format.js"
+        ? new URL("../src/lib/contract-format.js", import.meta.url)
+        : new URL(name, source);
+    let text = await readFile(input, "utf8");
+    if (name === "contract.js")
+      text = text.replace(
+        "'../src/lib/contract-format.js'",
+        "'./contract-format.js'",
+      );
     if (name.endsWith(".html")) {
       const meta =
         /<meta http-equiv="Content-Security-Policy" content="[^"]*">/g;

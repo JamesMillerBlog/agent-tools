@@ -1,0 +1,18 @@
+import { appendFile } from "node:fs/promises";
+import { runContractGate } from "../../src/lib/contract-gate.js";
+
+const result = await runContractGate({ env: process.env });
+const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+if (summaryPath) {
+  const rows = result.checks
+    .map((check) => `| ${check.name} | ${check.status} | ${check.message.replace(/[\r\n|]/g, " ")} |`)
+    .join("\n");
+  await appendFile(
+    summaryPath,
+    `### SDLC contract gate\n\n| Check | Status | Message |\n| --- | --- | --- |\n${rows}\n`,
+  );
+}
+for (const check of result.checks) {
+  console.log(`${check.status.toUpperCase()} ${check.name}: ${check.message}`);
+}
+process.exitCode = result.exitCode;

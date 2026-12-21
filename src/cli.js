@@ -16,6 +16,12 @@ import { envelope, failure, isCommandResult, success } from "./lib/json.js";
 
 export const commands = [
   {
+    name: "prework",
+    slice: "S0",
+    description:
+      "Validate a Linear proof contract and request passkey approval",
+  },
+  {
     name: "pr",
     slice: "S0",
     description: "Open a pull request and shepherd it to ready",

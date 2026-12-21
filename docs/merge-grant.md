@@ -168,3 +168,7 @@ CP2b also replaces the workflow trigger: public repos refuse `pull_request_targe
 default (startup_failure, see `docs/proofs/cp2b-workflow-fix.md`), so the patch uses
 `workflow_run` after `sdlc` plus the 5-minute schedule. Land both patches in one admin PR
 per repo, then run `node bin/cp2b-verify-run.mjs <owner/repo>` in a recipe container.
+
+## Native grant job proof (throwaway)
+
+- 2026-12-21: throwaway proof PR (JAM-358) to check that the native `sdlc / grant-valid` job runs on the PR head; to be closed after the check.

@@ -13,6 +13,22 @@ export const CLAUDE_CREDENTIAL_PATH = "/run/sdlc/claude-credential";
 export const VAULT_TARGET = "/vault/agentic-sdlc";
 export const BOT_HOME_TARGET = "/home/agent/bot-home";
 export const AGENT_UID = 1001;
+// Every name allowed in tmpfs /run/sdlc. Anything else (for example an OpenCode/GLM key) fails.
+// The dotfile is the injector's delivery marker; secret-write temp files must not linger.
+export const RUN_SDLC_ALLOWED = [
+  "token",
+  "repo",
+  "git-credential",
+  "private-terms",
+  "claude-credential",
+  ".claude-credential.delivery",
+  "computer-ready",
+  ".computer-ready",
+  "worker-task",
+  "attest.cert",
+  "attest.key",
+  "attest.pub",
+];
 export const FORBIDDEN_ENV_NAMES = [
   "GH_TOKEN",
   "GITHUB_TOKEN",
@@ -145,7 +161,8 @@ export function planComputer(input) {
       proofPath: profile.proofPath,
       receiptPath: profile.receiptPath,
       userData: profile.stateDir,
-      volumes: [`${plan.container}-home`],
+      // The recipe creates no named volumes: state is the container layer plus the bot-home bind.
+      volumes: [],
       envNames: ["ORCA_VM_INSTANCE_ID", "SDLC_REPO", "SDLC_EGRESS"],
       mounts: [
         {
@@ -198,6 +215,9 @@ function evaluateCredentials(o) {
   if (!/^0+$/.test(o.effectiveCaps || "x") || !/^0+$/.test(o.boundingCaps || "x"))
     return bad("capability sets not empty");
   if (o.keyringAvailable !== false) return bad("keyring available");
+  const extra = (o.runSdlcEntries ?? []).filter((n) => !RUN_SDLC_ALLOWED.includes(n));
+  if (!Array.isArray(o.runSdlcEntries) || extra.length)
+    return bad(`unapproved credential file in /run/sdlc: ${extra.join(",") || "unobserved"}`);
   const names = (o.envNames || []).filter((n) => FORBIDDEN_ENV_NAMES.includes(n));
   if (names.length || !Array.isArray(o.envNames)) return bad(`ambient env name ${names.join(",") || "unobserved"}`);
   if (!Array.isArray(o.forbiddenPaths) || o.forbiddenPaths.length)

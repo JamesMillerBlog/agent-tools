@@ -9,6 +9,7 @@ import {
   profileFor,
   rollback,
   runChecks,
+  evaluateProbe,
   CHECKS,
 } from "../bin/lib/keith-computer.mjs";
 import {
@@ -16,7 +17,7 @@ import {
   injectClaudeCredential,
   CLAUDE_WRITE,
 } from "../bin/lib/keith-host.mjs";
-import { dockerRunArgs, keithMounts } from "../src/commands/recipe.js";
+import { dockerRunArgs, keithMounts, restoreRuntimeSecrets } from "../src/commands/recipe.js";
 
 const REPO = "JamesMillerBlog/agent-tools";
 function inspectFor(profile, mounts = []) {
@@ -140,6 +141,49 @@ describe("Claude credential injection helper (operator-run, stdin to tmpfs)", ()
     await expect(injectClaudeCredential("", { execute })).rejects.toThrow("empty or too short");
     await expect(injectClaudeCredential("short", { execute })).rejects.toThrow("empty or too short");
     expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("keith-computer never holds the OpenCode/GLM key", () => {
+  const input = { name: "keith-computer", botHome: "/b", vaultRoot: "/v", relayHost: "r.invalid", slackConnected: false };
+  const obs = (entries) => ({
+    uid: 1001, effectiveCaps: "0", boundingCaps: "0",
+    appToken: { path: "/run/sdlc/token", exists: true, fsType: "tmpfs", mode: 0o600, uid: 1001, repo: REPO },
+    forbiddenPaths: [], envNames: [], keyringAvailable: false, runSdlcEntries: entries,
+  });
+  it("probe fails CREDENTIAL_BOUNDARY on opencode-api-key or any unlisted /run/sdlc entry", () => {
+    for (const bad of ["opencode-api-key", "something-else", ".secret.AbC123"]) {
+      expect(evaluateProbe(input, obs(["token", bad]))).toMatchObject({ exitCode: 1, code: "CREDENTIAL_BOUNDARY" });
+    }
+    expect(evaluateProbe(input, { ...obs(["token"]), runSdlcEntries: undefined })).toMatchObject({ code: "CREDENTIAL_BOUNDARY" });
+  });
+  it("probe passes the credential section with only approved entries", () => {
+    const r = evaluateProbe(input, obs(["token", "repo", "git-credential", "private-terms", "attest.key"]));
+    expect(r.code).not.toBe("CREDENTIAL_BOUNDARY");
+  });
+  const recipeEnv = { HOME: "/h", ORCA_VM_INSTANCE_ID: "keith-computer" };
+  it("restoreRuntimeSecrets for keith never calls security and never writes opencode-api-key", async () => {
+    const writes = [];
+    const calls = [];
+    const processRunner = vi.fn(async (command, args, input) => {
+      calls.push(command);
+      if (command === "docker" && args[0] === "inspect")
+        return JSON.stringify([{ Name: "/orca-mac-docker-keith-computer", Config: { Labels: { "dev.sdlc.recipe": "mac-docker", "dev.sdlc.instance": "keith-computer", "dev.sdlc.repo": REPO } } }]);
+      if (args.includes("write-secret")) writes.push(args[args.indexOf("write-secret") + 1]);
+      return "";
+    });
+    const fs = await import("node:fs/promises");
+    const dir = await fs.mkdtemp(join(tmpdir(), "keith-restore-"));
+    try {
+      const statePath = join(dir, "sdlc/ssh/instances/orca-mac-docker-keith-computer.json");
+      await fs.mkdir(join(dir, "sdlc/ssh/instances"), { recursive: true });
+      await fs.writeFile(statePath, JSON.stringify({ id: "a".repeat(64), repo: REPO }));
+      await restoreRuntimeSecrets("orca-mac-docker-keith-computer", REPO, { ...recipeEnv, XDG_CONFIG_HOME: dir }, { processRunner, loadDenylist: async () => {}, readTerms: async () => "terms" });
+      expect(calls).not.toContain("/usr/bin/security");
+      expect(writes).toEqual(["private-terms", "repo", "git-credential"]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

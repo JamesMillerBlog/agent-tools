@@ -118,6 +118,7 @@ function fixture() {
       repo: "JamesMillerBlog/agent-tools",
     },
     forbiddenPaths: [],
+    runSdlcEntries: ["token", "repo", "git-credential", "private-terms"],
     envNames: [],
     keyringAvailable: false,
     claudeCredential: {

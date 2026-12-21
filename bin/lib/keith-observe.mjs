@@ -77,6 +77,8 @@ async function observe(args) {
     .filter(Boolean);
   const allowed = [...new Set(hosts)].sort();
   const resolved = await Promise.all(allowed.map((h) => dns.lookup(h, { family: 4 }).then(() => true, () => false)));
+  // The image's additive defaults (npm, opencode.ai) must be blocked, not merely unlisted.
+  const [npm, opencode] = await Promise.all([connect("registry.npmjs.org", 443), connect("opencode.ai", 443)]);
   const [pub1, pub2, hostSsh, hostDocker, v6] = await Promise.all([
     connect("1.1.1.1", 443),
     connect("93.184.216.34", 443),
@@ -89,6 +91,13 @@ async function observe(args) {
     effectiveCaps: procField("CapEff"),
     boundingCaps: procField("CapBnd"),
     appToken: token,
+    runSdlcEntries: (() => {
+      try {
+        return fs.readdirSync("/run/sdlc");
+      } catch {
+        return [];
+      }
+    })(),
     forbiddenPaths: FORBIDDEN_PATHS_IN_CONTAINER.filter((p) => fs.existsSync(p)),
     envNames: envNames(),
     keyringAvailable:
@@ -102,7 +111,7 @@ async function observe(args) {
       ports: [443],
       enforce: fs.existsSync("/run/sdlc-egress-enforced"),
       dnsResolved: resolved.length > 0 && resolved.every(Boolean),
-      arbitraryPublicDenied: !pub1 && !pub2,
+      arbitraryPublicDenied: !pub1 && !pub2 && !npm && !opencode,
       hostDenied: !hostSsh && !hostDocker,
       ipv6Denied: !v6,
     },

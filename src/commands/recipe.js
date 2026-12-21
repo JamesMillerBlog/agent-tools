@@ -105,6 +105,7 @@ export const MEMORY_LIMIT = "4g";
 /** Only public SSH key is in container env; credentials never enter docker argv. */
 /** Exact host binds, only for the keith-computer instance and only when both host paths are
  * supplied. Anything else keeps the zero-bind rule. Returns [] for every other instance. */
+const KEITH_INSTANCE = "keith-computer";
 export const KEITH_VAULT_TARGET = "/vault/agentic-sdlc";
 export const KEITH_BOT_HOME_TARGET = "/home/agent/bot-home";
 export function keithMounts(env) {
@@ -364,20 +365,24 @@ async function create(env, dependencies, stderr) {
   let token;
   let opencode;
   let privateTerms;
+  const noProviderKey = config.instance === KEITH_INSTANCE;
   if (!publicOnly) {
     // Validate permissions/content before minting credentials. Never log contents.
     await loadDenylist(env);
     privateTerms = await readFile(denylistPath(env), "utf8");
     token = await (dependencies.mint || mintInstallationToken)(repo, { env });
-    opencode = (
-      await execute("/usr/bin/security", [
-        "find-generic-password",
-        "-s",
-        "sdlc-opencode-api-key",
-        "-w",
-      ])
-    ).trim();
-    if (!opencode) throw new RecipeError("OpenCode key missing from Keychain");
+    // keith-computer is never given the OpenCode/GLM key: its only credential is the app token.
+    if (!noProviderKey) {
+      opencode = (
+        await execute("/usr/bin/security", [
+          "find-generic-password",
+          "-s",
+          "sdlc-opencode-api-key",
+          "-w",
+        ])
+      ).trim();
+      if (!opencode) throw new RecipeError("OpenCode key missing from Keychain");
+    }
   }
   await mkdir(config.sshDir, { recursive: true, mode: 0o700 });
   try {
@@ -517,20 +522,21 @@ async function create(env, dependencies, stderr) {
         ["exec", "-i", id, "sh", "-c", SECRET_WRITE, "write-secret", "token"],
         token.token,
       );
-      await execute(
-        "docker",
-        [
-          "exec",
-          "-i",
-          id,
-          "sh",
-          "-c",
-          SECRET_WRITE,
-          "write-secret",
-          "opencode-api-key",
-        ],
-        opencode,
-      );
+      if (!noProviderKey)
+        await execute(
+          "docker",
+          [
+            "exec",
+            "-i",
+            id,
+            "sh",
+            "-c",
+            SECRET_WRITE,
+            "write-secret",
+            "opencode-api-key",
+          ],
+          opencode,
+        );
       await execute(
         "docker",
         [
@@ -634,7 +640,7 @@ async function create(env, dependencies, stderr) {
       "-c",
       "rm -f /run/sdlc/askpass /home/agent/.sdlc-askpass",
     ]);
-    if (token) await configureAgentProvider(id, execute);
+    if (token && !noProviderKey) await configureAgentProvider(id, execute);
     await execute("ssh", [
       "-o",
       "BatchMode=yes",
@@ -793,18 +799,21 @@ export async function restoreRuntimeSecrets(
     denylistPath(env),
     "utf8",
   );
-  const key = (
-    await execute("/usr/bin/security", [
-      "find-generic-password",
-      "-s",
-      "sdlc-opencode-api-key",
-      "-w",
-    ])
-  ).trim();
-  if (!key) throw new RecipeError("OpenCode key missing from Keychain");
+  const noProviderKey = config.instance === KEITH_INSTANCE;
+  const key = noProviderKey
+    ? undefined
+    : (
+        await execute("/usr/bin/security", [
+          "find-generic-password",
+          "-s",
+          "sdlc-opencode-api-key",
+          "-w",
+        ])
+      ).trim();
+  if (!noProviderKey && !key) throw new RecipeError("OpenCode key missing from Keychain");
   for (const [name, value] of [
     ["private-terms", terms],
-    ["opencode-api-key", key],
+    ...(noProviderKey ? [] : [["opencode-api-key", key]]),
     ["repo", repo],
     ["git-credential", HELPER],
   ]) {

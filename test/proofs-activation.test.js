@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { mkdtemp, cp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { loadEnrollment, snapshotDigest } from '../src/lib/proof-transport.js'
 
 const ROOT = new URL('../', import.meta.url).pathname
@@ -69,11 +70,17 @@ describe('proof activation bundle', () => {
     const policy = JSON.parse(text)
     expect(Object.keys(policy).sort()).toEqual(['tickets', 'v'])
     expect(Object.keys(policy.tickets).sort()).toEqual(['JAM-358', 'JAM-359'])
-    for (const [ticket, path, pattern, count] of [
-      ['JAM-359', 'docs/proofs-design.md', /REQ-PROOF-([1-7]): ([\s\S]*?)(?=\nREQ-PROOF-|\n\n)/g, 7],
-      ['JAM-358', 'docs/keith-computer-design.md', /## \d\. [^\n]*\((REQ-KEITH-0[1-5])\)\n\n([\s\S]*?)(?=\n## |$)/g, 5],
+    // Expected Git blob IDs independently captured from the reviewed immutable main.
+    // Hash frozen source bytes offline: Actions depth-1 checkouts do not contain BASE.
+    const gitBlob = bytes => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
+    for (const [ticket, path, pattern, count, expectedBlob] of [
+      ['JAM-359', 'docs/proofs-design.md', /REQ-PROOF-([1-7]): ([\s\S]*?)(?=\nREQ-PROOF-|\n\n)/g, 7, '538f72ab2ac63138d67e97aa49538be0c0574d7d'],
+      ['JAM-358', 'docs/keith-computer-design.md', /## \d\. [^\n]*\((REQ-KEITH-0[1-5])\)\n\n([\s\S]*?)(?=\n## |$)/g, 5, '70f709135be7d10190a4975d58082f44970ac641'],
     ]) {
-      const source = execFileSync('git', ['show', `${BASE}:${path}`], { cwd: ROOT, encoding: 'utf8' })
+      const bytes = await readFile(join(BUNDLE, 'sources', `${path.slice('docs/'.length)}.txt`))
+      expect(gitBlob(bytes)).toBe(expectedBlob)
+      expect(gitBlob(Buffer.concat([bytes, Buffer.from('tampered')]))).not.toBe(expectedBlob)
+      const source = bytes.toString('utf8')
       const requirements = Object.fromEntries([...source.matchAll(pattern)].map(match => [ticket === 'JAM-359' ? `REQ-PROOF-${match[1]}` : match[1], match[2].trimEnd()]))
       expect(Object.keys(requirements)).toHaveLength(count)
       expect(policy.tickets[ticket].requirements).toEqual(requirements)

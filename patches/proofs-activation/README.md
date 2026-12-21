@@ -15,6 +15,17 @@ not a PR-body declaration. Each `snapshotDigest` is exactly `snapshotDigest(requ
 from `src/lib/proof-transport.js` (canonical recursively sorted requirement map). Do not
 replace snapshot digests with image digests.
 
+Offline source fixtures in `sources/*.md.txt` preserve full immutable file bytes. Unit tests
+compute Git blob IDs from `blob <byte-length>\0` plus those bytes, against IDs captured at
+that reviewed main (no network or historical commit object needed in shallow CI):
+
+- `docs/proofs-design.md`: `538f72ab2ac63138d67e97aa49538be0c0574d7d`.
+- `docs/keith-computer-design.md`: `70f709135be7d10190a4975d58082f44970ac641`.
+
+The tests then extract every full requirement from verified fixtures and run the real
+production enrollment loader and snapshot-tamper negative control. These are source-data
+fixtures, never executable test substitutes or a way to weaken requirement authority.
+
 Patricia supplied published multi-arch image from the same main commit:
 
 ```text

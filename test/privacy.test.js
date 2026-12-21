@@ -234,7 +234,11 @@ describe.skipIf(!hasGitleaks)('install-hook', () => {
     await writeFile(join(dir, 'shim/sdlc'), `#!/bin/sh\nexec ${JSON.stringify(bin)} "$@"\n`, { mode: 0o755 })
   })
 
-  it('installs executable pre-commit and commit-msg hooks that block and allow', async () => {
+  // Inherently process-spawning: 3 real git commits each run the installed pre-commit and
+  // commit-msg hooks, which exec bin/sdlc (node) and then gitleaks (~0.2-0.3s per spawn, 6 total).
+  // Measured ~2.6-4.0s in the pinned CI container (gate run 50771292806 timed out at the 5000ms
+  // default), so give this test an explicit, generous timeout instead of the vitest default.
+  it('installs executable pre-commit and commit-msg hooks that block and allow', { timeout: 30000 }, async () => {
     const result = await json(['privacy', 'install-hook'])
     expect(result.exitCode).toBe(0)
     expect(result.body.data.installed).toEqual(['pre-commit', 'commit-msg'])

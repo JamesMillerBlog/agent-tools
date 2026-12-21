@@ -85,6 +85,15 @@ detection is deferred to CP5 gate/attestation work, per coordinator decision.
 Do not claim that a weakening PR is automatically flagged by this patch alone.
 The SHA-bound grant ruleset enforcement is separate and unchanged.
 
+## Landing rule: tests follow the patch
+
+A patch that lands must also update or remove the tests that git-apply
+in the same admin push. Once landed, the patch no longer applies to the tree
+(forward or reverse), so any test that reconstructs its target by applying the
+patch breaks every later CI run. Convert such tests to assert the landed state
+instead: read the real file and assert the intended behaviour, or retire the
+check with a comment pointing to the landing commit.
+
 ## Patricia installation (admin only)
 
 Workers MUST NOT apply these patches, modify workflow paths, use James's

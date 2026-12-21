@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest'
+import { readFile } from 'node:fs/promises'
+import { loadEnrollment, snapshotDigest } from '../src/lib/proof-transport.js'
+
+const root = new URL('../', import.meta.url)
+const read = path => readFile(new URL(path, root), 'utf8')
+const BASE = 'eca277cda433653868f028218bb609a4ea385df5'
+
+describe('LANDED proof activation policy', () => {
+  it('enrolls both tickets through real production loader and canonical digest validation', async () => {
+    const policyText = await read('.sdlc/proof-enrollment.json')
+    const image = /^digest: (sha256:[a-f0-9]{64})$/m.exec(await read('image.lock'))?.[1]
+    expect(image).toBeTruthy()
+    for (const [ticket, count, source] of [['JAM-359', 7, 'docs/proofs-design.md'], ['JAM-358', 5, 'docs/keith-computer-design.md']]) {
+      const { identity } = await loadEnrollment({ cwd: root.pathname, env: {} }, BASE, ticket, 'JamesMillerBlog/agent-tools', image, async () => policyText)
+      expect(Object.keys(identity.requirements)).toHaveLength(count)
+      expect(identity.snapshotDigest).toBe(snapshotDigest(identity.requirements))
+      expect(identity.source).toBe(`${source}@${BASE}`)
+      expect(identity.demoOnly).toBe(false)
+    }
+  })
+  it('pins trusted host launcher and replay to landed image.lock without executing PR JavaScript as gate', async () => {
+    const image = /^digest: (sha256:[a-f0-9]{64})$/m.exec(await read('image.lock'))?.[1]
+    const workflow = await read('.github/workflows/gate.yml')
+    expect(workflow).toContain(`SDLC_PROOF_IMAGE: '${image}'`)
+    expect(workflow).toContain(`PROOF_IMAGE: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@${image}'`)
+    expect(workflow).toContain('node "$RUNNER_TEMP/sdlc-trusted/bin/sdlc" ci gate')
+    expect(workflow).not.toContain('node bin/sdlc')
+    expect(workflow).not.toContain('PROOFS_ACTIVATION_DIGEST')
+    expect(await read('.github/workflows/self-gate.yml')).toContain('actions: read')
+    expect(await read('src/commands/ci.js')).toContain('checks.push(...await proofChecks(context, dependencies))')
+    expect(await read('src/commands/recipe.js')).toContain('await provisionProofContext(')
+  })
+})

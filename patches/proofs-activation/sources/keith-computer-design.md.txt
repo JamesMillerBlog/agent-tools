@@ -1,0 +1,162 @@
+# keith-computer: run the Orca bot Keith in its own container (JAM-358, Keith item 90)
+
+Status: IMPLEMENTED, not live. The code and the promoted acceptance tests
+(`test/keith-computer-spec.test.js`, now plain `it`) are merged-ready; creating and proving
+the real container is a separate operator step, see `docs/keith-computer-runbook.md`.
+The Claude credential injection helper (`bin/keith-inject-credential.mjs`) exists but is
+operator-run only and is not called from any lifecycle path, so `plan` still reports the seam
+as `{status: "approved-design-only", implemented: false}` and `autoStartBot: false`.
+
+Keith is a Claude-based Orca bot (home `<bot home on the host>`).
+Today it runs on the Mac with James's ambient access. Goal: run it on a second
+container computer, `keith-computer`, beside the existing `sdlc-computer`,
+with a narrower credential and network boundary than the Mac has.
+
+## Non-goals
+
+- No Claude credential, token or secret in any file, image, env var, log or
+  container. The Claude credential decision is pending with James.
+- No change to `sdlc-computer`, to locked paths, or to the live Mac bot.
+- No auto-start of Keith. Cutover is a later, separate, James-approved step.
+
+## 1. Parameterised identity (REQ-KEITH-01)
+
+`bin/container-computer.mjs` hardcodes `NAME`, `CONTAINER`, ports 17678/17679
+(container 7678), `~/.config/sdlc/computer/state.json`, `ORCA_VM_INSTANCE_ID=computer`
+and the recipe receipt. Add `--name <computer-name>` (default `sdlc-computer`,
+so existing behaviour and `NAME`/`CONTAINER` exports are unchanged) and a
+profile table. A `plan` operation (pure, no I/O) returns the derived identity:
+
+| field                                   | sdlc-computer                        | keith-computer                                       |
+| --------------------------------------- | ------------------------------------ | ---------------------------------------------------- |
+| container                               | `orca-mac-docker-computer`           | `orca-mac-docker-keith-computer`                     |
+| instance id                             | `computer`                           | `keith-computer`                                     |
+| transport / control port (Mac loopback) | 17678 / 17679                        | 17688 / 17689                                        |
+| state                                   | `~/.config/sdlc/computer/state.json` | `~/.config/sdlc/computers/keith-computer/state.json` |
+| proof                                   | existing                             | `keith-computer.proof.json`                          |
+| recipe receipt                          | `orca-mac-docker-computer.json`      | `orca-mac-docker-keith-computer.json`                |
+| volumes                                 | own                                  | own, never shared                                    |
+
+`plan` refuses with `COMPUTER_COLLISION` (exit 1, no save, no execute) when
+container, either port or state path equals any existing computer. The current
+validator keeps refusing a Keith identity when asked to validate it as
+`sdlc-computer` ("identity mismatch"); it is never silently adopted.
+
+## 2. Credential and mount boundary (REQ-KEITH-02)
+
+`probe` extends `computer-probes.mjs` with a Keith profile. It records
+metadata only (names, paths, modes, fs types), never values.
+
+Credentials allowed: the single-repo GitHub App token at `/run/sdlc/token`
+(tmpfs, 0600, uid 1001, scoped to `JamesMillerBlog/agent-tools`). Everything
+else is a FAIL (`CREDENTIAL_BOUNDARY`):
+
+- no `~/.config/gh/hosts.yml` (agent or root), no `/usr/bin/security`, no keyring
+- no `GH_TOKEN`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`
+  in any process env (checked by name)
+- no `/Users`, `/Volumes`, `/mnt/host`, `/run/host-services`, no docker socket
+- uid 1001, empty effective and bounding capability sets
+
+Mounts (`MOUNT_BOUNDARY` on any deviation), exactly two host binds plus tmpfs:
+
+1. `<vault>/Projects/agentic-sdlc` at `/vault/agentic-sdlc`, **read-only,
+   recursively read-only**. Justification: Keith's planning context lives
+   there; read-only because Keith must never edit human-authored vault notes
+   (vault scope rule), and recursive so nested mounts cannot re-open write.
+   The vault parent is refused.
+2. The bot home (`bot-home`) at `/home/agent/bot-home`,
+   **the single writable mount**. Justification: bot state (memory, inbox,
+   item store) must survive container rebuilds and rollback needs it
+   preserved on the Mac. It is scanned for credentials before mount
+   (`credentialScanPassed`); a failed scan blocks mount.
+3. `tmpfs /run/sdlc` for the app token and the Claude injection point.
+
+### Claude injection seam (design only, unimplemented)
+
+Mirror `/run/sdlc/opencode-api-key`: the credential would be piped over stdin
+into a tmpfs file `/run/sdlc/claude-credential`, mode 0400, uid 1001, read via
+a `!cat` provider command, never an env var. `plan` reports the seam as
+`{status: "approved-design-only", implemented: false}` and `autoStartBot:
+false`. `probe` verifies, by metadata only, that the credential appears nowhere
+but that tmpfs: not in image layers, outside tmpfs, any process env, `docker
+inspect`, or logs. Until James decides, no code path writes it.
+
+## 3. Egress allowlist (REQ-KEITH-03)
+
+Not inherited from `sdlc-computer`'s additive defaults (npm, opencode.ai are
+dropped). Exact hosts, TCP 443 only:
+
+`api.anthropic.com`, `api.github.com`, `github.com`, `api.linear.app`, plus
+`slack.com` **only** when Slack is connected.
+
+No Orca host is allowed. The Mac pairs to the container as the client over
+loopback (a published port), so Orca traffic is inbound and the container needs
+no Orca egress; `relay.onorca.dev` is the Mac's own relay and is never added.
+`SDLC_KEITH_RELAY_HOST` is optional: unset, empty or `none` adds nothing; any
+other value must be a bare hostname and is added once (wildcards, IPs,
+`host.docker.internal` and `relay.onorca.dev` are refused).
+
+`probe` fails `EGRESS_BOUNDARY` on any extra host (including wildcards and
+`host.docker.internal`), on Slack present while disconnected, or when
+enforcement, DNS resolution, arbitrary-public denial, host-network denial or
+IPv6 denial is not proven. Adding a host therefore requires editing the
+acceptance test's host list in a reviewed PR; no flag or env var can widen it
+(`SDLC_EGRESS_ALLOW_HOSTS` stays refused).
+
+## 4. `keith-in-container-checks` (REQ-KEITH-04)
+
+`container-computer.mjs checks --name keith-computer` runs each check as a
+separate structured command (`{check, argv, environment}`) through an injected
+executor, and emits one record per requirement, the JAM-359 proof shape:
+
+`{requirement, check, environment, command, exitCode, status, assertions, evidence}`
+
+`status` is PASS only when `exitCode === 0` and `assertions.verified === true`.
+A missing exit code is recorded as `exitCode: null`, FAIL. The run exits 1 if
+any record fails; it still emits all records. No record, no proof.
+
+| requirement           | check               | where          | evidence                                                                                     |
+| --------------------- | ------------------- | -------------- | -------------------------------------------------------------------------------------------- |
+| REQ-KEITH-04-LINEAR   | linear-read         | keith-computer | read a known issue                                                                           |
+| REQ-KEITH-04-INBOX    | mail-inbox          | keith-computer | Orca mail inbox lists                                                                        |
+| REQ-KEITH-04-MAIL     | patricia-roundtrip  | keith-computer | send to Patricia, reply matches this run's correlation id (stale reply = FAIL)               |
+| REQ-KEITH-04-LIST     | item-list           | keith-computer |                                                                                              |
+| REQ-KEITH-04-ADD      | item-add            | keith-computer |                                                                                              |
+| REQ-KEITH-04-COMMENT  | item-comment        | keith-computer |                                                                                              |
+| REQ-KEITH-04-READ     | vault-read          | keith-computer | read file under `/vault/agentic-sdlc`                                                        |
+| REQ-KEITH-04-WRITE    | vault-write-refused | keith-computer | write returns EROFS                                                                          |
+| REQ-KEITH-04-AUTH     | only-app-token      | keith-computer | section 2 probe                                                                              |
+| REQ-KEITH-04-WORKER   | contained-worker    | keith-computer | starts worker with `--on sdlc-computer`; evidence target must be `sdlc-computer`, not `host` |
+| REQ-KEITH-04-ROLLBACK | mac-rollback        | host           | section 5 dry run, run on the Mac                                                            |
+
+Slack disabled yields no extra record and no hidden credential fetch.
+
+## 5. Rollback (REQ-KEITH-05)
+
+Rollback is Mac-owned: it must not depend on the container that is being
+rolled back. Procedure (`container-computer.mjs rollback --name keith-computer
+--host-confirmed`, run on the Mac):
+
+1. Refuse from inside a container, or without `--host-confirmed`
+   (`HOST_CONFIRMATION_REQUIRED`, nothing executed).
+2. Stop Keith's service on `keith-computer` (stop loopback transport on
+   17688/17689, stop the container). Never touch `sdlc-computer`, its state
+   dir, ports or volumes.
+3. **Preserve** the bot home. Rollback never deletes it. Destroying the
+   `keith-computer` container (`destroy`) is a separate explicit step that
+   also leaves bot home and the vault alone.
+4. Restore the original Mac bot, once, only after step 2 is confirmed
+   stopped, so two Keiths never run at once (duplicate mail/Linear writes).
+5. Report `{environment: "host", stopped, originalMacBotRestored,
+preservedBotHome, sdlcComputerUnchanged}`; the `mac-rollback` check in
+   section 4 requires all true.
+
+Cutover to keith-computer is the reverse and is gated on James's Claude
+credential decision; until then Keith stays on the Mac.
+
+## Implementation notes for the follow-up PR
+
+- Done: all cases promoted from `red` to `it`.
+- Locked paths (`.github/workflows/**`, `.sdlc/**`, `rules/**`, grant files)
+  are not needed; if CI wiring is wanted it goes in an admin patch under `patches/`.
+- Publish only via `bin/push-from-container.sh` or `sdlc pr open`.

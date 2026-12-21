@@ -117,24 +117,24 @@ local fallback:
 bin/start-agent --target sdlc-computer --repo JamesMillerBlog/agent-tools \
   --item 66 --spec-file /path/to/task.md
 bin/start-agent --target host --repo JamesMillerBlog/agent-tools \
-  --item 66 --spec-file /path/to/task.md   # host Pi openai-codex/gpt-6.1-sol
+  --item 66 --spec-file /path/to/task.md   # host antigravity gemini-helium medium
 ```
 
-## Host model fallback
+## Host model selection
 
-A host target starts `pi openai-codex/gpt-6.1-sol --effort medium` as the
-primary. When ChatGPT is at its usage limit, the coordinator's probe script
-(that script is not in this repo) writes one word to a host state file and the
-launcher falls back to `claude --model claude-sonnet-5-5 --effort medium`.
-The file path comes from `START_AGENT_HOST_MODEL_STATE` or the
-`--host-model-state PATH` option (the option wins). The file holds exactly
-`codex` or `sonnet`; if neither is configured, or the file is missing,
-unreadable or says anything else, the launcher fails to the primary codex and
-prints a note. The launcher only ever reads that file, never writes it, and
-prints the chosen model plus the state-file reason (no secrets).
+Until Pi + GLM 5.3 is proven in the container, a host target starts
+`antigravity --model gemini-helium --effort medium` as the primary. The
+coordinator's probe script (that script is not in this repo) can write one
+word to a host state file to switch host placement: `antigravity` (default),
+`codex` (`pi openai-codex/gpt-6.1-sol --effort medium`), or `sonnet`
+(`claude --model claude-sonnet-5-5 --effort medium`). The file path comes from
+`START_AGENT_HOST_MODEL_STATE` or the `--host-model-state PATH` option (the
+option wins). If neither is configured, or the file is missing, unreadable or
+says anything else, the launcher fails to the primary `antigravity` and prints
+a note. The launcher only ever reads that file, never writes it, and prints the
+chosen model plus the state-file reason (no secrets).
 
-Claude is allowed only as this fallback with exactly `claude-sonnet-5-5` at
-medium effort. Any other Claude model, any caller `--model`/`--agent`
+No other host model is ever chosen. Any caller `--model`/`--agent`/`--effort`
 override, opencode-go, GLM on a host target, and any non-GLM model on a
 computer target are refused. The computer target still requires the lifecycle
 proof marker and ignores the host state file entirely.

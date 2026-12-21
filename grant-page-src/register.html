@@ -10,15 +10,23 @@
 </head>
 <body>
 <main>
+<header class="page-header">
+<p class="wordmark">JM<span aria-hidden="true"> / </span><span>Merge tools</span></p>
+<p class="eyebrow">Set up your signer</p>
 <h1>Register grant passkey</h1>
-<p>Creates the passkey used to approve merges. The output is public data.</p>
-<p id="status" role="status"></p>
+<p class="intro">Creates the passkey used to approve merges. The output is public data.</p>
+</header>
+<div class="workspace">
+<p class="setup-note">Create your passkey, then copy the credential JSON for Patricia.</p>
+<p id="status" role="status" aria-live="polite" aria-atomic="true"></p>
 <button id="register" type="button">Create passkey</button>
 <section id="output" hidden>
 <h2>rules/grant-credential.json</h2>
 <textarea id="out" readonly rows="14" aria-label="Credential JSON"></textarea>
 <button id="copy" type="button">Copy</button>
 </section>
+</div>
+<footer class="page-footer">Merge grants <span aria-hidden="true">/</span> Passkey registration</footer>
 </main>
 <script type="module" src="register.js"></script>
 </body>

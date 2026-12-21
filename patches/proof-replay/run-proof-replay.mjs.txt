@@ -21,6 +21,7 @@ const recordsDir = arg("--records-dir");
 const image = arg("--image");
 const replayUrl = arg("--replay-url") ?? process.env.SDLC_REPLAY_URL;
 const repo = process.env.GITHUB_REPOSITORY;
+const prNumber = Number(arg("--pr") ?? process.env.PR_NUMBER);
 const head = arg("--head") ?? process.env.PR_HEAD_SHA;
 const base = arg("--base") ?? process.env.PR_BASE_SHA;
 
@@ -60,7 +61,7 @@ const summary = await replayRecords(records, {
 
 await writeFile(
   join(outDir, "replay-manifest.json"),
-  `${JSON.stringify({ v: 1, ok: summary.ok, replayUrl: replayUrl ?? null, head: head ?? null, base: base ?? null, count: summary.results.length, results: summary.results }, null, 2)}\n`,
+  `${JSON.stringify({ v: 1, ok: summary.ok, pr: Number.isSafeInteger(prNumber) ? prNumber : null, replayUrl: replayUrl ?? null, head: head ?? null, base: base ?? null, count: summary.results.length, results: summary.results }, null, 2)}\n`,
   "utf8",
 );
 

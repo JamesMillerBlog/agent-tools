@@ -6,9 +6,11 @@
 # - base-tools is pinned to github.sha (immutable commit of the trusted workflow run).
 # - Target PR, head SHA, and base SHA are resolved strictly from workflow_run.head_sha and
 #   workflow_run.pull_requests via the GitHub API (never falls back to main).
-# - Requires non-empty --records-dir and --reqs derived from the approved contract (fails closed on empty).
+# - Proof records and contract requirements are populated via prepareReplayInputs (base-side).
 # - Every recorded proof command executes inside the pinned sdlc image via
-#   `docker run --rm --pull never` with validated isolation flags and allowlisted env only (SAFE_PATH).
+#   `docker run --rm --pull never` with exact-matched --mount/--tmpfs and allowlisted env (SAFE_PATH).
+# - Replay manifest is uploaded as a single-file GitHub Actions artifact (sdlc-proof-replay-manifest)
+#   and verified from that runId via the GitHub API (no local manifest fallbacks).
 name: 'SDLC proof replay'
 
 on:
@@ -81,6 +83,50 @@ jobs:
           await appendFile(process.env.GITHUB_OUTPUT, lines);
           JS
 
+      - name: 'Prepare proof records and contract requirements (base-side)'
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+          SDLC_RECORDS_DIR: ${{ runner.temp }}/proof-records
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFile } from 'node:fs/promises';
+          import { randomBytes } from 'node:crypto';
+          import { parseProofMetadata } from './base-tools/src/lib/proof-gate.js';
+          import { prepareReplayInputs } from './base-tools/src/lib/proof-replay-prepare.js';
+          const api = process.env.GITHUB_API_URL || 'https://api.github.com';
+          const repo = process.env.GITHUB_REPOSITORY;
+          const prNumber = Number(process.env.PR_NUMBER);
+          const prRes = await fetch(`${api}/repos/${repo}/pulls/${prNumber}`, {
+            headers: {
+              authorization: `Bearer ${process.env.GH_TOKEN}`,
+              accept: 'application/vnd.github+json',
+              'user-agent': 'sdlc-proof-replay',
+            },
+          });
+          if (!prRes.ok) {
+            console.error(`PR metadata lookup failed (HTTP ${prRes.status})`);
+            process.exit(1);
+          }
+          const pr = await prRes.json();
+          const meta = parseProofMetadata(pr.body ?? '');
+          const res = await prepareReplayInputs({
+            repo,
+            prNumber,
+            recordsDir: process.env.SDLC_RECORDS_DIR,
+            recordUrls: meta.urls,
+            contractRequirements: meta.reqs,
+          });
+          if (!res.ok) {
+            console.error(`prepare replay inputs failed: ${res.message}`);
+            process.exit(1);
+          }
+          const delim = `EOF_${randomBytes(8).toString('hex')}`;
+          await appendFile(process.env.GITHUB_OUTPUT, `reqs<<${delim}\n${res.reqs.join(',')}\n${delim}\n`);
+          JS
+
       - name: 'Check out PR head as read-only data (exact verified SHA)'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -138,6 +184,7 @@ jobs:
           SDLC_BASE_DIR: ${{ github.workspace }}/base-head
           SDLC_RECORDS_DIR: ${{ runner.temp }}/proof-records
           SDLC_REPLAY_OUT: ${{ runner.temp }}/replay-results
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
           PR_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           PR_BASE_SHA: ${{ steps.target.outputs.base_sha }}
         run: |
@@ -148,9 +195,17 @@ jobs:
             --records-dir "$SDLC_RECORDS_DIR" \
             --out-dir "$SDLC_REPLAY_OUT" \
             --image "$SDLC_PROOF_IMAGE" \
+            --pr "$PR_NUMBER" \
             --head "$PR_HEAD_SHA" \
             --base "$PR_BASE_SHA" \
             --replay-url "$SDLC_REPLAY_URL"
+
+      - name: 'Upload replay manifest artifact'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdlc-proof-replay-manifest
+          path: ${{ runner.temp }}/replay-results/replay-manifest.json
+          if-no-files-found: error
 
       - name: 'Verify replay provenance and gate rule (base-side)'
         env:
@@ -159,7 +214,7 @@ jobs:
           PR_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           SDLC_REPLAY_URL: ${{ steps.resolve_url.outputs.replay_url }}
           SDLC_REPLAY_OUT: ${{ runner.temp }}/replay-results
-          SDLC_REQS: ${{ env.SDLC_CONTRACT_REQS }}
+          SDLC_REQS: ${{ steps.prepare.outputs.reqs }}
         run: |
           node base-tools/patches/proof-replay/gate-replay-verify.mjs.txt \
             --config base-tools/rules/proof-replay.json \

@@ -17,6 +17,7 @@ import {
   replayRecord,
   replayRecords,
 } from "../src/lib/proof-replay-runner.js";
+import { runCommand as directRunCommand } from "../src/lib/proof-runtime.js";
 import { run as proofCommand } from "../src/commands/proof.js";
 
 const NOW = 1800000000000;
@@ -291,6 +292,7 @@ describe("sdlc proof replay CLI smoke test (real execution)", () => {
         },
         {
           loadAnchor: async () => ca.publicB64,
+          runCommand: directRunCommand,
           now: () => NOW + 1000,
         },
       );

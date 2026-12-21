@@ -33,11 +33,12 @@ It is **inert** until a separately authorized admin installs the files on `main`
    git commit -m "ci(proofs): add trusted base-branch proof replay workflow (JAM-359)"
    ```
    The workflow runs via `workflow_run` / `workflow_dispatch` on the default branch (satisfying the repository invariant that no workflow uses `pull_request_target`):
-   - Workflow code and tools come from the trusted base branch (`main`).
-   - The PR head is checked out into a separate directory with `persist-credentials: false`.
-   - Only the recorded proof commands execute inside the pinned `sdlc` container image with `--network none`, `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, read-only mount of the head checkout, and a writable `--tmpfs /tmp`.
-   - Job token permissions are `contents: read`, `checks: read`, and `pull-requests: read` only.
-   - No secrets are passed to the replay container.
+   - Workflow code and tools come from `main`.
+   - `resolveReplayTarget()` resolves `{ prNumber, headSha, baseSha, baseRef }` strictly from `workflow_run.head_sha` and `workflow_run.pull_requests` (refuses forks, non-`pull_request` upstream events, wrong workflow path/name, !=1 PR, and head SHA drift).
+   - The PR head and base commits are checked out at their exact verified SHAs with `persist-credentials: false`.
+   - Every recorded proof command executes inside the pinned `sdlc` container image via `docker run --rm --pull never` with `--network none`, `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 128`, `--memory 1g`, `--user 1000:1000`, read-only bind mount (`--mount type=bind,src=<dir>,dst=/work/repo,readonly`), `--tmpfs /tmp:...`, and allowlisted env only.
+   - `resolveReplayJobUrl()` computes the `#step:<n>:1` URL fragment dynamically from the job steps API by step name (never hardcoded).
+   - Job token permissions are `contents: read` and `checks: read` only; the replay step receives NO token and NO secrets.
 
 4. **Verify in one live test PR** (with `enabled: false`):
    Confirm the replay job runs, writes `<REQ-ID>.replay.json` + `replay-manifest.json`, and exports `SDLC_REPLAY_URL` pointing to the replay job step.

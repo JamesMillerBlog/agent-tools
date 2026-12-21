@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { run } from '../src/commands/pr.js'
 import { APP_LOGIN } from '../src/lib/attest.js'
+import { existingReply, isAppAuthor, normalizeBotLogin, postReply, replyMarker } from '../src/lib/pr-threads.js'
 
 const response = data => new Response(JSON.stringify(data))
 const connection = nodes => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } })
@@ -216,5 +217,87 @@ describe('app-only review thread CLI', () => {
     const result = await invoke(replyArgs('PRRT_one'))
     expect(result.exitCode).toBe(1)
     expect(JSON.stringify(result)).not.toContain('secret upstream text')
+  })
+})
+
+describe('bot author login normalization (JAM-349)', () => {
+  const botBase = 'agent-sdlc-tools'
+  const botGraphql = { __typename: 'Bot', login: botBase }
+  const botGraphqlSuffix = { __typename: 'Bot', login: APP_LOGIN }
+  const humanSameName = { __typename: 'User', login: botBase }
+  const botRest = { login: APP_LOGIN, type: 'Bot' }
+  const humanRest = { login: botBase, type: 'User' }
+
+  it('normalizes bot logins by stripping [bot] suffix', () => {
+    expect(normalizeBotLogin('agent-sdlc-tools[bot]')).toBe('agent-sdlc-tools')
+    expect(normalizeBotLogin('agent-sdlc-tools')).toBe('agent-sdlc-tools')
+    expect(normalizeBotLogin('coderabbitai[bot]')).toBe('coderabbitai')
+    expect(normalizeBotLogin('coderabbitai')).toBe('coderabbitai')
+  })
+
+  it('accepts GraphQL Bot and REST Bot identities matching APP_LOGIN, and rejects humans or untyped bare logins', () => {
+    expect(isAppAuthor(botGraphql)).toBe(true)
+    expect(isAppAuthor(botGraphqlSuffix)).toBe(true)
+    expect(isAppAuthor(botRest)).toBe(true)
+    expect(isAppAuthor({ login: APP_LOGIN })).toBe(true)
+    expect(isAppAuthor({ login: botBase, type: 'Bot' })).toBe(true)
+
+    expect(isAppAuthor(humanSameName)).toBe(false)
+    expect(isAppAuthor({ __typename: 'Organization', login: botBase })).toBe(false)
+    expect(isAppAuthor({ __typename: 'User', login: APP_LOGIN })).toBe(false)
+    expect(isAppAuthor(humanRest)).toBe(false)
+    expect(isAppAuthor({ login: botBase })).toBe(false)
+    expect(isAppAuthor({ __typename: 'Bot', login: 'coderabbitai' })).toBe(false)
+    expect(isAppAuthor(null)).toBe(false)
+    expect(isAppAuthor(undefined)).toBe(false)
+  })
+
+  it('existingReply matches GraphQL Bot without [bot] and REST Bot with [bot], rejects User with same login', () => {
+    const body = 'Fixed in abc123.'
+    const marker = replyMarker('PRRT_one', body)
+    const full = `${body}\n\n${marker}`
+
+    expect(existingReply([{ id: '1', body: full, author: botGraphql }], body, marker)?.id).toBe('1')
+    expect(existingReply([{ id: '2', body: full, author: botRest }], body, marker)?.id).toBe('2')
+    expect(existingReply([{ id: '3', body: full, author: humanSameName }], body, marker)).toBeUndefined()
+    expect(existingReply([{ id: '4', body: full, author: humanRest }], body, marker)).toBeUndefined()
+    expect(existingReply([{ id: '5', body: full, author: { login: botBase } }], body, marker)).toBeUndefined()
+  })
+
+  it('postReply requests __typename and accepts GraphQL Bot login without [bot] suffix', async () => {
+    const api = {
+      request: vi.fn(async (_method, _path, payload) => {
+        expect(payload.query).toContain('__typename')
+        return { data: { addPullRequestReviewThreadReply: { comment: { id: 'PRRC_9', url: 'https://example.test/c/9', author: botGraphql } } } }
+      }),
+    }
+    const result = await postReply(/** @type {any} */ (api), 'PRRT_one', 'hello')
+    expect(result.id).toBe('PRRC_9')
+  })
+
+  it('postReply rejects a User whose login matches the bot name without [bot]', async () => {
+    const api = {
+      request: vi.fn(async () => ({
+        data: { addPullRequestReviewThreadReply: { comment: { id: 'PRRC_9', url: 'https://example.test/c/9', author: humanSameName } } },
+      })),
+    }
+    await expect(postReply(/** @type {any} */ (api), 'PRRT_one', 'hello')).rejects.toThrow(/app-authored/)
+  })
+
+  it('requests __typename in reviewThreads queries and deduplicates GraphQL Bot replies without [bot]', async () => {
+    const body = 'Fixed input validation in ce5d372; regression tests now pass.\n'
+    const marker = replyMarker('PRRT_one', body)
+    state.threads[0].comments.nodes.push({
+      id: 'PRRC_22',
+      databaseId: 22,
+      body: `${body}\n\n${marker}`,
+      url: 'https://github.com/JamesMillerBlog/agent-tools/pull/7#discussion_r22',
+      author: botGraphql,
+    })
+    const result = await invoke(replyArgs('PRRT_one'))
+    expect(result.exitCode).toBe(0)
+    expect(result.data.reused).toBe(true)
+    expect(state.mutations).toHaveLength(0)
+    expect(state.reads[0].query).toContain('__typename')
   })
 })

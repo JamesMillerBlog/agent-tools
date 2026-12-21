@@ -1,0 +1,42 @@
+diff --git a/.github/workflows/gate.yml b/.github/workflows/gate.yml
+--- a/.github/workflows/gate.yml
++++ b/.github/workflows/gate.yml
+@@ -26,7 +26,7 @@
+     container:
+       # Pinned to image.lock on s0/image. T6 image lacks sdlc ci: T12 must
+       # rebuild with the gate implementation and bump both pins before use.
+-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20'
+       credentials:
+         username: ${{ github.actor }}
+         password: ${{ secrets.GITHUB_TOKEN }}
+diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
+--- a/.github/workflows/grant-valid.yml
++++ b/.github/workflows/grant-valid.yml
+@@ -36,7 +36,7 @@
+     runs-on: ubuntu-latest
+     timeout-minutes: 10
+     container:
+-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20'
+       credentials:
+         username: ${{ github.actor }}
+         password: ${{ secrets.GITHUB_TOKEN }}
+diff --git a/.github/workflows/self-gate.yml b/.github/workflows/self-gate.yml
+--- a/.github/workflows/self-gate.yml
++++ b/.github/workflows/self-gate.yml
+@@ -30,7 +30,7 @@
+       packages: read
+       pull-requests: read
+     container:
+-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20'
+       credentials:
+         username: ${{ github.actor }}
+         password: ${{ secrets.GITHUB_TOKEN }}
+diff --git a/image.lock b/image.lock
+--- a/image.lock
++++ b/image.lock
+@@ -1 +1 @@
+-digest: sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe
++digest: sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20

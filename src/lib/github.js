@@ -74,7 +74,7 @@ export function createGitHub({ token, fetchImpl = fetch }) {
       const data = await request('POST', '/graphql', {
         query: `query($owner:String!,$name:String!,$number:Int!,$cursor:String) {
           repository(owner:$owner,name:$name) { pullRequest(number:$number) {
-            reviewThreads(first:100,after:$cursor) { nodes { ${detailed ? 'id path line isOutdated' : ''} isResolved comments(first:100) { nodes { ${detailed ? 'id databaseId body' : ''} url author { login } } ${detailed ? 'pageInfo { hasNextPage endCursor }' : ''} } } pageInfo { hasNextPage endCursor } }
+            reviewThreads(first:100,after:$cursor) { nodes { ${detailed ? 'id path line isOutdated' : ''} isResolved comments(first:100) { nodes { ${detailed ? 'id databaseId body' : ''} url author { __typename login } } ${detailed ? 'pageInfo { hasNextPage endCursor }' : ''} } } pageInfo { hasNextPage endCursor } }
           } }
         }`, variables: { owner, name, number, cursor },
       })
@@ -107,7 +107,7 @@ export function createGitHub({ token, fetchImpl = fetch }) {
           commentCursors.add(after)
           const next = await request('POST', '/graphql', {
             query: `query($id:ID!,$cursor:String!) { node(id:$id) { ... on PullRequestReviewThread {
-              comments(first:100,after:$cursor) { nodes { id databaseId body url author { login } } pageInfo { hasNextPage endCursor } }
+              comments(first:100,after:$cursor) { nodes { id databaseId body url author { __typename login } } pageInfo { hasNextPage endCursor } }
             } } }`, variables: { id: thread.id, cursor: after },
           })
           if (next?.errors?.length) throw new GitHubError('GitHub review comments query failed')

@@ -220,19 +220,22 @@ export async function stageRuntime(resources, target, stage) {
 }
 
 // keith-computer only: exact egress allowlist in this container's writable layer (the
-// entrypoint reads it on every start), its own host transport port for pairing, and the
-// observer/check scripts. Never touches sdlc-computer or the shared image.
-async function installKeith(kin) {
+// entrypoint reads it on every start) and its own host transport port for pairing.
+// Called on both install and restart so allowlist updates reach an existing container.
+async function writeKeithConfig(kin, exec = run, profile = P) {
   const sh = (script, input) =>
-    run("docker", ["exec", "-i", P.container, "sh", "-c", script, "sh"], input);
+    exec("docker", ["exec", "-i", profile.container, "sh", "-c", script, "sh"], input);
   await sh(
     "set -eu; install -d -m 755 /etc/sdlc; cat >/etc/sdlc/egress-allow; chmod 644 /etc/sdlc/egress-allow",
     `${allowedHosts(kin).join("\n")}\n`,
   );
   await sh(
     "set -eu; cat >/opt/sdlc-orca/transport-port; chmod 644 /opt/sdlc-orca/transport-port",
-    String(P.transportPort),
+    String(profile.transportPort),
   );
+}
+async function installKeith(kin) {
+  await writeKeithConfig(kin);
   for (const file of ["keith-observe.mjs", "keith-check-runner.mjs"])
     await run("docker", [
       "cp",
@@ -243,10 +246,10 @@ async function installKeith(kin) {
 
 // authtest-computer only (JAM-349): exact egress allowlist and its own host transport port.
 // No observer scripts, no provider config, no credential of any kind.
-async function writeAuthtestEgress(hosts) {
-  await run(
+async function writeAuthtestEgress(hosts, exec = run, profile = P) {
+  await exec(
     "docker",
-    ["exec", "-i", P.container, "sh", "-c", "set -eu; install -d -m 755 /etc/sdlc; cat >/etc/sdlc/egress-allow; chmod 644 /etc/sdlc/egress-allow", "sh"],
+    ["exec", "-i", profile.container, "sh", "-c", "set -eu; install -d -m 755 /etc/sdlc; cat >/etc/sdlc/egress-allow; chmod 644 /etc/sdlc/egress-allow", "sh"],
     `${hosts.join("\n")}\n`,
   );
 }
@@ -528,15 +531,25 @@ export async function syncScripts() {
     "/usr/local/bin/sdlc-entrypoint",
   ]);
 }
-async function restart(state) {
-  await inspect(state);
-  await syncScripts();
-  // The allowlist is re-written from the current environment so a human can widen it on restart.
-  if (P.kind === "authtest") await writeAuthtestEgress(authtestEgressHosts(process.env));
-  await run("docker", ["restart", P.container]);
-  await refresh(state);
-  await ready();
-  await startBridge(state);
+export async function restart(state, deps = {}) {
+  const profile = deps.profile ?? P;
+  const exec = deps.run ?? run;
+  const doInspect = deps.inspect ?? inspect;
+  const doSync = deps.syncScripts ?? syncScripts;
+  const doReady = deps.ready ?? ready;
+  const doStartBridge = deps.startBridge ?? startBridge;
+  await doInspect(state);
+  await doSync();
+  // The allowlist is re-written before restart so changes reach an existing container.
+  if (profile.kind === "authtest")
+    await writeAuthtestEgress(authtestEgressHosts(deps.env ?? process.env), exec, profile);
+  if (profile.kind === "keith")
+    await writeKeithConfig(deps.kin, exec, profile);
+  await exec("docker", ["restart", profile.container]);
+  if (deps.refresh) await deps.refresh(state);
+  else await refresh(state);
+  await doReady();
+  await doStartBridge(state);
 }
 async function pair(state) {
   const value = await ready();
@@ -650,6 +663,8 @@ export async function main(args, deps = {}) {
       ...(options["--vault-root"] ? { SDLC_KEITH_VAULT_ROOT: options["--vault-root"] } : {}),
     });
     keithBinds = { SDLC_KEITH_BOT_HOME: kin.botHome, SDLC_KEITH_VAULT_ROOT: kin.vaultRoot };
+  } else if (P.kind === "keith" && operation === "restart") {
+    kin = deps.input ?? { relayHost: process.env.SDLC_KEITH_RELAY_HOST };
   }
   if (KEITH_OPS.includes(operation)) return keithOperation(operation, options, deps, kin);
   let state;
@@ -737,7 +752,7 @@ export async function main(args, deps = {}) {
         options["--node-binary"],
         kin,
       );
-      await restart(state);
+      await restart(state, { kin });
     } else {
       if (action === "start") {
         await run("docker", ["start", P.container]);
@@ -749,7 +764,7 @@ export async function main(args, deps = {}) {
     await completeComputerCreate({
       state, pair, execute: run, cli: orca, name: P.name, container: P.container,
     });
-  } else if (operation === "restart") await restart(state);
+  } else if (operation === "restart") await restart(state, { kin });
   else if (operation === "refresh") await refresh(state);
   const proof =
     operation === "prove"

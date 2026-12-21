@@ -1,8 +1,7 @@
 // @ts-check
 import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { failure, success } from '../lib/json.js'
+import { configPath as resolveConfigPath } from '../lib/sdlc-config.js'
 
 /**
  * Configuration contents are never returned: config may contain credentials.
@@ -12,7 +11,7 @@ import { failure, success } from '../lib/json.js'
  */
 export async function run(args, context) {
   if (args.length !== 0) return failure('status takes no arguments', 2)
-  const configPath = join(context.env.XDG_CONFIG_HOME || join(context.env.HOME || homedir(), '.config'), 'sdlc', 'config.json')
+  const configPath = resolveConfigPath(context.env)
   const errors = []
   let configState = 'missing'
   try {

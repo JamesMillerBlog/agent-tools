@@ -65,7 +65,9 @@ If conversion succeeds but local storage fails, inspect the existing App setting
 and use manual recovery instead of blindly registering another App.
 
 Config lives at `~/.config/sdlc/config.json`, or
-`$XDG_CONFIG_HOME/sdlc/config.json` when set. Configure preserves unrelated
+`$XDG_CONFIG_HOME/sdlc/config.json` when set; `SDLC_CONFIG` overrides the
+path across `sdlc config`, `sdlc status`, `sdlc token`, and `bin/start-agent`
+(via `configPath` in `src/lib/sdlc-config.js`). Configure preserves unrelated
 fields, writes atomically with mode 0600, and uses `app_id` and `installation_id`
 as decimal strings. These IDs are not secrets. Keychain uses service
 `sdlc-worker-app-key`, account `JamesMillerBlog`. Mint/registration require macOS;

@@ -12,6 +12,7 @@ Shipped in S0:
   privacy      Scan for secrets and private terms
   proof        Record and verify requirement proofs; verify containment
   status       Show version, config and image digest
+  config       Show, validate or locate model/agent config
   skills       Link agent skills from skills/manifest.yaml
 
 Later slices:

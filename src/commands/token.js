@@ -3,8 +3,9 @@ import { spawn } from 'node:child_process'
 import { createPrivateKey, randomBytes, sign, timingSafeEqual } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { configPath } from '../lib/sdlc-config.js'
 
 export const PERMISSIONS = Object.freeze({
   contents: 'write', pull_requests: 'write', metadata: 'read',
@@ -87,11 +88,6 @@ export async function storeKey(pem, processRunner = runProcess) {
   const hex = Buffer.from(pem).toString('hex')
   await processRunner('/usr/bin/security', ['-i'],
     `add-generic-password -U -s ${SERVICE} -a ${ACCOUNT} -X ${hex}\n`)
-}
-
-/** @param {Record<string, string | undefined>} [env] */
-function configPath(env = process.env) {
-  return join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'sdlc', 'config.json')
 }
 
 /** @param {string} path @returns {Promise<Record<string, any>>} */

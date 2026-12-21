@@ -387,4 +387,27 @@ describe('REQ-TOOLS-02 worker App tooling; REQ-CONT-01/02 support', () => {
     expect(JSON.stringify(result)).not.toContain('PRIVATE KEY')
     expect(JSON.parse(await readFile(configFile(), 'utf8')).installation_id).toBe('456')
   })
+
+  it('honors SDLC_CONFIG for allowed_repos and refuses minting a repo only in the default config', async () => {
+    await configure()
+    await allowRepos(['JamesMillerBlog/blog', 'JamesMillerBlog/repo-b'])
+    const overridePath = join(directory, 'override-config.json')
+    await writeFile(overridePath, JSON.stringify({
+      app_id: '123',
+      installation_id: '456',
+      allowed_repos: ['JamesMillerBlog/blog'],
+    }))
+    const dependencies = await mintDependencies()
+    const result = await run(
+      ['mint', '--repo', 'JamesMillerBlog/repo-b'],
+      { ...context, env: { ...env, SDLC_CONFIG: overridePath } },
+      dependencies,
+    )
+    expect(result.exitCode).toBe(1)
+    expect(result.errors).toEqual([
+      'Refusing to mint for JamesMillerBlog/repo-b: not in allowed_repos; add only repos that pass sdlc setup-repo --check',
+    ])
+    expect(dependencies.processRunner).not.toHaveBeenCalled()
+    expect(dependencies.fetchImpl).not.toHaveBeenCalled()
+  })
 })

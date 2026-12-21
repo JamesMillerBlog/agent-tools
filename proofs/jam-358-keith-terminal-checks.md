@@ -25,8 +25,11 @@ The signed demo record was produced inside an isolated recipe container using th
 image `sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe`.
 The initial implementation record ID was
 `a3088a49fa840f75f54ea2f1c755918ee472acef5261d7f5b789d3c0cfab9472`.
-A final-head signed demo record is attached separately to the PR after this document is
-committed, avoiding a self-referential signed-head claim.
+The signed demo record for historical head `3db92bd8d53c6944d9755a184ae96cb4608df638`
+is preserved at [its immutable proof-branch URL](https://github.com/JamesMillerBlog/agent-tools/blob/7aafa81945142f861b097c900804d4067cc189c7/88/e9ccf948a5e773eb0f0c370e0885cfd285f5636847bc7ad1cbde78aa0e1764dc.json).
+It is historical evidence, not a signed claim about subsequent heads. Current PR
+attachments are Markdown-only: `gh pr-artifact` rejects JSON attachments, so
+`proofs/summary-keith-terminal-checks.md` supplies inlined evidence instead.
 
 **No production enrollment exists yet.** Coordinator explicitly approved only an
 existing `demoOnly: true` ephemeral context in `/run/sdlc/proof-context.json` for this

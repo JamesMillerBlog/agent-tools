@@ -166,7 +166,7 @@ describe("keith-computer never holds the OpenCode/GLM key", () => {
   it("restoreRuntimeSecrets for keith never calls security and never writes opencode-api-key", async () => {
     const writes = [];
     const calls = [];
-    const processRunner = vi.fn(async (command, args, input) => {
+    const processRunner = vi.fn(async (command, args) => {
       calls.push(command);
       if (command === "docker" && args[0] === "inspect")
         return JSON.stringify([{ Name: "/orca-mac-docker-keith-computer", Config: { Labels: { "dev.sdlc.recipe": "mac-docker", "dev.sdlc.instance": "keith-computer", "dev.sdlc.repo": REPO } } }]);
@@ -195,7 +195,7 @@ describe("checks run in paired Orca terminals", () => {
   };
   function fixture({ missing = false, sendError = false, malformed = false, runnerExit = 0, processExit = 0 } = {}) {
     let prefix;
-    const execute = vi.fn(async (file, args) => {
+    const execute = vi.fn(async (_file, args) => {
       if (args[0] === "terminal") {
         if (args[1] === "create") return JSON.stringify({ ok: true, result: { terminal: { handle: "term_fixture" } } });
         if (args[1] === "send") {

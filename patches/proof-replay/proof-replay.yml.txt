@@ -1,0 +1,119 @@
+# ADMIN FILE: install at .github/workflows/proof-replay.yml on main.
+# Trusted base-branch proof replay workflow (JAM-359).
+# Workflow and tools come from main; the PR head is checked out read-only into a separate
+# directory and ONLY its recorded proof commands run inside the pinned sdlc image container
+# with no secrets, no network, read-only root/head mount, and tmpfs scratch.
+name: 'SDLC proof replay'
+
+on:
+  workflow_run:
+    workflows: ['sdlc']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to replay'
+        required: true
+        type: number
+      expected_head_sha:
+        description: 'Expected PR head SHA'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+  pull-requests: read
+
+jobs:
+  replay:
+    name: replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      replay_url: ${{ steps.resolve_url.outputs.replay_url }}
+      replay_verdict: ${{ steps.run_replay.outputs.replay_verdict }}
+    steps:
+      - name: 'Check out trusted base branch (workflow and tools)'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref || 'main' }}
+          path: base-tools
+          persist-credentials: false
+
+      - name: 'Check out PR head as read-only data (never executed directly on host)'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.expected_head_sha }}
+          path: pr-head
+          persist-credentials: false
+
+      - name: 'Check out base commit for explicit main-comparison pass'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: base-head
+          persist-credentials: false
+
+      - name: 'Select Node.js version'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: 'Resolve SDLC_REPLAY_URL for this job'
+        id: resolve_url
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFile } from 'node:fs/promises';
+          const api = process.env.GITHUB_API_URL || 'https://api.github.com';
+          const repo = process.env.GITHUB_REPOSITORY;
+          const runId = process.env.GITHUB_RUN_ID;
+          const res = await fetch(`${api}/repos/${repo}/actions/runs/${runId}/jobs`, {
+            headers: {
+              authorization: `Bearer ${process.env.GH_TOKEN}`,
+              accept: 'application/vnd.github+json',
+              'user-agent': 'sdlc-proof-replay',
+            },
+          });
+          if (!res.ok) throw new Error(`Failed to resolve job URL: HTTP ${res.status}`);
+          const data = await res.json();
+          const job = (data.jobs || []).find((j) => j.name === 'replay');
+          if (!job) throw new Error('Replay job not found in run');
+          const url = `${job.html_url}#step:6:1`;
+          await appendFile(process.env.GITHUB_OUTPUT, `replay_url=${url}\n`);
+          await appendFile(process.env.GITHUB_ENV, `SDLC_REPLAY_URL=${url}\n`);
+          JS
+
+      - name: 'Replay recorded proofs inside pinned image (no network, no secrets, read-only mount)'
+        id: run_replay
+        env:
+          SDLC_PROOF_IMAGE: 'sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20'
+          SDLC_REPLAY_URL: ${{ steps.resolve_url.outputs.replay_url }}
+          SDLC_HEAD_DIR: ${{ github.workspace }}/pr-head
+          SDLC_BASE_DIR: ${{ github.workspace }}/base-head
+          SDLC_REPLAY_OUT: ${{ runner.temp }}/replay-results
+          # Isolation flags enforced by runner:
+          # docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=128m
+        run: |
+          mkdir -p "$SDLC_REPLAY_OUT"
+          node base-tools/patches/proof-replay/run-proof-replay.mjs.txt \
+            --head-dir "$SDLC_HEAD_DIR" \
+            --base-dir "$SDLC_BASE_DIR" \
+            --out-dir "$SDLC_REPLAY_OUT" \
+            --image "$SDLC_PROOF_IMAGE" \
+            --replay-url "$SDLC_REPLAY_URL"
+
+      - name: 'Verify replay provenance and gate rule (base-side)'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDLC_REPLAY_URL: ${{ steps.resolve_url.outputs.replay_url }}
+          SDLC_REPLAY_OUT: ${{ runner.temp }}/replay-results
+        run: |
+          node base-tools/patches/proof-replay/gate-replay-verify.mjs.txt \
+            --config base-tools/rules/proof-replay.json \
+            --replay-dir "$SDLC_REPLAY_OUT" \
+            --replay-url "$SDLC_REPLAY_URL"

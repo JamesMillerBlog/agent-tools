@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+// run-proof-replay.mjs.txt — invoked by .github/workflows/proof-replay.yml (JAM-359).
+// Runs ONLY from trusted base-branch code. Never forwards secrets or env into replay execution.
+import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { parseRecord } from "../../src/lib/proof-record.js";
+import { loadAnchor } from "../../src/lib/attest.js";
+import { replayRecords } from "../../src/lib/proof-replay-runner.js";
+
+function arg(name) {
+  const idx = process.argv.indexOf(name);
+  return idx >= 0 ? process.argv[idx + 1] : undefined;
+}
+
+const headDir = arg("--head-dir");
+const baseDir = arg("--base-dir");
+const outDir = arg("--out-dir");
+const recordsDir = arg("--records-dir");
+const image = arg("--image");
+const replayUrl = arg("--replay-url") ?? process.env.SDLC_REPLAY_URL;
+const repo = process.env.GITHUB_REPOSITORY;
+const head = arg("--head") ?? process.env.PR_HEAD_SHA;
+
+if (!headDir || !outDir) {
+  console.error("usage: run-proof-replay.mjs --head-dir DIR --out-dir DIR [--base-dir DIR] [--records-dir DIR] [--image DIGEST] [--replay-url URL]");
+  process.exit(2);
+}
+
+await mkdir(outDir, { recursive: true });
+const records = [];
+if (recordsDir) {
+  for (const name of (await readdir(recordsDir)).sort()) {
+    if (!name.endsWith(".json")) continue;
+    records.push(parseRecord(await readFile(join(recordsDir, name))));
+  }
+}
+
+const anchor = await loadAnchor();
+const summary = await replayRecords(records, {
+  anchor,
+  at: Date.now(),
+  repo,
+  head,
+  image,
+  headDir,
+  baseDir,
+  outDir,
+  replayUrl,
+  workflowRunId: process.env.GITHUB_RUN_ID,
+  env: { PATH: process.env.PATH },
+});
+
+await writeFile(
+  join(outDir, "replay-manifest.json"),
+  `${JSON.stringify({ v: 1, ok: summary.ok, replayUrl: replayUrl ?? null, count: summary.results.length, results: summary.results }, null, 2)}\n`,
+  "utf8",
+);
+
+if (process.env.GITHUB_OUTPUT) {
+  const { appendFile } = await import("node:fs/promises");
+  await appendFile(process.env.GITHUB_OUTPUT, `replay_verdict=${summary.ok ? "PASS" : "FAIL"}\n`);
+}
+
+for (const r of summary.results) {
+  console.log(`${r.verdict} ${r.requirementId}: ${r.reason}`);
+}
+process.exitCode = summary.ok ? 0 : 1;

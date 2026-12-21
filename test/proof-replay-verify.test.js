@@ -78,11 +78,28 @@ describe("parseReplayUrl", () => {
   });
 });
 
+const validManifest = (overrides = {}) => ({
+  v: 1,
+  ok: true,
+  pr: 108,
+  head: HEAD,
+  replayUrl: REPLAY_URL,
+  count: 1,
+  results: [
+    {
+      requirementId: "REQ-PROOF-4",
+      verdict: "PASS",
+      runner: { head: HEAD, replayUrl: REPLAY_URL },
+    },
+  ],
+  ...overrides,
+});
+
 describe("verifyReplayRun", () => {
   const baseOpts = () => ({
     repo: REPO,
+    prNumber: 108,
     headSha: HEAD,
-    manifestHeadSha: HEAD,
     trustedRef: "refs/heads/main",
     workflowPath: WORKFLOW_PATH,
     jobNamePrefix: "replay",
@@ -92,7 +109,10 @@ describe("verifyReplayRun", () => {
 
   it("accepts a verified run from the trusted repo, head, workflow, event and successful job", async () => {
     const api = mockFetch();
-    const res = await verifyReplayRun(REPLAY_URL, baseOpts(), { fetch: api.fetch });
+    const res = await verifyReplayRun(REPLAY_URL, baseOpts(), {
+      fetch: api.fetch,
+      fetchManifest: async () => validManifest(),
+    });
     expect(res.ok).toBe(true);
     expect(res.runId).toBe(RUN_ID);
     expect(res.jobId).toBe(JOB_ID);
@@ -108,11 +128,10 @@ describe("verifyReplayRun", () => {
 
   it("rejects replay URL when manifest head SHA differs from PR head", async () => {
     const api = mockFetch();
-    const res = await verifyReplayRun(
-      REPLAY_URL,
-      { ...baseOpts(), manifestHeadSha: "f".repeat(40) },
-      { fetch: api.fetch },
-    );
+    const res = await verifyReplayRun(REPLAY_URL, baseOpts(), {
+      fetch: api.fetch,
+      fetchManifest: async () => validManifest({ head: "f".repeat(40) }),
+    });
     expect(res.ok).toBe(false);
     expect(res.message).toMatch(/head/i);
   });
@@ -151,6 +170,7 @@ describe("verifyReplayRun", () => {
 describe("evaluateReplayGate", () => {
   const baseInput = (overrides = {}) => ({
     repo: REPO,
+    prNumber: 108,
     headSha: HEAD,
     requirements: ["REQ-PROOF-4"],
     replayUrl: REPLAY_URL,
@@ -167,6 +187,8 @@ describe("evaluateReplayGate", () => {
     token: "fake-token",
     ...overrides,
   });
+
+  const manifestDep = () => ({ fetchManifest: async () => validManifest() });
 
   it("skips enforcement when config switch is disabled (default) even if replay is PENDING", async () => {
     expect(DEFAULT_REPLAY_CONFIG.enabled).toBe(false);
@@ -197,7 +219,7 @@ describe("evaluateReplayGate", () => {
 
   it("passes when enabled, URL verified, and every requirement has PASS", async () => {
     const api = mockFetch();
-    const res = await evaluateReplayGate(baseInput(), { fetch: api.fetch });
+    const res = await evaluateReplayGate(baseInput(), { fetch: api.fetch, ...manifestDep() });
     expect(res.status).toBe("pass");
   });
 
@@ -211,12 +233,12 @@ describe("evaluateReplayGate", () => {
             verdict: "EXCUSED",
             expectedExit: 0,
             observedExit: 1,
-            mainComparison: { ran: true, exitCode: 1, failedOnMain: true },
+            mainComparison: { ran: true, exitCode: 1, failedOnMain: true, truncated: false, error: false },
           },
         ],
         records: [{ requirement: { id: "REQ-PROOF-4" }, replay: "EXCUSED" }],
       }),
-      { fetch: api.fetch },
+      { fetch: api.fetch, ...manifestDep() },
     );
     expect(res.status).toBe("pass");
   });
@@ -235,7 +257,7 @@ describe("evaluateReplayGate", () => {
         ],
         records: [{ requirement: { id: "REQ-PROOF-4" }, replay: "EXCUSED" }],
       }),
-      { fetch: api.fetch },
+      { fetch: api.fetch, ...manifestDep() },
     );
     expect(res.status).toBe("fail");
     expect(res.message).toMatch(/main/i);
@@ -245,7 +267,7 @@ describe("evaluateReplayGate", () => {
     const api = mockFetch();
     const missing = await evaluateReplayGate(
       baseInput({ requirements: ["REQ-PROOF-4", "REQ-PROOF-5"] }),
-      { fetch: api.fetch },
+      { fetch: api.fetch, ...manifestDep() },
     );
     expect(missing.status).toBe("fail");
     expect(missing.message).toMatch(/REQ-PROOF-5/);
@@ -257,7 +279,7 @@ describe("evaluateReplayGate", () => {
         ],
         records: [{ requirement: { id: "REQ-PROOF-4" }, replay: "FAIL" }],
       }),
-      { fetch: api.fetch },
+      { fetch: api.fetch, ...manifestDep() },
     );
     expect(failed.status).toBe("fail");
     expect(failed.message).toMatch(/REQ-PROOF-4/);

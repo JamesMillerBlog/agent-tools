@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // gate-replay-verify.mjs.txt — base-side gate verification for proof replay (JAM-359).
-// Reads rules/proof-replay.json (fails closed on non-ENOENT errors; default enabled: false).
-// Requires --reqs derived from the approved contract (fails closed on zero reqs, MUST-2).
-// Cross-checks replay-manifest.json head SHA against the live PR (MUST-1).
+// Reads rules/proof-replay.json (fails closed on non-ENOENT errors; default enabled: false
+// only before first enablement when --require-config is not passed).
+// Requires --reqs derived from the approved contract (fails closed on zero reqs).
+// Binds the run to the live PR head SHA and PR number via the GitHub Actions artifact
+// manifest downloaded from ref.runId (NO local replay-manifest.json fallbacks).
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { evaluateReplayGate, loadReplayConfig } from "../../src/lib/proof-replay-verify.js";
@@ -13,11 +15,13 @@ function arg(name) {
 }
 
 const configPath = arg("--config") ?? "rules/proof-replay.json";
+const requireConfig = process.argv.includes("--require-config");
 const replayDir = arg("--replay-dir");
 const replayUrl = arg("--replay-url") ?? process.env.SDLC_REPLAY_URL;
 const repo = process.env.GITHUB_REPOSITORY ?? "";
 const headSha = arg("--head") ?? process.env.PR_HEAD_SHA ?? "";
-const prNumber = arg("--pr") ?? "";
+const prRaw = arg("--pr") ?? "";
+const prNumber = prRaw ? Number(prRaw) : undefined;
 const reqsRaw = arg("--reqs") ?? "";
 const requirements = reqsRaw.split(",").map((s) => s.trim()).filter(Boolean);
 
@@ -26,25 +30,18 @@ if (!requirements.length) {
   process.exit(1);
 }
 
-const config = await loadReplayConfig(async () => readFile(configPath, "utf8"));
+const config = await loadReplayConfig(async () => readFile(configPath, "utf8"), { requireConfig });
 const replayResults = [];
-let manifestHeadSha = headSha;
 if (replayDir) {
-  const manifestRaw = await readFile(join(replayDir, "replay-manifest.json"), "utf8").catch(() => null);
-  if (manifestRaw) {
-    const manifest = JSON.parse(manifestRaw);
-    if (manifest?.head) manifestHeadSha = manifest.head;
-  }
   for (const name of (await readdir(replayDir).catch(() => [])).sort()) {
     if (!name.endsWith(".replay.json")) continue;
     replayResults.push(JSON.parse(await readFile(join(replayDir, name), "utf8")));
   }
 }
 
-// Cross-check manifest head SHA against the live PR when PR number and token are provided.
 const apiUrl = process.env.GITHUB_API_URL ?? "https://api.github.com";
 const token = process.env.GH_TOKEN ?? "";
-if (prNumber && repo) {
+if (prNumber !== undefined && repo) {
   const prRes = await fetch(`${apiUrl}/repos/${repo}/pulls/${prNumber}`, {
     headers: {
       accept: "application/vnd.github+json",
@@ -57,16 +54,16 @@ if (prNumber && repo) {
     process.exit(1);
   }
   const livePr = await prRes.json();
-  if (livePr?.head?.sha !== manifestHeadSha || livePr?.head?.sha !== headSha) {
-    console.error(`proof-replay gate refused: manifest/verified head SHA does not match live PR ${prNumber} head`);
+  if (livePr?.head?.sha !== headSha) {
+    console.error(`proof-replay gate refused: expected head SHA does not match live PR ${prNumber} head`);
     process.exit(1);
   }
 }
 
 const result = await evaluateReplayGate({
   repo,
+  prNumber,
   headSha,
-  manifestHeadSha,
   requirements,
   replayUrl,
   replayResults,

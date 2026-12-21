@@ -138,7 +138,7 @@ export function createApp({
   async function getJson(url) {
     const res = await fetch(url, {
       headers: { Accept: "application/vnd.github+json" },
-      credentials: "omit",
+      credentials: 'omit',
       referrerPolicy: "no-referrer",
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -456,7 +456,7 @@ export function createApp({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ line }),
-        credentials: "omit",
+        credentials: 'omit',
         referrerPolicy: "no-referrer",
       });
       try {

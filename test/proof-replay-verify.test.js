@@ -89,6 +89,8 @@ const validManifest = (overrides = {}) => ({
     {
       requirementId: "REQ-PROOF-4",
       verdict: "PASS",
+      expectedExit: 0,
+      observedExit: 0,
       runner: { head: HEAD, replayUrl: REPLAY_URL },
     },
   ],
@@ -225,39 +227,46 @@ describe("evaluateReplayGate", () => {
 
   it("passes when enabled, URL verified, and requirement is EXCUSED with mainComparison evidence", async () => {
     const api = mockFetch();
+    const excusedResult = {
+      requirementId: "REQ-PROOF-4",
+      verdict: "EXCUSED",
+      expectedExit: 0,
+      observedExit: 1,
+      signal: null,
+      mainComparison: { ran: true, exitCode: 1, signal: null, failedOnMain: true, truncated: false, error: false },
+      runner: { head: HEAD, replayUrl: REPLAY_URL },
+    };
     const res = await evaluateReplayGate(
       baseInput({
-        replayResults: [
-          {
-            requirementId: "REQ-PROOF-4",
-            verdict: "EXCUSED",
-            expectedExit: 0,
-            observedExit: 1,
-            mainComparison: { ran: true, exitCode: 1, failedOnMain: true, truncated: false, error: false },
-          },
-        ],
+        replayResults: [excusedResult],
         records: [{ requirement: { id: "REQ-PROOF-4" }, replay: "EXCUSED" }],
       }),
-      { fetch: api.fetch, ...manifestDep() },
+      {
+        fetch: api.fetch,
+        fetchManifest: async () => validManifest({ results: [excusedResult] }),
+      },
     );
     expect(res.status).toBe("pass");
   });
 
   it("fails when EXCUSED lacks mainComparison evidence", async () => {
     const api = mockFetch();
+    const badExcused = {
+      requirementId: "REQ-PROOF-4",
+      verdict: "EXCUSED",
+      expectedExit: 0,
+      observedExit: 1,
+      runner: { head: HEAD, replayUrl: REPLAY_URL },
+    };
     const res = await evaluateReplayGate(
       baseInput({
-        replayResults: [
-          {
-            requirementId: "REQ-PROOF-4",
-            verdict: "EXCUSED",
-            expectedExit: 0,
-            observedExit: 1,
-          },
-        ],
+        replayResults: [badExcused],
         records: [{ requirement: { id: "REQ-PROOF-4" }, replay: "EXCUSED" }],
       }),
-      { fetch: api.fetch, ...manifestDep() },
+      {
+        fetch: api.fetch,
+        fetchManifest: async () => validManifest({ results: [badExcused] }),
+      },
     );
     expect(res.status).toBe("fail");
     expect(res.message).toMatch(/main/i);

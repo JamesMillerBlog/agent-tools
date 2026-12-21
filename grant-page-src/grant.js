@@ -130,7 +130,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
       const ul = el('ul', undefined, 'checks');
       if (it.checksError) ul.append(el('li', 'Checks could not be loaded.'));
       else if (!it.checks.length && it.sha) ul.append(el('li', 'No checks reported.'));
-      for (const c of it.checks) ul.append(el('li', `${c.name}: ${c.result}`));
+      for (const c of it.checks) {
+        // Presentation only: keep the original check text and approval rules unchanged.
+        let checkClass = '';
+        if (c.result === 'success') checkClass = 'check-pass';
+        else if (['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale'].includes(c.result)) checkClass = 'check-error';
+        ul.append(el('li', `${c.name}: ${c.result}`, checkClass));
+      }
       card.append(ul);
       list.append(card);
     }

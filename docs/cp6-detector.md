@@ -9,7 +9,8 @@ script itself.
 
 ## What counts as a violation
 
-For every workspace in `orca worktree ps --json` and every live agent in it:
+For every workspace in `orca worktree ps --json` and every agent entry in it
+(including finished entries unless `--ignore-done` is set):
 
 | Where the agent runs | Verdict |
 | --- | --- |
@@ -22,7 +23,7 @@ For every workspace in `orca worktree ps --json` and every live agent in it:
 
 | Code | Meaning | Output |
 | --- | --- | --- |
-| `0` | no violations | nothing at all (silent) |
+| `0` | no non-ignored violations | nothing at all (silent) |
 | `10` | violations found | one JSON report on stdout |
 | `2` | tool error: the Orca CLI failed or emitted unparsable JSON | one-line reason on stderr |
 
@@ -35,16 +36,19 @@ automation) is responsible for telling Patricia.
 ```sh
 node scripts/cp6-detect.mjs                 # dry-run: report only
 node scripts/cp6-detect.mjs --enforce       # actually stop violations
+node scripts/cp6-detect.mjs --ignore-done   # ignore finished entries, report active/unknown ones
 node scripts/cp6-detect.mjs --allow agent-tools/cp6-detector   # allowlist a path substring
 node scripts/cp6-detect.mjs --help
 ```
 
 ### As an automation precheck
 
-Run it **without** `--enforce` before any step that would invoke a model:
+Run it **without** `--enforce` before any step that would invoke a model.
+For an observe-only wrapper, pass `--ignore-done` so finished host agents do
+not trigger a model run or notification; keep enforcement a separate action.
 
 ```sh
-node scripts/cp6-detect.mjs
+node scripts/cp6-detect.mjs --ignore-done
 case $? in
   0)  ;;                       # clean: skip the misplacement conversation entirely
   10) ;;                       # report to Patricia, do not start the model run
@@ -52,8 +56,10 @@ case $? in
 esac
 ```
 
-The exit code alone is enough for automation; only exit 0 guarantees a
-misplacement-free state. Because exit 0 prints nothing, the precheck adds no
+The exit code alone is enough for automation; exit 0 guarantees no
+non-ignored violations. With `--ignore-done`, done-only entries exit 0 silently,
+so the wrapper can skip the model run. Tool errors still exit 2, even if all
+visible entries are done. Because exit 0 prints nothing, the precheck adds no
 noise to logs. `--enforce` is for a separate cleanup action, after a human or
 the automation has decided to fence the stray dispatches: it runs
 `orca orchestration worker-stop --dispatch <id> --json` for each violation
@@ -91,6 +97,26 @@ Dry run with one violation (a pi agent on the host in a repo child workspace):
 grep-friendly logs; `violations` is the machine-readable form. No violations:
 exit 0, no bytes on stdout or stderr.
 
+## Ignoring finished agents
+
+`--ignore-done` skips only otherwise-violating entries whose agent `state`
+is exactly `done` (finished, nothing running). Unknown, missing, differently
+cased, or whitespace-suffixed states remain violations: fail closed.
+Filtering happens before enforcement, so `--enforce --ignore-done` never calls
+`worker-stop` for an ignored done entry.
+
+With the flag, exit-10 JSON includes numeric `ignoredDone`, counting skipped
+done entries; `violations` and `lines` contain only the remaining entries.
+For example, one done entry plus one working entry produces `ignoredDone: 1`
+and one violation. Allowed environments, main worktrees, folders, and
+allowlisted paths do not contribute to this count. Without the flag, done
+entries remain violations and the existing JSON shape is unchanged.
+
+When only done entries exist, stdout and stderr stay empty (there is no JSON
+report). Programmatic callers of `cp6Detect({ ignoreDone: true })` can read
+`ignoredDone` on the successful return object, including the silent exit-0
+case. Tool-error results retain their existing shape and exit code.
+
 ## Allowlisting
 
 Two mechanisms, both substring matches on the workspace path, and both
@@ -116,4 +142,7 @@ repo child workspace (exit 10 + JSON), the same on `sdlc-computer` and on any
 `sdlc-*` environment (exit 0 silent), bot home folder and non-repo folder
 (not violations), `--enforce` stopping exactly the violating dispatch, CLI
 error or unparsable JSON (exit 2), and that the script imports no model SDK
-and contains no network call.
+and contains no network call. Additional cases cover done-only silence and
+counts, mixed-state JSON, opt-in/backward compatibility, exact-state matching,
+fail-closed tool errors with the flag, and enforcement never stopping ignored
+entries.

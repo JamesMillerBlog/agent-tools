@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { cp6Detect } from '../scripts/cp6-detect.mjs';
+import { cp6Detect, parseArgs } from '../scripts/cp6-detect.mjs';
 
 // Fixtures modeled on real `orca worktree ps --json` and
 // `orca orchestration worker-list --json` output (shapes observed live).
@@ -176,6 +176,85 @@ describe('cp6-detect: classification', () => {
     expect(result.code).toBe(10);
     const report = JSON.parse(result.stdout);
     expect(report.violations[0].dispatchId).toBeNull();
+  });
+});
+
+describe('cp6-detect: --ignore-done', () => {
+  it('parses the opt-in flag and leaves it disabled by default', () => {
+    expect(parseArgs([]).ignoreDone).toBe(false);
+    expect(parseArgs(['--ignore-done', '--enforce']).ignoreDone).toBe(true);
+    expect(parseArgs(['--ignore-done']).error).toBeUndefined();
+  });
+
+  it('done-only violations exit 0 silently and expose the ignored count to callers', async () => {
+    const runner = makeRunner({ ps: [worktree({ agents: [agent({ state: 'done' }), agent({ address: 'term_done2', state: 'done' })] })] });
+    const result = await cp6Detect({ runner, ignoreDone: true });
+    expect(result).toEqual({ code: 0, stdout: '', stderr: '', ignoredDone: 2 });
+  });
+
+  it('mixed states report only non-done violations with a numeric ignoredDone count', async () => {
+    const runner = makeRunner({ ps: [worktree({ agents: [agent({ state: 'done' }), agent({ address: 'term_live', state: 'working' })] })] });
+    const result = await cp6Detect({ runner, ignoreDone: true });
+    expect(result.code).toBe(10);
+    const report = JSON.parse(result.stdout);
+    expect(report.ignoredDone).toBe(1);
+    expect(report.violations.map(v => v.agent)).toEqual(['term_live']);
+    expect(report.lines).toHaveLength(1);
+    expect(report.lines[0]).toContain('term_live');
+  });
+
+  it('without the flag, done remains a violation and the JSON shape stays unchanged', async () => {
+    const runner = makeRunner({ ps: [worktree({ agents: [agent({ state: 'done' })] })] });
+    const result = await cp6Detect({ runner });
+    expect(result.code).toBe(10);
+    const report = JSON.parse(result.stdout);
+    expect(report.violations[0].state).toBe('done');
+    expect(report).not.toHaveProperty('ignoredDone');
+    expect(result).not.toHaveProperty('ignoredDone');
+  });
+
+  it.each(['unknown', 'DONE', 'done ', '', null])('does not ignore unrecognized state %j', async state => {
+    const runner = makeRunner({ ps: [worktree({ agents: [agent({ state })] })] });
+    const result = await cp6Detect({ runner, ignoreDone: true });
+    expect(result.code).toBe(10);
+    const report = JSON.parse(result.stdout);
+    expect(report.ignoredDone).toBe(0);
+    expect(report.violations).toHaveLength(1);
+  });
+
+  it('--enforce never stops an ignored done entry, even alongside live violations', async () => {
+    const runner = makeRunner({
+      ps: [worktree({ agents: [agent({ state: 'done' }), agent({ address: 'term_live' })] })],
+      workers: workersList([worker(), worker({ terminal: 'term_live', dispatchId: 'ctx_live' })]),
+    });
+    const result = await cp6Detect({ runner, enforce: true, ignoreDone: true });
+    expect(result.code).toBe(10);
+    expect(runner.calls.filter(c => c[1] === 'worker-stop')).toEqual([
+      ['orchestration', 'worker-stop', '--dispatch', 'ctx_live', '--json'],
+    ]);
+    const report = JSON.parse(result.stdout);
+    expect(report.ignoredDone).toBe(1);
+    expect(report.violations[0].stop).toBe('stopped');
+  });
+
+  it('counts only otherwise-violating done entries and never stops them', async () => {
+    const runner = makeRunner({ ps: [
+      worktree({ agents: [agent({ state: 'done' })] }),
+      worktree({ isMainWorktree: true, agents: [agent({ state: 'done' })] }),
+      worktree({ environment: { name: 'sdlc-computer' }, agents: [agent({ state: 'done' })] }),
+      worktree({ path: '/allowed', agents: [agent({ state: 'done' })] }),
+    ] });
+    const result = await cp6Detect({ runner, enforce: true, ignoreDone: true, allow: ['/allowed'] });
+    expect(result).toEqual({ code: 0, stdout: '', stderr: '', ignoredDone: 1 });
+    expect(runner.calls.some(c => c[1] === 'worker-stop')).toBe(false);
+  });
+
+  it.each(['psError', 'psGarbage', 'workersError'])('preserves exit 2 for %s even with done-only entries', async failure => {
+    const runner = makeRunner({ ps: [worktree({ agents: [agent({ state: 'done' })] })], [failure]: true });
+    const result = await cp6Detect({ runner, ignoreDone: true });
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).not.toBe('');
   });
 });
 

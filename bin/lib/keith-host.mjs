@@ -49,7 +49,7 @@ const json = (text) => {
   }
 };
 
-/** Operator-supplied input: paths and relay host come from env, never from a file in the repo. */
+/** Operator-supplied input: paths and the optional relay host come from env, never from a file in the repo. */
 export function loadInput(env = process.env) {
   const need = (name) => {
     if (!env[name]) throw new Error(`Usage: set ${name} (see docs/keith-computer-runbook.md)`);
@@ -69,7 +69,8 @@ export function loadInput(env = process.env) {
     ],
     botHome: need("SDLC_KEITH_BOT_HOME"),
     vaultRoot: need("SDLC_KEITH_VAULT_ROOT"),
-    relayHost: need("SDLC_KEITH_RELAY_HOST"),
+    // Optional: unset, empty or "none" adds no host (the Mac pairs in over loopback).
+    relayHost: env.SDLC_KEITH_RELAY_HOST || undefined,
     slackConnected: env.SDLC_KEITH_SLACK_CONNECTED === "1",
     macBotRestoreArgv: env.SDLC_KEITH_MAC_BOT_RESTORE_ARGV ? JSON.parse(env.SDLC_KEITH_MAC_BOT_RESTORE_ARGV) : undefined,
   };
@@ -78,7 +79,7 @@ export function loadInput(env = process.env) {
 /** Collect observations from the live container. Credential values are compared in-container only. */
 export async function collectObservations(input) {
   const container = input.container;
-  const inside = json(await exec(container, "agent", ["node", OBSERVER, "observe", ...(input.slackConnected ? ["--slack"] : []), "--relay", input.relayHost]));
+  const inside = json(await exec(container, "agent", ["node", OBSERVER, "observe", ...(input.slackConnected ? ["--slack"] : []), "--relay", input.relayHost || "none"]));
   const info = json(await docker(["inspect", container]))[0];
   const mounts = [];
   for (const m of info.Mounts || []) {

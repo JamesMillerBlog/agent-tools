@@ -12,3 +12,4 @@ src/lib/attest.js
 rules/attest-ca.pub
 image.lock
 patches/cp5/**
+.mergify.yml

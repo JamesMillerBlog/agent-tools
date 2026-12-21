@@ -70,6 +70,14 @@ runtime digest and trusted-base image.lock are compared by the runtime loader.
   exit code is printed. Needs this checkout's installed `node_modules` (`npm ci --offline`
   where cache is populated). No host write credential used. `--keep` retains scratch for review.
 
+## Status, stated plainly (nothing here is proven or active)
+
+- The digest is the single parameter. `sha256:483ffb2e…` was built from `eca277c` and predates PR 91's image inputs.
+  Refill with `fill-digest.mjs` from an image rebuilt from the main being landed (after PR 93 merges). Do not land against 483ffb2.
+- `SDLC_REPLAY_URL` stays unset until a trusted replay URL exists; artifacts say replay PENDING.
+- REQ-PROOF-8 is not enrolled. REQ-PROOF-7 is not an enforced requirement yet: its `eca277c` text is in the enrollment file
+  but the scope gate (PR 93) is not landed, and it must be re-reviewed against PR 93's text before activation. Neither is claimed proven.
+
 ## Exact admin commands / apply order
 
 First merge this inert PR through normal human review; then Patricia alone, in a clean

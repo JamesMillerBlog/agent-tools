@@ -35,6 +35,7 @@ function assertReplayWorkflowInvariants(text) {
   expect(replayStep.env?.GH_TOKEN).toBeUndefined();
   expect(replayStep.env?.GITHUB_TOKEN).toBeUndefined();
   expect(JSON.stringify(replayStep.env ?? {})).not.toContain("secrets.");
+  expect(text).toContain("loadApprovedContract");
   // Pinned action SHAs, never floating tags
   expect(text).not.toMatch(/uses:\s+actions\/checkout@v\d+/);
   // No write permissions

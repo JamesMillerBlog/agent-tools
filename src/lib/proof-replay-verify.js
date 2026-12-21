@@ -149,32 +149,52 @@ export function parseReplayUrl(rawUrl) {
   };
 }
 
-/** Fetch the uploaded replay manifest artifact for a specific runId via the GitHub API.
- * Requires exactly one non-expired artifact named REPLAY_MANIFEST_ARTIFACT.
+/** Fetch the uploaded replay manifest artifact for a specific runId via the paginated GitHub API.
+ * Enforces pre-download size cap and unzip timeout; requires exactly one non-expired artifact.
  * @param {string} repo @param {string} runId
- * @param {{ token?: string, apiUrl?: string }} options
+ * @param {{ token?: string, apiUrl?: string, maxArtifactBytes?: number, maxPages?: number }} options
  * @param {{ fetch?: typeof globalThis.fetch, extractZipJson?: (buf:Buffer)=>any }} [deps] */
 export async function fetchRunManifest(repo, runId, options, deps = {}) {
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const apiUrl = options.apiUrl ?? "https://api.github.com";
+  const maxBytes = options.maxArtifactBytes ?? 10 * 1024 * 1024;
+  const maxPages = options.maxPages ?? 10;
   const headers = {
     accept: "application/vnd.github+json",
     "user-agent": "sdlc-proof-replay-verify",
     ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
   };
-  const listRes = await fetchFn(
-    `${apiUrl}/repos/${repo}/actions/runs/${runId}/artifacts`,
-    { headers },
-  );
-  if (!listRes.ok) {
-    throw new Error(`artifact list failed (HTTP ${listRes.status})`);
+
+  /** @type {any[]} */
+  const matches = [];
+  let seen = 0;
+  for (let page = 1; page <= maxPages; page++) {
+    const listRes = await fetchFn(
+      `${apiUrl}/repos/${repo}/actions/runs/${runId}/artifacts?per_page=100&page=${page}`,
+      { headers },
+    );
+    if (!listRes.ok) {
+      throw new Error(`artifact list failed (HTTP ${listRes.status})`);
+    }
+    const data = await listRes.json();
+    const artifacts = Array.isArray(data?.artifacts) ? data.artifacts : [];
+    for (const a of artifacts) {
+      if (a?.name === REPLAY_MANIFEST_ARTIFACT && a?.expired !== true) {
+        matches.push(a);
+      }
+    }
+    seen += artifacts.length;
+    const total = Number(data?.total_count);
+    if (artifacts.length === 0 || (Number.isFinite(total) && seen >= total)) {
+      break;
+    }
   }
-  const data = await listRes.json();
-  const matches = (data?.artifacts ?? []).filter(
-    (/** @type {any} */ a) => a?.name === REPLAY_MANIFEST_ARTIFACT && a?.expired !== true,
-  );
   if (matches.length !== 1) {
     throw new Error(`expected exactly 1 ${REPLAY_MANIFEST_ARTIFACT} artifact, found ${matches.length}`);
+  }
+  const sizeBytes = Number(matches[0].size_in_bytes ?? 0);
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > maxBytes) {
+    throw new Error(`artifact size ${sizeBytes} exceeds allowed cap ${maxBytes}`);
   }
   const dlRes = await fetchFn(
     `${apiUrl}/repos/${repo}/actions/artifacts/${matches[0].id}/zip`,
@@ -183,12 +203,14 @@ export async function fetchRunManifest(repo, runId, options, deps = {}) {
   if (!dlRes.ok) {
     throw new Error(`artifact download failed (HTTP ${dlRes.status})`);
   }
-  if (deps.extractZipJson) {
-    const buf = Buffer.from(await dlRes.arrayBuffer());
-    return deps.extractZipJson(buf);
+  const zipBuf = Buffer.from(await dlRes.arrayBuffer());
+  if (zipBuf.byteLength > maxBytes) {
+    throw new Error(`downloaded artifact size ${zipBuf.byteLength} exceeds cap ${maxBytes}`);
   }
-  // Default extraction using Node zlib/unzip for single-file artifact zip.
-  const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  if (deps.extractZipJson) {
+    return deps.extractZipJson(zipBuf);
+  }
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { execFile } = await import("node:child_process");
@@ -197,8 +219,13 @@ export async function fetchRunManifest(repo, runId, options, deps = {}) {
   const dir = await mkdtemp(join(tmpdir(), "sdlc-replay-art-"));
   try {
     const zipPath = join(dir, "manifest.zip");
-    await writeFile(zipPath, Buffer.from(await dlRes.arrayBuffer()));
-    const out = (await exec("unzip", ["-p", zipPath, "replay-manifest.json"], { maxBuffer: 4 * 1024 * 1024 })).stdout;
+    await writeFile(zipPath, zipBuf);
+    const out = (
+      await exec("unzip", ["-p", zipPath, "replay-manifest.json"], {
+        maxBuffer: 4 * 1024 * 1024,
+        timeout: 15000,
+      })
+    ).stdout;
     return JSON.parse(out);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -236,8 +263,8 @@ export async function verifyReplayRun(replayUrl, options, deps = {}) {
   if (!SHA40_RE.test(options.headSha ?? "")) {
     return { ok: false, message: "expected PR head SHA missing or invalid" };
   }
-  if (options.prNumber !== undefined && (!Number.isSafeInteger(options.prNumber) || options.prNumber < 1)) {
-    return { ok: false, message: "expected PR number invalid" };
+  if (!Number.isSafeInteger(options.prNumber) || /** @type {number} */ (options.prNumber) < 1) {
+    return { ok: false, message: "expected PR number missing or invalid" };
   }
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const apiUrl = options.apiUrl ?? "https://api.github.com";
@@ -355,7 +382,22 @@ export async function verifyReplayRun(replayUrl, options, deps = {}) {
   if (manifest.replayUrl !== replayUrl) {
     return { ok: false, message: "replay manifest replayUrl does not match SDLC_REPLAY_URL" };
   }
+  /** @type {Set<string>} */
+  const seenReqs = new Set();
   for (const r of manifest.results) {
+    if (typeof r?.requirementId !== "string" || !r.requirementId) {
+      return { ok: false, message: "replay manifest result missing requirementId" };
+    }
+    if (seenReqs.has(r.requirementId)) {
+      return { ok: false, message: `replay manifest contains duplicate requirementId: ${r.requirementId}` };
+    }
+    seenReqs.add(r.requirementId);
+    if (r.verdict !== "PASS" && r.verdict !== "EXCUSED") {
+      return {
+        ok: false,
+        message: `replay manifest result for ${r.requirementId} has disallowed verdict: ${String(r.verdict)}`,
+      };
+    }
     if (r?.runner?.head !== options.headSha || r?.runner?.replayUrl !== replayUrl) {
       return {
         ok: false,
@@ -440,12 +482,40 @@ export async function evaluateReplayGate(input, deps = {}) {
     return { name: "proof-replay", status: "fail", message: runCheck.message };
   }
 
-  const results = input.replayResults ?? [];
+  const verifiedResults = runCheck.manifest.results;
+  // Cross-check caller-supplied local replayResults if provided: any mismatch FAILS.
+  if (Array.isArray(input.replayResults) && input.replayResults.length > 0) {
+    if (input.replayResults.length !== verifiedResults.length) {
+      return {
+        name: "proof-replay",
+        status: "fail",
+        message: "local replayResults count differs from API-verified manifest results",
+      };
+    }
+    for (const local of input.replayResults) {
+      const remote = verifiedResults.find((/** @type {any} */ v) => v.requirementId === local?.requirementId);
+      if (
+        !remote ||
+        remote.verdict !== local.verdict ||
+        (local.expectedExit !== undefined && remote.expectedExit !== local.expectedExit) ||
+        (local.observedExit !== undefined && remote.observedExit !== local.observedExit) ||
+        (local.runner?.head !== undefined && remote.runner?.head !== local.runner.head) ||
+        (local.runner?.replayUrl !== undefined && remote.runner?.replayUrl !== local.runner.replayUrl)
+      ) {
+        return {
+          name: "proof-replay",
+          status: "fail",
+          message: `local replayResults differ from API-verified manifest for ${local?.requirementId ?? "unknown"}`,
+        };
+      }
+    }
+  }
+
   const problems = [];
   for (const reqId of input.requirements) {
-    const matching = results.filter((r) => r?.requirementId === reqId);
+    const matching = verifiedResults.filter((/** @type {any} */ r) => r?.requirementId === reqId);
     if (matching.length !== 1) {
-      problems.push(`${reqId}: missing or duplicate replay result`);
+      problems.push(`${reqId}: missing or duplicate replay result in verified manifest`);
       continue;
     }
     const r = matching[0];
@@ -457,11 +527,13 @@ export async function evaluateReplayGate(input, deps = {}) {
         mc?.failedOnMain === true &&
         mc?.truncated === false &&
         mc?.error === false &&
-        mc?.exitCode === r.observedExit
+        mc?.exitCode === r.observedExit &&
+        (mc.signal ?? null) === (r.signal ?? null) &&
+        (r.observedStdoutDigest === undefined || mc.stdoutDigest === r.observedStdoutDigest)
       ) {
         continue;
       }
-      problems.push(`${reqId}: EXCUSED without clean matching main-comparison failure evidence`);
+      problems.push(`${reqId}: EXCUSED without matching exitCode, signal, and stdoutDigest main-comparison evidence`);
       continue;
     }
     problems.push(`${reqId}: replay verdict is ${r.verdict ?? "missing"}`);

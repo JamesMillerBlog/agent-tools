@@ -25,6 +25,10 @@ const prNumber = prRaw ? Number(prRaw) : undefined;
 const reqsRaw = arg("--reqs") ?? "";
 const requirements = reqsRaw.split(",").map((s) => s.trim()).filter(Boolean);
 
+if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
+  console.error("proof-replay gate refused: --pr is required and must be a positive integer");
+  process.exit(1);
+}
 if (!requirements.length) {
   console.error("proof-replay gate refused: --reqs is required and must be non-empty");
   process.exit(1);

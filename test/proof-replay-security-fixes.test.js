@@ -76,7 +76,7 @@ describe("PR 108 security review regressions", () => {
     // Forged workflow_run from non-main branch must be rejected
     const badBranch = await verifyReplayRun(
       REPLAY_URL,
-      { repo: REPO, headSha: HEAD, trustedRef: "refs/heads/main", workflowPath: WORKFLOW_PATH, jobNamePrefix: "replay", token: "t" },
+      { repo: REPO, prNumber: 108, headSha: HEAD, trustedRef: "refs/heads/main", workflowPath: WORKFLOW_PATH, jobNamePrefix: "replay", token: "t" },
       {
         fetch: async (url) => {
           if (String(url).includes("/actions/runs/")) {

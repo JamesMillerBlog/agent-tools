@@ -31,6 +31,7 @@ jobs:
     name: replay
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: proofs
     outputs:
       replay_url: ${{ steps.resolve_url.outputs.replay_url }}
       replay_verdict: ${{ steps.run_replay.outputs.replay_verdict }}
@@ -83,19 +84,21 @@ jobs:
           await appendFile(process.env.GITHUB_OUTPUT, lines);
           JS
 
-      - name: 'Prepare proof records and contract requirements (base-side)'
+      - name: 'Prepare proof records from approved Linear contract (PR 98 contract reader)'
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
+          LINEAR_READ_KEY: ${{ secrets.LINEAR_READ_KEY }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+          PR_BASE_SHA: ${{ steps.target.outputs.base_sha }}
           SDLC_RECORDS_DIR: ${{ runner.temp }}/proof-records
         run: |
           node --input-type=module <<'JS'
           import { appendFile } from 'node:fs/promises';
           import { randomBytes } from 'node:crypto';
           import { parseProofMetadata } from './base-tools/src/lib/proof-gate.js';
-          import { prepareReplayInputs } from './base-tools/src/lib/proof-replay-prepare.js';
+          import { loadApprovedContract, prepareReplayInputs } from './base-tools/src/lib/proof-replay-prepare.js';
           const api = process.env.GITHUB_API_URL || 'https://api.github.com';
           const repo = process.env.GITHUB_REPOSITORY;
           const prNumber = Number(process.env.PR_NUMBER);
@@ -111,20 +114,33 @@ jobs:
             process.exit(1);
           }
           const pr = await prRes.json();
+          // PR body supplies ONLY ticket identifier and record URLs — NEVER requirements!
           const meta = parseProofMetadata(pr.body ?? '');
+          const contract = await loadApprovedContract({
+            repo,
+            ticket: meta.ticket,
+            baseSha: process.env.PR_BASE_SHA,
+            linearKey: process.env.LINEAR_READ_KEY,
+          });
+          if (!contract.ok) {
+            console.error(`approved contract load failed: ${contract.message}`);
+            process.exit(1);
+          }
           const res = await prepareReplayInputs({
             repo,
             prNumber,
+            ticket: contract.ticket,
+            contractHash: contract.hash,
             recordsDir: process.env.SDLC_RECORDS_DIR,
             recordUrls: meta.urls,
-            contractRequirements: meta.reqs,
+            contractRequirements: contract.requirements,
           });
           if (!res.ok) {
             console.error(`prepare replay inputs failed: ${res.message}`);
             process.exit(1);
           }
           const delim = `EOF_${randomBytes(8).toString('hex')}`;
-          await appendFile(process.env.GITHUB_OUTPUT, `reqs<<${delim}\n${res.reqs.join(',')}\n${delim}\n`);
+          await appendFile(process.env.GITHUB_OUTPUT, `reqs<<${delim}\n${res.reqs.join(',')}\n${delim}\ncontract_hash<<${delim}\n${contract.hash}\n${delim}\n`);
           JS
 
       - name: 'Check out PR head as read-only data (exact verified SHA)'

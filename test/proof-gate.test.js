@@ -2,7 +2,7 @@
 // JAM-359 expected-red spec, PR 64 it.fails convention. No network/process/secret I/O.
 import { describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ body: '', summary: '' }))
+const state = vi.hoisted(() => ({ body: '', summary: '', paths: /** @type {string[]} */ ([]) }))
 vi.mock('node:fs/promises', async importOriginal => ({
   ...await importOriginal(),
   readFile: vi.fn(async path => {
@@ -12,7 +12,7 @@ vi.mock('node:fs/promises', async importOriginal => ({
   appendFile: vi.fn(async (_path, text) => { state.summary += text }),
 }))
 vi.mock('node:child_process', () => ({ execFile: Object.assign(vi.fn((_cmd, _args, _options, callback) => callback(null, '', '')), {}), spawn: vi.fn(() => { throw new Error('process forbidden in fixture') }) }))
-vi.mock('../src/lib/protected.js', () => ({ readAtCommit: async () => 'rules/**\n', changedPaths: async () => [], matchProtected: () => [] }))
+vi.mock('../src/lib/protected.js', () => ({ readAtCommit: async () => 'rules/**\n', changedPaths: async () => state.paths, matchProtected: () => [] }))
 // Isolate requirement gate from existing head attestation; proof signature verification
 // is NOT mocked in proof-run.test.js. Production must still enforce both trust chains.
 vi.mock('../src/lib/attest.js', async importOriginal => ({ ...await importOriginal(), loadAnchor: async () => 'synthetic-anchor', verifyAttestation: () => ({ ok: true, message: 'fixture head attestation' }) }))
@@ -37,10 +37,11 @@ function record(req = 'REQ-PROOF-1') {
   }
 }
 
-/** @param {{reqs?: string[], records?: any[], replayOutput?: string, evidence?: any}} [options] */
-function fixture({ reqs = ['REQ-PROOF-1'], records = [record()], replayOutput = 'checked\n', evidence = null } = {}) {
-  state.body = renderBody('', 'JAM-359', reqs, [], '', sections)
+/** @param {{reqs?: string[], records?: any[], replayOutput?: string, evidence?: any, paths?: string[], proofUrls?: string[]}} [options] */
+function fixture({ reqs = ['REQ-PROOF-1'], records = [record()], replayOutput = 'checked\n', evidence = null, paths = ['src/check.mjs'], proofUrls = records.map(proof => `https://example.test/proofs/${proof.requirement.id}.json`) } = {}) {
+  state.body = renderBody('', 'JAM-359', reqs, proofUrls, '', sections)
   state.summary = ''
+  state.paths = paths
   const replay = vi.fn(async proof => ({ ...structuredClone(proof.result), stdout: replayOutput }))
   const verifyRecord = vi.fn(async proof => ({ ok: !!proof.sig, message: proof.sig ? 'fixture signature valid' : 'signature missing' }))
   const mainFailureEvidence = vi.fn(async () => evidence)
@@ -169,6 +170,74 @@ describe('SPEC RED REQ-PROOF-5: only trusted CI main-failure evidence excuses te
     const result = await f.invoke()
     expect(result.exitCode).toBe(1)
     expect(result.data.checks).toContainEqual(expect.objectContaining({ name: 'proof-baseline:REQ-PROOF-1', status: 'fail' }))
+  })
+})
+
+describe('SPEC RED REQ-PROOF-6: proof presence and strict docs-only exemption', () => {
+  spec('no proofs on code diff fails instead of accepting None supplied', async () => {
+    const f = fixture({ records: [], paths: ['src/check.mjs'] })
+    expect(state.body).toContain('Proofs:\n- None supplied')
+    const result = await f.invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.data.checks).toContainEqual(expect.objectContaining({ name: 'proofs-required', status: 'fail', message: expect.stringMatching(/missing proof/) }))
+  })
+
+  spec('listed, verified per-REQ proofs on code diff pass presence gate', async () => {
+    const f = fixture({ paths: ['src/check.mjs'] })
+    const result = await f.invoke()
+    expect(result.exitCode).toBe(0)
+    expect(result.data.checks).toContainEqual(expect.objectContaining({ name: 'proofs-required', status: 'pass' }))
+    expect(proofCheck(result).status).toBe('pass')
+    expect(f.replay).toHaveBeenCalledTimes(1)
+  })
+
+  spec('docs-only diff without proof entry passes with explicit docs-only exemption', async () => {
+    const f = fixture({ records: [], paths: ['README.md', 'docs/guide.md', 'docs/nested/design.md'] })
+    state.body = state.body.replace('Proofs:\n- None supplied\n', '')
+    const result = await f.invoke()
+    expect(result.exitCode).toBe(0)
+    expect(result.data.checks).toContainEqual(expect.objectContaining({ name: 'proofs-required', status: 'skip', message: expect.stringMatching(/docs-only/) }))
+    expect(f.replay).not.toHaveBeenCalled()
+  })
+
+  spec('docs-only plus one code file loses exemption and fails without proofs', async () => {
+    const f = fixture({ records: [], paths: ['README.md', 'docs/guide.md', 'src/check.mjs'] })
+    const result = await f.invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.data.checks).toContainEqual(expect.objectContaining({ name: 'proofs-required', status: 'fail' }))
+  })
+
+  spec('literal None supplied is allowed when trusted diff is docs-only', async () => {
+    const f = fixture({ records: [], paths: ['docs/design.md'] })
+    expect(state.body).toContain('Proofs:\n- None supplied')
+    const result = await f.invoke()
+    expect(result.exitCode).toBe(0)
+    expect(result.data.checks).toContainEqual(expect.objectContaining({ name: 'proofs-required', status: 'skip', message: expect.stringMatching(/docs-only/) }))
+  })
+
+  spec('listed proof for one REQ cannot hide missing proof entry for another', async () => {
+    const f = fixture({ reqs: ['REQ-PROOF-1', 'REQ-PROOF-2'], paths: ['src/check.mjs'] })
+    const result = await f.invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.data.checks).toContainEqual(expect.objectContaining({ name: 'proofs-required', status: 'fail', message: expect.stringMatching(/REQ-PROOF-2/) }))
+  })
+
+  spec('unlisted record does not bypass None supplied in managed block', async () => {
+    const f = fixture({ proofUrls: [], paths: ['src/check.mjs'] })
+    const result = await f.invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.data.checks).toContainEqual(expect.objectContaining({ name: 'proofs-required', status: 'fail' }))
+  })
+
+  spec.each([
+    { paths: ['docs/check.js'] }, { paths: ['test/README.md'] },
+    { paths: ['.github/workflows/README.md'] }, { paths: ['package.json'] },
+    { paths: [] }, { paths: ['docs/../src/check.md'] },
+  ])('non-docs or invalid diff $paths never earns exemption', async ({ paths }) => {
+    const f = fixture({ records: [], paths })
+    const result = await f.invoke()
+    expect(result.exitCode).toBe(1)
+    expect(result.data.checks).toContainEqual(expect.objectContaining({ name: 'proofs-required', status: 'fail' }))
   })
 })
 

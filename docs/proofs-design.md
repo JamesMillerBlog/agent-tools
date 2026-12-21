@@ -10,6 +10,8 @@ exit/assertions, signs JSON with existing recipe container attestation identity.
 REQ-PROOF-4: trusted CI replays every check on PR head in pinned image; missing, failing,
 invalid or different proof blocks gate.
 REQ-PROOF-5: only independently obtained main CI failure evidence can excuse test regression.
+REQ-PROOF-6: missing proof entries or managed SDLC `Proofs: - None supplied` fail the gate,
+unless trusted changed-path inspection establishes the strict docs-only exemption below.
 
 This PR implements none of those features. Acceptance tests exercise existing exported
 `run`/`renderBody` boundaries with proposed injected dependencies. Current proof command only
@@ -145,6 +147,8 @@ metadata, enforces unique complete mapping, size/origin limits, and verifies sig
 running any command. Reject unsigned/catch-all/unknown/duplicate/missing record, wrong repo,
 head or image. Proof failure is blocking even if replay reproduces failure. Render independent
 `proof:REQ-ID` checks and aggregate failure in existing `sdlc ci gate` exit status.
+The only coverage exemption is REQ-PROOF-6's machine-established docs-only rule; it marks
+proof checks SKIP with an explicit reason, never fabricates successful requirement evidence.
 
 Trusted replay launcher, not PR-controlled JavaScript, starts exact PR head checkout inside
 pinned sdlc image (digest must match record and approved workflow image). No app token,
@@ -175,6 +179,47 @@ Preserve record FAIL and blocking `proof:REQ-ID`: an excused pre-existing failin
 successful proof of requirement (REQ-PROOF-4). Successful focused requirement proof remains
 necessary. Expected-red specification tests are not main-failure excuses: outer `it.fails` suite
 succeeds because implementation gap is explicitly tracked, and XPASS forces promotion.
+
+## REQ-PROOF-6: proof presence and docs-only exemption
+
+Reported gap: PRs 62 and 67 had managed SDLC `Proofs: - None supplied` while `sdlc / gate`
+was green. This is motivating observation supplied with task, not independently re-verified
+historical evidence. New `proofs-required` gate check must fail (exit 1) for a non-docs PR when
+managed SDLC block has no proof entry for any authoritative required REQ, including missing
+Proofs section, empty list or literal `- None supplied`. A record discovered elsewhere does
+not repair absent managed entry. A generic URL list is not sufficient: resolve each immutable
+record URL, verify record REQ binding and require one entry per required ID. Existing signature,
+head/image, replay and complete-coverage checks still apply. Valid listed per-REQ records yield
+`proofs-required: pass`; an unrelated external URL or prose cannot earn PASS.
+
+Docs-only is deliberately narrower than arbitrary `docs/**` or unrestricted `*.md`:
+
+- Trusted base-to-head changed-path set must be nonempty and successfully enumerated.
+- Every path must be a regular Markdown file, case-sensitive `.md`, either directly at
+  repository root (`README.md`, `CHANGELOG.md`) or beneath `docs/` at any depth
+  (`docs/guide.md`, `docs/nested/design.md`). Path components must be nonempty, not `.` or
+  `..`, not hidden (leading dot), and use `/`; reject absolute paths, backslashes and NUL.
+- No code, workflow, test or config file may change. In particular `docs/check.js`,
+  `test/README.md`, `.github/workflows/README.md`, `package.json` and any `.sdlc/**` path
+  are NOT docs-only. Markdown elsewhere is not exempt. Mixed docs plus one code file fails.
+- Trusted Git diff supplies paths and modes, including both old and new paths for renames
+  and copies and old mode for deletions. Symlinks, gitlinks/submodules, file-type changes,
+  unknown modes or failed/incomplete diff enumeration are not exempt. Agent PR prose,
+  labels, file extension alone and working-tree copies are not classification authority.
+
+For an eligible diff, missing entries AND literal `Proofs: - None supplied` are permitted:
+`proofs-required: skip` with message `docs-only` plus checked paths/count; per-REQ coverage
+checks likewise SKIP. Do not replay nonexistent proofs or pretend requirements passed.
+Exception skips absent proof obligations only; if proofs are supplied, validate them normally
+and do not hide invalid signatures or failed replay. Head attestation, author, protected-path,
+privacy, PR-body and other required checks remain enforced regardless of docs-only status.
+Docs-only declarations cannot override trusted diff. Empty or unreadable diff fails closed.
+
+PR body Summary or Risks must list this exact policy (root Markdown or `docs/**/*.md` only,
+nonempty regular-file diff, no code/workflow/test/config, trusted rename/mode inspection).
+It must also state whether this PR is exempt. This spec PR changes tests, so is NOT docs-only
+and does not claim exemption. Workflow implementation and deployment remain admin follow-up;
+this amendment adds design and expected-red cases only, not current enforcement.
 
 ## PR Artifacts
 

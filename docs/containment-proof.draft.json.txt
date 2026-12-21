@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "image_digest": "sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe",
+  "test_commit": "49bbe8b24479fa92c805e8e39dbc556fafbebc55",
+  "date": "2026-12-21",
+  "layers": {
+    "launch": {
+      "status": "pass",
+      "evidence": "Historical pinned-image container-computer lifecycle prove exit 0: https://github.com/JamesMillerBlog/agent-tools/pull/60 and https://github.com/JamesMillerBlog/agent-tools/blob/d368901087c4b26e97142fe31c9bc337fb26127c/60/sdlc-proof-0.md . PR65 readback fix: https://github.com/JamesMillerBlog/agent-tools/pull/65 (create/repeat exit 0; earlier lifecycle exit 1 not concealed). Historical contained jobs opened PRs as App: https://github.com/JamesMillerBlog/agent-tools/pull/61 and https://github.com/JamesMillerBlog/agent-tools/pull/67 . GLM hold remains; no new model run or universal host-launch prohibition claimed."
+    },
+    "credentials": {
+      "status": "pass",
+      "evidence": "Single-repo token and per-container repo-bound cert contracts: https://github.com/JamesMillerBlog/agent-tools/blob/d7181b6378486fec1c7630c9ac7daaec1a300ae8/docs/worker-token.md and https://github.com/JamesMillerBlog/agent-tools/blob/d7181b6378486fec1c7630c9ac7daaec1a300ae8/docs/attestation.md . Coordinator CP7 receipt in proofs/containment-receipts.md: blog push HTTP403 from agent-tools container, repo-mismatched cert, mint refused; CP7 process exit not supplied. Separate coordinator dry runs: public read 0, blog push 128/no credential, own repo push 0. https://github.com/JamesMillerBlog/agent-tools/pull/79 helper tests are stubbed/open, not live keith proof. Same-user host access and separate blog containers remain limits."
+    },
+    "merge_backstop": {
+      "status": "pass",
+      "evidence": "S3 head-bound passkey grants; required grant-valid Actions context documented in https://github.com/JamesMillerBlog/agent-tools/blob/8e6137914a36c7ed175d95d8e3ac47216537649c/71/sdlc-proof-0.md . Native job proven SUCCESS on PR72: https://github.com/JamesMillerBlog/agent-tools/actions/runs/50773443643/job/156690023031 and https://github.com/JamesMillerBlog/agent-tools/pull/72 . No merge attempted; Mergify draft/automated merge remains unproven. James owns landing and grants; other required checks still apply."
+    },
+    "detection": {
+      "status": "pass",
+      "evidence": "Merged CP6 script/tests: https://github.com/JamesMillerBlog/agent-tools/pull/67 and https://github.com/JamesMillerBlog/agent-tools/commit/49bbe8b24479fa92c805e8e39dbc556fafbebc55 . https://github.com/JamesMillerBlog/agent-tools/blob/ef6c4744b9e16b1d08e20c838771d6126e14276c/67/proof-cp6-detector.md records vitest exit 0/18 tests. Coordinator receipts in proofs/containment-receipts.md: live dry-run exit10, 41 all-done entries/0 not-done; hourly observe-only configured, first result detectExit10/total41/notDone0/live[]. Wrapper exit1 deliberately skips model/mail. No enforcement, alerting or sustained uptime proven; host workers temporarily authorized during GLM hold."
+    }
+  }
+}

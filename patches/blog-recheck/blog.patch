@@ -1,0 +1,54 @@
+diff --git a/.github/workflows/requires-recheck.yml b/.github/workflows/requires-recheck.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/requires-recheck.yml
+@@ -0,0 +1,12 @@
++name: 'sdlc requires recheck'
++on:
++  schedule:
++    - cron: '*/15 * * * *'
++  workflow_dispatch:
++permissions:
++  contents: read
++  actions: write
++  pull-requests: read
++jobs:
++  recheck:
++    uses: JamesMillerBlog/agent-tools/.github/workflows/requires-recheck.yml@d7181b6378486fec1c7630c9ac7daaec1a300ae8
+diff --git a/scripts/release/requires-recheck.test.mjs b/scripts/release/requires-recheck.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/scripts/release/requires-recheck.test.mjs
+@@ -0,0 +1,32 @@
++import assert from 'node:assert/strict'
++import { readFileSync, readdirSync } from 'node:fs'
++import { test } from 'node:test'
++
++// Landed-state contract: this test and the caller land in the same admin push.
++// Intentionally dependency-free: blog's release checks use node --test.
++const workflowDir = new URL('../../.github/workflows/', import.meta.url)
++const workflow = readFileSync(new URL('requires-recheck.yml', workflowDir), 'utf8')
++const expected = `name: 'sdlc requires recheck'
++on:
++  schedule:
++    - cron: '*/15 * * * *'
++  workflow_dispatch:
++permissions:
++  contents: read
++  actions: write
++  pull-requests: read
++jobs:
++  recheck:
++    uses: JamesMillerBlog/agent-tools/.github/workflows/requires-recheck.yml@d7181b6378486fec1c7630c9ac7daaec1a300ae8
++`
++
++test('landed requires caller has exact reviewed triggers, permissions and immutable reusable pin', () => {
++  assert.equal(workflow, expected)
++})
++
++test('exactly one blog workflow calls requires-recheck, with no duplicate caller', () => {
++  const callers = readdirSync(workflowDir)
++    .filter(name => /\.ya?ml$/.test(name))
++    .filter(name => readFileSync(new URL(name, workflowDir), 'utf8').includes('agent-tools/.github/workflows/requires-recheck.yml@'))
++  assert.deepEqual(callers, ['requires-recheck.yml'])
++})

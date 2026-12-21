@@ -1,0 +1,12 @@
+name: 'sdlc requires recheck'
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+jobs:
+  recheck:
+    uses: JamesMillerBlog/agent-tools/.github/workflows/requires-recheck.yml@d7181b6378486fec1c7630c9ac7daaec1a300ae8

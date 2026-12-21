@@ -11,15 +11,28 @@ routes = [{ pattern = "grant.jamesmiller.blog", custom_domain = true }]
 compatibility_date = "2026-12-01"
 # nodejs_compat: relay/worker.js imports src/lib/grant.js which uses node:crypto/Buffer.
 compatibility_flags = ["nodejs_compat"]
+# Access protects the custom hostname, never an alternate Worker/preview URL.
+workers_dev = false
+preview_urls = false
+
+[build]
+command = "node relay/build-assets.mjs"
+cwd = ".."
+
+[assets]
+directory = "./assets"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
 
 # Optional: set your account id if wrangler asks (token scoped to one account usually suffices).
 # account_id = ""
 
 [vars]
-# The ONLY origin the grant page is served from. Exact match; CORS allows nothing else.
-ALLOWED_ORIGIN = "https://james-miller-blog.github.io"
-# Public passkey credential, identical to rules/grant-credential.json in both repos.
-# If that file changes (new passkey), update this too — deploy.sh does not touch it.
+# Browser and /grant share this exact origin. Private host strips legacy CORS headers.
+ALLOWED_ORIGIN = "https://grant.jamesmiller.blog"
+# Mirrors rules/grant-credential.json (drift-tested). deploy-private.mjs overrides it with the
+# new-origin credential once the admin patch + passkey registration land.
 CREDENTIAL_JSON = '{"credentialId":"N0ZCMEJBQTktMEY0RS00QkQ0LThFMzMtQ0IxRTA0Q0VDNzVD","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"4syY74Nq1cTD9YrLrY2e_Em3kGfsiFKzkLQLJvJGHrY","y":"TDxdEBN7070lRi6oL39H8uobcfHmw0ust9Fh3reVvks","alg":"ES256"},"rpId":"james-miller-blog.github.io","origin":"https://james-miller-blog.github.io","registeredAt":"2026-12-20T14:10:13Z"}'
 # GitHub App id of sdlc-grant-relay (public).
 APP_ID = "6317207"

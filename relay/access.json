@@ -1,0 +1,29 @@
+{
+  "identity_provider": {
+    "type": "github",
+    "id": "${ACCESS_GITHUB_IDP_ID}"
+  },
+  "application": {
+    "name": "Private passkey grant page",
+    "domain": "grant.jamesmiller.blog",
+    "type": "self_hosted",
+    "session_duration": "720h",
+    "allowed_idps": ["${ACCESS_GITHUB_IDP_ID}"],
+    "auto_redirect_to_identity": true,
+    "app_launcher_visible": false,
+    "http_only_cookie_attribute": true,
+    "same_site_cookie_attribute": "lax",
+    "options_preflight_bypass": false,
+    "policies": [
+      {
+        "name": "James GitHub account only",
+        "precedence": 1,
+        "decision": "allow",
+        "session_duration": "720h",
+        "include": [{ "email": { "email": "${ACCESS_JAMES_EMAIL}" } }],
+        "require": [{ "login_method": { "id": "${ACCESS_GITHUB_IDP_ID}" } }],
+        "exclude": []
+      }
+    ]
+  }
+}

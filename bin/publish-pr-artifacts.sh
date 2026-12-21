@@ -6,8 +6,9 @@
 # patches/cp5/pr-artifacts.yml.txt), never in a container: the container cannot reach the Actions token.
 #
 # Untrusted input: file names and contents are PR author data. Names are checked against a strict
-# pattern, nothing is executed or interpolated into a shell, HTML is never published (Markdown report
-# only, so no embedded_html), and every failure is a non-zero exit with no file content echoed.
+# pattern, nothing is executed or interpolated into a shell. HTML is never published; SVG/media are
+# supported attachments only, never embedded HTML. Unsupported files (including signed JSON) stay
+# referenced by the summary, not attached or dumped. Failures echo no file content.
 # Exit: 0 published or nothing to publish, 1 publish failed, 2 usage/validation.
 set -euo pipefail
 
@@ -57,14 +58,17 @@ for file in "$dir"/*; do
       else fence_text "$name" "$file"; fi ;;
     *.md|*.txt)
       fence_text "$name" "$file" ;;
-    *.png|*.jpg|*.jpeg|*.gif|*.webp)
+    *.png|*.jpg|*.jpeg|*.gif|*.webp|*.svg)
       attach+=(--attach "$file")
       printf '## %s\n\n![%s](./%s)\n\n' "$name" "$name" "$name" >>"$report" ;;
-    *.html|*.htm|*.svg)
-      echo "skipping active content (HTML/SVG are never published)" >&2; count=$((count - 1)) ;;
-    *)
+    *.mp4|*.mov|*.webm)
       attach+=(--attach "$file")
       printf '## %s\n\n[%s](./%s)\n\n' "$name" "$name" "$name" >>"$report" ;;
+    *.html|*.htm)
+      echo "skipping active content (HTML is never published)" >&2; count=$((count - 1)) ;;
+    *)
+      echo "skipping unsupported attachment type; record references remain in summary" >&2
+      count=$((count - 1)) ;;
   esac
 done
 

@@ -49,12 +49,49 @@ describe('JAM-355 PR artifact publisher', () => {
     expect(report).toContain('![shot.png](./shot.png)')
   })
 
-  it('never publishes HTML/SVG and skips unsafe names, links and empty files', async () => {
+  it('never publishes HTML and skips unsafe names, links and empty files', async () => {
     await writeFile(join(proofs, 'a.html'), '<script>1</script>')
-    await writeFile(join(proofs, 'b.svg'), '<svg onload=1>')
     await writeFile(join(proofs, '-rf'), 'x')
     await writeFile(join(proofs, 'empty.md'), '')
     await symlink('/etc/hosts', join(proofs, 'link.md'))
+    const result = run([URL_OK, HEAD, proofs])
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('nothing to publish')
+    expect(await gh()).toBe('')
+  })
+
+  it.each(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'mp4', 'mov', 'webm', 'PNG'])('attaches supported .%s media without treating bytes as report markup', async extension => {
+    const name = `media.${extension}`
+    await writeFile(join(proofs, name), 'MEDIA_BYTES_SENTINEL')
+    const result = run([URL_OK, HEAD, proofs])
+    expect(result.status).toBe(0)
+    expect(await gh()).toContain(`--attach ${join(proofs, name)}`)
+    const report = await readFile(join(root, 'report.md'), 'utf8')
+    expect(report).toContain(`./${name}`)
+    expect(report).not.toContain('MEDIA_BYTES_SENTINEL')
+  })
+
+  it('omits machine JSON and all unsupported attachments while preserving unfenced summary and one proof', async () => {
+    const table = '| Requirement | PASS/FAIL | Signed record |\n| --- | --- | --- |\n| Check | PASS | record abc123 |\n'
+    await writeFile(join(proofs, 'summary-7.md'), table)
+    await writeFile(join(proofs, 'proof.md'), 'real check exit 0\n')
+    for (const extension of ['json', 'JSON', 'csv', 'zip', 'bin', 'pdf']) {
+      await writeFile(join(proofs, `record.${extension}`), 'MACHINE_RECORD_BYTES_SENTINEL'.repeat(100))
+    }
+    const result = run([URL_OK, HEAD, proofs])
+    expect(result.status).toBe(0)
+    expect(await gh()).not.toContain('--attach')
+    const report = await readFile(join(root, 'report.md'), 'utf8')
+    expect(report).toContain(table)
+    expect(report.indexOf(table)).toBeLessThan(report.indexOf('## proof.md'))
+    expect(report).toContain('````text\nreal check exit 0')
+    expect(report).not.toContain('MACHINE_RECORD_BYTES_SENTINEL')
+    expect(report).not.toMatch(/record\.(?:json|JSON|csv|zip|bin|pdf)/)
+    expect(result.stdout).toContain('published 2 proof(s)')
+  })
+
+  it('unsupported-only directory is clean no-op and never invokes publisher', async () => {
+    await writeFile(join(proofs, 'record.json'), '{"sig":"not-publicly-attached"}')
     const result = run([URL_OK, HEAD, proofs])
     expect(result.status).toBe(0)
     expect(result.stdout).toContain('nothing to publish')

@@ -6,7 +6,7 @@ LABEL org.opencontainers.image.source="https://github.com/JamesMillerBlog/agent-
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    ca-certificates git openssh-server iptables gh=2.23.0+dfsg1-1 \
+    ca-certificates git openssh-server iptables unzip gh=2.23.0+dfsg1-1 \
   && mkdir -p /usr/local/lib/gh \
   && mv /usr/bin/gh /usr/local/lib/gh/gh \
   && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
@@ -20,12 +20,16 @@ RUN node /tmp/install-gitleaks.mjs /usr/local/bin && rm /tmp/install-gitleaks.mj
 
 # Copy only runtime sources. Never copy host config, credentials or working tree.
 WORKDIR /opt/agent-tools
-COPY package.json image.lock ./
+COPY package.json package-lock.json image.lock ./
 COPY bin/ ./bin/
 COPY src/ ./src/
 COPY templates/ ./templates/
 COPY rules/ ./rules/
-RUN npm link --ignore-scripts --omit=dev && npm cache clean --force
+RUN npm link --ignore-scripts --omit=dev \
+  && npm ci --ignore-scripts \
+  && npm cache clean --force
+# Trusted replay uses these lockfile-pinned test tools offline; no PR npm install.
+ENV PATH="/opt/agent-tools/node_modules/.bin:${PATH}"
 
 COPY --chmod=755 image/gh-shim /usr/local/bin/gh
 COPY image/egress-allow /etc/sdlc/egress-allow

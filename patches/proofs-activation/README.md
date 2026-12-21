@@ -26,10 +26,10 @@ The tests then extract every full requirement from verified fixtures and run the
 production enrollment loader and snapshot-tamper negative control. These are source-data
 fixtures, never executable test substitutes or a way to weaken requirement authority.
 
-Patricia supplied published multi-arch image from the same main commit:
+Image rebuilt from main `4df55cba7e8066ec8b18173aea14e599805de5d0` (after PR 93; verify-published and smoke reported passing by the image builder, not re-verified here):
 
 ```text
-ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
+ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6
 ```
 
 Publication, multi-arch and smoke evidence belong to the image builder; syntax validation
@@ -53,14 +53,12 @@ runtime digest and trusted-base image.lock are compared by the runtime loader.
   remain aligned rather than weakening grant workflow assertions. Prints per-file pin changes,
   supports idempotent fill/re-pin, rejects malformed and repeated-character placeholder
   digests before writing. It does not prove a digest exists or contains approved code.
-- `workflow-env.patch`: apply FIRST. Only `.github/workflows/pr-artifacts.yml`: two added lines exporting
-  `SDLC_PROOFS_COMMIT` (`git rev-parse FETCH_HEAD` of the fetched `sdlc-proofs` commit) to the publish step. No replay URL, no gate
-  change, no digest. It applies alone to main (tested). Without it every PR carrying machine proof records fails the publish job
-  with `SDLC_PROOFS_COMMIT missing`. After landing it, rerun the publish job on PR 89 to see the Artifacts table.
+- No `workflow-env.patch`: the `SDLC_PROOFS_COMMIT` export in `.github/workflows/pr-artifacts.yml` already landed on main as `0b1b616`.
+  It is not part of this bundle; `test/proof-layout-landed.test.js` asserts it is present.
 - `layout.patch`: REQ-PROOF-8 wiring, applied AFTER `gate.patch` (same push). Equivalent to PR 93's
   `patches/proofs-scope/layout-on-proofs.patch` (import and `proofLayoutCheck` push in `ci.js`, the
   `test/ci.test.js` extra `skip` and the `test/proof-gate.test.js` layout mock) PLUS
-  `test/proof-layout-landed.test.js`, which also asserts the `workflow-env.patch` export is present (it must land first, not duplicated).
+  `test/proof-layout-landed.test.js`, which also asserts the already-landed (`0b1b616`) `SDLC_PROOFS_COMMIT` export is present.
   It contains no digest. `patches/proof-layout/gate.patch` does not apply after `gate.patch` (both edit `run(...)`),
   so use this file instead; do NOT also apply `layout-on-proofs.patch`.
   `SDLC_REPLAY_URL` is deliberately NOT set: the trusted replay job lives in the reusable gate workflow, so the
@@ -75,11 +73,14 @@ runtime digest and trusted-base image.lock are compared by the runtime loader.
 
 ## Status, stated plainly (nothing here is proven or active)
 
-- The digest is the single parameter. `sha256:483ffb2e…` was built from `eca277c` and predates PR 91's image inputs.
-  Refill with `fill-digest.mjs` from an image rebuilt from the main being landed (after PR 93 merges). Do not land against 483ffb2.
-- `SDLC_REPLAY_URL` stays unset until a trusted replay URL exists; artifacts say replay PENDING.
-- REQ-PROOF-8 is not enrolled. REQ-PROOF-7 is not an enforced requirement yet: its `eca277c` text is in the enrollment file
-  but the scope gate (PR 93) is not landed, and it must be re-reviewed against PR 93's text before activation. Neither is claimed proven.
+- The digest is the single parameter: `fill-digest.mjs sha256:<64 hex>` rewrites workflow pins, `gate.yml.txt` and `image.lock`.
+  Current value is the image built from main `4df55cb` (includes PR 91 and PR 93 code). If main moves in `src/`, `bin/`, `image/`,
+  `templates/` or `rules/` before landing, rebuild and refill. Registry publication is the image builder's evidence, not verified by this bundle.
+- `SDLC_REPLAY_URL` stays unset until a trusted replay job-step URL exists; artifacts say replay PENDING.
+- Enrollment: REQ-PROOF-1..7 text (from `eca277c`) and REQ-KEITH-01..05 are enrolled. REQ-PROOF-7 is enrolled, and its enforcement
+  (`patches/proofs-scope/gate.patch`, PR 93) is in the stack below but not active until an admin lands it. REQ-PROOF-8 is NOT enrolled
+  (its text postdates the reviewed enrollment source); enrolling it needs a new reviewed source commit. Neither is claimed proven.
+- `0b1b616` (SDLC_PROOFS_COMMIT export in `pr-artifacts.yml`) already landed; it is not in this bundle.
 
 ## Exact admin commands / apply order
 
@@ -88,16 +89,15 @@ reviewed **admin** checkout of current main (not a worker checkout):
 
 ```sh
 npm ci --offline --ignore-scripts
-node patches/proofs-activation/verify-bundle.mjs --base main --digest sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
-node patches/proofs-activation/fill-digest.mjs sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
-git apply --check patches/proofs-activation/workflow-env.patch   # FIRST (can land alone)
-git apply patches/proofs-activation/workflow-env.patch
+node patches/proofs-activation/verify-bundle.mjs --base main --digest sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6
+node patches/proofs-activation/fill-digest.mjs sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6
 git apply --check patches/proofs-activation/gate.patch
 git apply patches/proofs-activation/gate.patch
 git apply --check patches/proofs-activation/layout.patch
 git apply patches/proofs-activation/layout.patch
-# only once PR 93 (REQ-PROOF-7 scope) has merged and patches/proofs-scope/ exists on main:
-#   git apply --check patches/proofs-scope/gate.patch && git apply patches/proofs-scope/gate.patch
+# PR 93 landed on main: REQ-PROOF-7 scope wiring stacks last (admin decision to include in the same push)
+git apply --check patches/proofs-scope/gate.patch
+git apply patches/proofs-scope/gate.patch
 npx vitest run
 git diff --check
 git diff --stat
@@ -106,14 +106,11 @@ git diff --stat
 Stack order, superseding the individual patch READMEs: `gate.patch` of this bundle REPLACES `patches/proofs/gate.patch`
 (it contains that wiring plus pins, enrollment and landed tests); `layout.patch` REPLACES `patches/proof-layout/gate.patch`
 and `patches/proofs-scope/layout-on-proofs.patch`; `patches/proofs-scope/gate.patch` (REQ-PROOF-7, PR 93) applies after
-`layout.patch` (verified with the PR 93 head ccc5d76 patch; `verify-bundle.mjs` also applies it automatically when present).
+`layout.patch` (`verify-bundle.mjs` applies it automatically and runs the suite).
 Landing the scope patch is a separate admin decision after the REQ-PROOF-7 enrollment text is reviewed.
 
-**Image caveat:** the image digest above was built from `eca277c`. `Dockerfile` copies `bin/` and `src/`, and
-PR 91/92/94 changed both (`src/lib/proof-layout-gate.js` and `proof-layout.js` are new). The gate from that image cannot import
-`proof-layout-gate.js`, so `layout.patch` needs an image rebuilt from the main you land on. Rebuilding changes only the
-digest parameter: rerun `fill-digest.mjs` with the new digest. Do not land `layout.patch` against the `eca277c` image.
-REQ-PROOF-8 is not enrolled (its text postdates the reviewed enrollment source `eca277c`); enrolling it needs a new reviewed source commit.
+**Image:** `layout.patch` and the scope patch import `src/lib/proof-layout-gate.js` and `proof-scope.js`, which exist only in an image
+built from a main containing PR 91 and PR 93 (the digest above). Never land them against an older image.
 
 Only after **every** command exits zero: review the complete diff, commit and push all
 activated files atomically using Patricia's separately authorized admin procedure. Do not

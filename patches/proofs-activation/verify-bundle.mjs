@@ -36,9 +36,6 @@ export async function verifyBundle({ digest, dryRun = false, base = 'main', keep
     const copied = join(checkout, 'patches/proofs-activation')
     await cp(bundle, copied, { recursive: true })
     await cp(join(root, 'test/proofs-activation.test.js'), join(checkout, 'test/proofs-activation.test.js'))
-    // workflow-env.patch is the minimal first step: it must apply alone on main.
-    run('git', ['apply', '--check', join(copied, 'workflow-env.patch')])
-    run('git', ['apply', join(copied, 'workflow-env.patch')])
     run('git', ['apply', '--check', join(copied, 'gate.patch')])
     // Fill scratch copy only, never mutate caller's bundle or live pins.
     if (quiet) {
@@ -51,7 +48,7 @@ export async function verifyBundle({ digest, dryRun = false, base = 'main', keep
     // REQ-PROOF-8 wiring and its same-push test updates stack on the proofs wiring, in the same push.
     run('git', ['apply', '--check', join(copied, 'layout.patch')])
     run('git', ['apply', join(copied, 'layout.patch')])
-    // After PR 93 merges, patches/proofs-scope/gate.patch must also apply on top; verify when present.
+    // PR 93 landed: patches/proofs-scope/gate.patch must also apply on top of gate.patch + layout.patch.
     if (existsSync(join(checkout, 'patches/proofs-scope/gate.patch'))) {
       run('git', ['apply', '--check', 'patches/proofs-scope/gate.patch'])
       run('git', ['apply', 'patches/proofs-scope/gate.patch'])

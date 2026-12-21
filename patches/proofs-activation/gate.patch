@@ -349,8 +349,8 @@
 -        username: ${{ github.actor }}
 -        password: ${{ secrets.GITHUB_TOKEN }}
 +    env:
-+      SDLC_PROOF_IMAGE: 'sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
-+      PROOF_IMAGE: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
++      SDLC_PROOF_IMAGE: 'sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
++      PROOF_IMAGE: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
      steps:
 -      - name: 'Check out caller repository'
 -        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -458,7 +458,7 @@
        pull-requests: read
      container:
 -      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
-+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
        credentials:
          username: ${{ github.actor }}
          password: ${{ secrets.GITHUB_TOKEN }}
@@ -466,7 +466,7 @@
 +++ b/image.lock
 @@ -1 +1 @@
 -digest: sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe
-+digest: sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
++digest: sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6
 --- /dev/null
 +++ b/.sdlc/proof-enrollment.json
 @@ -0,0 +1,54 @@
@@ -568,7 +568,7 @@
      timeout-minutes: 10
      container:
 -      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
-+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
        credentials:
          username: ${{ github.actor }}
          password: ${{ secrets.GITHUB_TOKEN }}
@@ -579,7 +579,7 @@
      timeout-minutes: 10
      container:
 -      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
-+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
        credentials:
          username: ${{ github.actor }}
          password: ${{ secrets.GITHUB_TOKEN }}
@@ -590,7 +590,7 @@
        pull-requests: read
      container:
 -      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
-+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
        credentials:
          username: ${{ github.actor }}
          password: ${{ secrets.GITHUB_TOKEN }}
@@ -601,7 +601,7 @@
      timeout-minutes: 10
      container:
 -      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
-+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
        credentials:
          username: ${{ github.actor }}
          password: ${{ secrets.GITHUB_TOKEN }}
@@ -612,7 +612,7 @@
        pull-requests: read
      container:
 -      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
-+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
        credentials:
          username: ${{ github.actor }}
          password: ${{ secrets.GITHUB_TOKEN }}
@@ -623,7 +623,7 @@
      timeout-minutes: 10
      container:
 -      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
-+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
        credentials:
          username: ${{ github.actor }}
          password: ${{ secrets.GITHUB_TOKEN }}
@@ -634,7 +634,7 @@
        pull-requests: read
      container:
 -      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
-+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da'
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6'
        credentials:
          username: ${{ github.actor }}
          password: ${{ secrets.GITHUB_TOKEN }}

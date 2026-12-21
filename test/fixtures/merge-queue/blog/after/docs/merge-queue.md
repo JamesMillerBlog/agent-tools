@@ -45,11 +45,14 @@ queue; it would stall documentation-only PRs. GitGuardian draft execution has
 not been established; it remains mandatory on the original head only.
 
 The bot draft cannot carry the original PR's signed attestation or head-bound
-grant. It is expected to show **sdlc / gate and sdlc / grant-valid red** (or absent,
-depending on workflow filtering). That is harmless to the draft's queue decision:
-only the explicit draft merge_conditions gate it. Those failures would NOT be
-harmless on the original PR, whose gate/grant must be green before admission and
-at merge. Never issue an attestation or grant for the bot draft.
+grant. In agent-tools it is expected to show **sdlc / gate and sdlc / grant-valid
+red** (or absent, depending on workflow filtering). Blog already has a narrowly
+scoped queue-bypass job that reports gate success only for same-repo Mergify-authored
+drafts on the queue prefix; its grant-valid still cannot use the original grant.
+These draft gate/grant failures are harmless to the draft's queue decision: only
+the explicit draft merge_conditions gate it. Those failures would NOT be harmless
+on the original PR, whose gate/grant must be green before admission and at merge.
+Never issue an attestation or grant for the bot draft.
 
 `branch_protection_injection_mode: none` prevents Mergify from injecting the
 original-head gate/grant checks into the draft's merge conditions. GitHub rulesets

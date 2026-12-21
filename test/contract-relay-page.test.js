@@ -56,7 +56,7 @@ function fixture() {
 describe("contract relay and existing passkey page", () => {
   it("page recomputes displayed contract hash and uses the same registered credential", async () => {
     const { parseContractRequest, signContractRequest } = await import(
-      "../grant-page-src/contract.js"
+      "../relay/contract-page.js"
     );
     const f = fixture();
     const cfg = { ...f.auth.credential, allowedRepos: [repo] };

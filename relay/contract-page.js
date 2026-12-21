@@ -5,7 +5,7 @@ import {
     contractGrantPayload,
     CONTRACT_GRANT_PREFIX,
 } from "../src/lib/contract-format.js";
-import { toBase64Url, fromBase64Url } from "./challenge.js";
+import { toBase64Url, fromBase64Url } from '../grant-page-src/challenge.js';
 const encoder = new TextEncoder();
 const hashBytes = (value) =>
     globalThis.crypto.subtle.digest("SHA-256", encoder.encode(value));

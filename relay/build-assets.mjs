@@ -40,13 +40,16 @@ export async function buildAssets({
     const input =
       name === "contract-format.js"
         ? new URL("../src/lib/contract-format.js", import.meta.url)
-        : new URL(name, source);
+        : name === "contract.js"
+          ? new URL("./contract-page.js", import.meta.url)
+          : new URL(name, source);
     let text = await readFile(input, "utf8");
     if (name === "contract.js")
-      text = text.replace(
-        "'../src/lib/contract-format.js'",
-        "'./contract-format.js'",
-      );
+      text = text
+        .replace('"../src/lib/contract-format.js"', '"./contract-format.js"')
+        .replace("'../grant-page-src/challenge.js'", "'./challenge.js'");
+    if (name === "grant.js")
+      text = text.replace("'../relay/contract-page.js'", "'./contract.js'");
     if (name.endsWith(".html")) {
       const meta =
         /<meta http-equiv="Content-Security-Policy" content="[^"]*">/g;

@@ -10,17 +10,18 @@
 // Verification logic is NOT duplicated: it is imported from src/lib/grant.js
 // (node:crypto, bundled by wrangler via nodejs_compat; also importable in Node tests).
 // A test fails if this file stops importing it or starts reimplementing it.
-import { verifyGrant, parseGrantLine, GRANT_PREFIX } from "../src/lib/grant.js";
 import {
-  formatGrantComment,
-  extractGrantLine,
-} from "../src/lib/grant-comment.js";
-import { serveRequest } from "./private-page.mjs";
-import { CONTRACT_GRANT_PREFIX } from "../src/lib/contract-grant.js";
-import { relayContractGrant } from "./contract-grants.js";
-import { contractGrantStore } from "./contract-store.js";
+  verifyGrant,
+  parseGrantLine,
+  GRANT_PREFIX,
+} from '../src/lib/grant.js';
+import { formatGrantComment, extractGrantLine } from '../src/lib/grant-comment.js';
+import { serveRequest } from './private-page.mjs';
+import { CONTRACT_GRANT_PREFIX } from '../src/lib/contract-grant.js';
+import { relayContractGrant } from './contract-grants.js';
+import { contractGrantStore } from './contract-store.js';
 
-export const ALLOWED_PATH = "/grant";
+export const ALLOWED_PATH = '/grant';
 export const MAX_BODY_BYTES = 16 * 1024;
 // Idempotency scan: newest-first pages of issue comments (bounded; a flood cannot
 // make this unbounded).
@@ -59,48 +60,44 @@ function rateLimited(ip, nowMs) {
 // Structured logging: entries (repo#pr) and per-entry statuses only. Never the grant
 // line, never tokens, never key material.
 function logEvent(event, fields) {
-  try {
-    console.log(JSON.stringify({ event, ...fields }));
-  } catch {
-    /* logging must never fail a request */
-  }
+  try { console.log(JSON.stringify({ event, ...fields })); } catch { /* logging must never fail a request */ }
 }
 
 // ---- Minimal PKCS#8 -> RSA JWK (WebCrypto needs a JWK; Workers accept no PEM). ----
 
 function b64u(bytes) {
-  let bin = "";
+  let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 // One DER TLV at `off`. Long-form lengths only as long as this key needs.
 function readDer(buf, off) {
-  if (off + 2 > buf.length) throw new Error("truncated DER");
+  if (off + 2 > buf.length) throw new Error('truncated DER');
   const tag = buf[off];
   let idx = off + 1;
   let len = buf[idx++];
   if (len & 0x80) {
     const n = len & 0x7f;
-    if (idx + n > buf.length || n > 4) throw new Error("bad DER length");
+    if (idx + n > buf.length || n > 4) throw new Error('bad DER length');
     len = 0;
     for (let i = 0; i < n; i++) len = len * 256 + buf[idx++];
   }
-  if (idx + len > buf.length) throw new Error("DER value overruns buffer");
+  if (idx + len > buf.length) throw new Error('DER value overruns buffer');
   return { tag, start: idx, end: idx + len };
 }
 
-const b64uBytes = (arr) => {
+const b64uBytes = arr => {
   let i = 0;
   while (i < arr.length - 1 && arr[i] === 0) i++; // JWK integers are minimal unsigned
   return b64u(arr.subarray ? arr.subarray(i) : arr.slice(i));
 };
 
 export function pemToRsaPrivateJwk(pem) {
-  if (typeof pem !== "string" || !/-----BEGIN .*PRIVATE KEY-----/.test(pem)) {
-    throw new Error("private key is not a PEM");
+  if (typeof pem !== 'string' || !/-----BEGIN .*PRIVATE KEY-----/.test(pem)) {
+    throw new Error('private key is not a PEM');
   }
-  const b64 = pem.replace(/-----[A-Z ]*-----/g, "").replace(/\s+/g, "");
+  const b64 = pem.replace(/-----[A-Z ]*-----/g, '').replace(/\s+/g, '');
   const bin = atob(b64);
   const der = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) der[i] = bin.charCodeAt(i);
@@ -111,74 +108,46 @@ export function pemToRsaPrivateJwk(pem) {
     inner = readDer(der, 0);
   } else {
     const outer = readDer(der, 0);
-    if (outer.tag !== 0x30) throw new Error("not a PKCS#8 structure");
+    if (outer.tag !== 0x30) throw new Error('not a PKCS#8 structure');
     const version = readDer(der, outer.start);
     const algId = readDer(der, version.end);
     const octet = readDer(der, algId.end);
-    if (octet.tag !== 0x04) throw new Error("unexpected PKCS#8 layout");
+    if (octet.tag !== 0x04) throw new Error('unexpected PKCS#8 layout');
     inner = readDer(der, octet.start);
   }
   // RSAPrivateKey: SEQ { version, n, e, d, p, q, dp, dq, qi }
-  if (inner.tag !== 0x30) throw new Error("not a PKCS#1 RSA key");
+  if (inner.tag !== 0x30) throw new Error('not a PKCS#1 RSA key');
   const ints = [];
   let off = inner.start;
   for (let i = 0; i < 9; i++) {
     const t = readDer(der, off);
-    if (t.tag !== 0x02) throw new Error("expected RSA INTEGER");
+    if (t.tag !== 0x02) throw new Error('expected RSA INTEGER');
     ints.push(der.slice(t.start, t.end));
     off = t.end;
   }
   const [, n, e, d, p, q, dp, dq, qi] = ints;
-  return {
-    kty: "RSA",
-    n: b64uBytes(n),
-    e: b64uBytes(e),
-    d: b64uBytes(d),
-    p: b64uBytes(p),
-    q: b64uBytes(q),
-    dp: b64uBytes(dp),
-    dq: b64uBytes(dq),
-    qi: b64uBytes(qi),
-  };
+  return { kty: 'RSA', n: b64uBytes(n), e: b64uBytes(e), d: b64uBytes(d), p: b64uBytes(p), q: b64uBytes(q), dp: b64uBytes(dp), dq: b64uBytes(dq), qi: b64uBytes(qi) };
 }
 
 // ---- GitHub App JWT (RS256 via WebCrypto) and installation token. ----
 
-export async function buildAppJwt(
-  appId,
-  jwk,
-  nowMs,
-  subtle = globalThis.crypto?.subtle,
-) {
-  if (!subtle) throw new Error("WebCrypto unavailable");
+export async function buildAppJwt(appId, jwk, nowMs, subtle = globalThis.crypto?.subtle) {
+  if (!subtle) throw new Error('WebCrypto unavailable');
   const enc = new TextEncoder();
   const iat = Math.floor(nowMs / 1000);
-  const unsigned = `${b64u(enc.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })))}.${b64u(enc.encode(JSON.stringify({ iat, exp: iat + 540, iss: String(appId) })))}`;
-  const key = await subtle.importKey(
-    "jwk",
-    jwk,
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = new Uint8Array(
-    await subtle.sign("RSASSA-PKCS1-v1_5", key, enc.encode(unsigned)),
-  );
+  const unsigned = `${b64u(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })))}.${b64u(enc.encode(JSON.stringify({ iat, exp: iat + 540, iss: String(appId) })))}`;
+  const key = await subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await subtle.sign('RSASSA-PKCS1-v1_5', key, enc.encode(unsigned)));
   return `${unsigned}.${b64u(sig)}`;
 }
 
 // GitHub rejects requests without a User-Agent (403), so EVERY GitHub call goes through
 // apiHeaders, and every outgoing call gets a timeout (ghClient below).
-export const USER_AGENT = "sdlc-grant-relay";
+export const USER_AGENT = 'sdlc-grant-relay';
 export const GITHUB_TIMEOUT_MS = 8000;
 
 function apiHeaders(extra) {
-  return {
-    "User-Agent": USER_AGENT,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    ...extra,
-  };
+  return { 'User-Agent': USER_AGENT, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...extra };
 }
 
 // Wraps fetch: User-Agent on every call plus an AbortSignal timeout. Never throws:
@@ -187,51 +156,28 @@ function apiHeaders(extra) {
 function ghClient(fetchFn, timeoutMs) {
   return async (url, init = {}) => {
     try {
-      const res = await fetchFn(url, {
-        ...init,
-        headers: apiHeaders(init.headers),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      const res = await fetchFn(url, { ...init, headers: apiHeaders(init.headers), signal: AbortSignal.timeout(timeoutMs) });
       return { res };
     } catch (e) {
-      return {
-        fail:
-          e?.name === "TimeoutError" || e?.name === "AbortError"
-            ? "timeout"
-            : "network",
-      };
+      return { fail: e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : 'network' };
     }
   };
 }
-const statusTag = (r) => r.fail ?? String(r.res.status);
+const statusTag = r => r.fail ?? String(r.res.status);
 
 // Token lives in memory for the request only. Never logged, never in a response.
 // Returns { token } or { reason } (reason carries the HTTP status code only).
 async function installationToken(gh, appId, privateKey, installationId, nowMs) {
   let jwt;
-  try {
-    jwt = await buildAppJwt(appId, pemToRsaPrivateJwk(privateKey), nowMs);
-  } catch {
-    return { reason: "relay_error" };
-  }
-  const r = await gh(
-    "https://api.github.com/app/installations/" +
-      installationId +
-      "/access_tokens",
-    {
-      method: "POST",
-      headers: { Authorization: `Bearer ${jwt}` },
-    },
-  );
+  try { jwt = await buildAppJwt(appId, pemToRsaPrivateJwk(privateKey), nowMs); } catch { return { reason: 'relay_error' }; }
+  const r = await gh('https://api.github.com/app/installations/' + installationId + '/access_tokens', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${jwt}` },
+  });
   if (r.fail || !r.res.ok) return { reason: `token_failed:${statusTag(r)}` };
   let data;
-  try {
-    data = await r.res.json();
-  } catch {
-    return { reason: "token_failed:invalid" };
-  }
-  if (typeof data?.token !== "string" || !data.token)
-    return { reason: "token_failed:invalid" };
+  try { data = await r.res.json(); } catch { return { reason: 'token_failed:invalid' }; }
+  if (typeof data?.token !== 'string' || !data.token) return { reason: 'token_failed:invalid' };
   return { token: data.token };
 }
 
@@ -246,44 +192,31 @@ export function grantCommentBody(line, entries, exp) {
 // ---- Request handling. ----
 
 function jsonResponse(status, obj, corsOrigin) {
-  const headers = { "Content-Type": "application/json; charset=utf-8" };
+  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
   if (corsOrigin) {
-    headers["Access-Control-Allow-Origin"] = corsOrigin;
-    headers["Vary"] = "Origin";
+    headers['Access-Control-Allow-Origin'] = corsOrigin;
+    headers['Vary'] = 'Origin';
   }
   return new Response(JSON.stringify(obj), { status, headers });
 }
 
 function entryList(grant) {
-  return grant.entries.map((e) => `${e.repo}#${e.pr}`);
+  return grant.entries.map(e => `${e.repo}#${e.pr}`);
 }
 
 async function checkEntry(gh, token, entry) {
   // Authenticated with the installation token: unauthenticated calls from shared
   // Cloudflare IPs hit GitHub's 60/h limit.
-  const r = await gh(
-    `https://api.github.com/repos/${entry.repo}/pulls/${entry.pr}`,
-    {
-      method: "GET",
-      headers: { Authorization: `Bearer ${token}` },
-    },
-  );
+  const r = await gh(`https://api.github.com/repos/${entry.repo}/pulls/${entry.pr}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
   if (r.fail) return { reason: `github_unavailable:${r.fail}` };
-  if (!r.res.ok)
-    return {
-      reason:
-        r.res.status === 404
-          ? "pr_not_found"
-          : `github_unavailable:${r.res.status}`,
-    };
+  if (!r.res.ok) return { reason: r.res.status === 404 ? 'pr_not_found' : `github_unavailable:${r.res.status}` };
   let pr;
-  try {
-    pr = await r.res.json();
-  } catch {
-    return { reason: "github_unavailable:invalid" };
-  }
-  if (pr?.state !== "open") return { reason: "closed_pr" };
-  if (pr?.head?.sha !== entry.sha) return { reason: "stale_head" };
+  try { pr = await r.res.json(); } catch { return { reason: 'github_unavailable:invalid' }; }
+  if (pr?.state !== 'open') return { reason: 'closed_pr' };
+  if (pr?.head?.sha !== entry.sha) return { reason: 'stale_head' };
   return {};
 }
 
@@ -292,44 +225,27 @@ async function commentAlreadyPosted(gh, token, entry, line) {
   for (let page = 1; page <= MAX_IDEMPOTENCY_PAGES; page++) {
     const r = await gh(
       `https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments?per_page=100&page=${page}`,
-      { method: "GET", headers: { Authorization: `Bearer ${token}` } },
+      { method: 'GET', headers: { Authorization: `Bearer ${token}` } },
     );
-    if (r.fail || !r.res.ok)
-      return { error: `comment_scan_failed:${statusTag(r)}` };
+    if (r.fail || !r.res.ok) return { error: `comment_scan_failed:${statusTag(r)}` };
     let comments;
-    try {
-      comments = await r.res.json();
-    } catch {
-      return { error: "comment_scan_failed:invalid" };
-    }
-    if (!Array.isArray(comments)) return { error: "comment_scan_failed" };
-    if (comments.some((c) => extractGrantLine(c?.body) === line))
-      return { exists: true };
+    try { comments = await r.res.json(); } catch { return { error: 'comment_scan_failed:invalid' }; }
+    if (!Array.isArray(comments)) return { error: 'comment_scan_failed' };
+    if (comments.some(c => extractGrantLine(c?.body) === line)) return { exists: true };
     if (comments.length < 100) return { exists: false };
   }
-  return { error: "comment_scan_failed" };
+  return { error: 'comment_scan_failed' };
 }
 
 async function postComment(gh, token, entry, body) {
-  const r = await gh(
-    `https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ body }),
-    },
-  );
-  if (r.fail || !r.res.ok)
-    return { error: `comment_post_failed:${statusTag(r)}` };
+  const r = await gh(`https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body }),
+  });
+  if (r.fail || !r.res.ok) return { error: `comment_post_failed:${statusTag(r)}` };
   let created;
-  try {
-    created = await r.res.json();
-  } catch {
-    return { commentId: undefined };
-  }
+  try { created = await r.res.json(); } catch { return { commentId: undefined }; }
   return { commentId: created?.id };
 }
 
@@ -337,120 +253,83 @@ export async function handleRequest(request, env, deps = {}) {
   const fetchFn = deps.fetch ?? ((u, i) => fetch(u, i));
   const gh = ghClient(fetchFn, deps.githubTimeoutMs ?? GITHUB_TIMEOUT_MS);
   const nowMs = deps.now ? deps.now() : Date.now();
-  const allowedOrigin =
-    typeof env?.ALLOWED_ORIGIN === "string" ? env.ALLOWED_ORIGIN : "";
-  const origin = request.headers.get("Origin") ?? "";
+  const allowedOrigin = typeof env?.ALLOWED_ORIGIN === 'string' ? env.ALLOWED_ORIGIN : '';
+  const origin = request.headers.get('Origin') ?? '';
   const cors = origin === allowedOrigin ? allowedOrigin : null;
 
   let pathname;
-  try {
-    pathname = new URL(request.url).pathname;
-  } catch {
-    pathname = null;
-  }
+  try { pathname = new URL(request.url).pathname; } catch { pathname = null; }
   if (pathname !== ALLOWED_PATH) {
-    return jsonResponse(404, { ok: false, error: "not_found" }, cors);
+    return jsonResponse(404, { ok: false, error: 'not_found' }, cors);
   }
 
   // CORS preflight for the one allowed origin only.
-  if (request.method === "OPTIONS") {
+  if (request.method === 'OPTIONS') {
     if (!cors) return new Response(null, { status: 204 });
     return new Response(null, {
       status: 204,
       headers: {
-        "Access-Control-Allow-Origin": cors,
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-        "Access-Control-Max-Age": "600",
-        Vary: "Origin",
+        'Access-Control-Allow-Origin': cors,
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Max-Age': '600',
+        Vary: 'Origin',
       },
     });
   }
 
-  if (request.method !== "POST")
-    return jsonResponse(405, { ok: false, error: "method_not_allowed" }, cors);
-  if (!cors)
-    return jsonResponse(403, { ok: false, error: "origin_not_allowed" }, null);
-  const contentType = request.headers.get("Content-Type") ?? "";
-  if (!/^application\/json\b/.test(contentType))
-    return jsonResponse(
-      415,
-      { ok: false, error: "unsupported_media_type" },
-      cors,
-    );
+  if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'method_not_allowed' }, cors);
+  if (!cors) return jsonResponse(403, { ok: false, error: 'origin_not_allowed' }, null);
+  const contentType = request.headers.get('Content-Type') ?? '';
+  if (!/^application\/json\b/.test(contentType)) return jsonResponse(415, { ok: false, error: 'unsupported_media_type' }, cors);
 
-  const declared = Number(request.headers.get("Content-Length"));
+  const declared = Number(request.headers.get('Content-Length'));
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-    return jsonResponse(413, { ok: false, error: "body_too_large" }, cors);
+    return jsonResponse(413, { ok: false, error: 'body_too_large' }, cors);
   }
   const bodyBuf = await request.arrayBuffer();
-  if (bodyBuf.byteLength > MAX_BODY_BYTES)
-    return jsonResponse(413, { ok: false, error: "body_too_large" }, cors);
+  if (bodyBuf.byteLength > MAX_BODY_BYTES) return jsonResponse(413, { ok: false, error: 'body_too_large' }, cors);
 
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
   if (rateLimited(ip, nowMs)) {
-    logEvent("rate_limited", {
-      ip: ip === "unknown" ? null : "present",
-      entries: null,
-    });
-    return jsonResponse(429, { ok: false, error: "rate_limited" }, cors);
+    logEvent('rate_limited', { ip: ip === 'unknown' ? null : 'present', entries: null });
+    return jsonResponse(429, { ok: false, error: 'rate_limited' }, cors);
   }
 
   let payload;
   try {
     payload = JSON.parse(new TextDecoder().decode(bodyBuf));
   } catch {
-    return jsonResponse(400, { ok: false, error: "invalid_json" }, cors);
+    return jsonResponse(400, { ok: false, error: 'invalid_json' }, cors);
   }
   // Unknown fields are ignored; nothing user-supplied other than `line` is ever used.
-  const line =
-    payload &&
-    typeof payload === "object" &&
-    !Array.isArray(payload) &&
-    typeof payload.line === "string"
-      ? payload.line
-      : null;
-  if (
-    !line ||
-    (!line.startsWith(`${GRANT_PREFIX} `) &&
-      !line.startsWith(`${CONTRACT_GRANT_PREFIX} `))
-  ) {
-    return jsonResponse(400, { ok: false, error: "expected_grant_line" }, cors);
+  const line = payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.line === 'string'
+    ? payload.line
+    : null;
+  if (!line || (!line.startsWith(`${GRANT_PREFIX} `) && !line.startsWith(`${CONTRACT_GRANT_PREFIX} `))) {
+    return jsonResponse(400, { ok: false, error: 'expected_grant_line' }, cors);
   }
 
   let credential;
   try {
     credential = JSON.parse(env.CREDENTIAL_JSON);
   } catch {
-    return jsonResponse(500, { ok: false, error: "relay_misconfigured" }, cors);
+    return jsonResponse(500, { ok: false, error: 'relay_misconfigured' }, cors);
   }
 
   if (line.startsWith(`${CONTRACT_GRANT_PREFIX} `)) {
     let token;
     let activeRepo;
-    const api = async (repo, path, method = "GET", body) => {
-      if (activeRepo && activeRepo !== repo)
-        throw new Error("contract repo changed");
-      if (!path.startsWith(`/repos/${repo}`))
-        throw new Error("invalid contract ledger path");
+    const api = async (repo, path, method = 'GET', body) => {
+      if (activeRepo && activeRepo !== repo) throw new Error('contract repo changed');
+      if (!path.startsWith(`/repos/${repo}`)) throw new Error('invalid contract ledger path');
       if (!token) {
         let installations;
-        try {
-          installations = JSON.parse(env.INSTALLATIONS_JSON);
-        } catch {
-          throw new Error("relay configuration unavailable");
-        }
+        try { installations = JSON.parse(env.INSTALLATIONS_JSON); } catch { throw new Error('relay configuration unavailable'); }
         const id = installations[repo];
-        if (!Number.isSafeInteger(Number(id)) || Number(id) < 1)
-          throw new Error("installation unavailable");
-        const result = await installationToken(
-          gh,
-          env.APP_ID,
-          env.RELAY_APP_PRIVATE_KEY,
-          id,
-          nowMs,
-        );
-        if (!result.token) throw new Error("installation unavailable");
+        if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new Error('installation unavailable');
+        const result = await installationToken(gh, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, id, nowMs);
+        if (!result.token) throw new Error('installation unavailable');
         token = result.token;
         activeRepo = repo;
       }
@@ -458,17 +337,12 @@ export async function handleRequest(request, env, deps = {}) {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
-          ...(body ? { "Content-Type": "application/json" } : {}),
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
-      if (result.fail || !result.res.ok)
-        throw new Error("contract ledger unavailable");
-      try {
-        return await result.res.json();
-      } catch {
-        throw new Error("contract ledger metadata invalid");
-      }
+      if (result.fail || !result.res.ok) throw new Error('contract ledger unavailable');
+      try { return await result.res.json(); } catch { throw new Error('contract ledger metadata invalid'); }
     };
     const result = await relayContractGrant(
       line,
@@ -476,9 +350,9 @@ export async function handleRequest(request, env, deps = {}) {
       deps.contractStore || contractGrantStore(api),
       nowMs,
     );
-    const ok = ["posted", "skipped"].includes(result.status);
+    const ok = ['posted', 'skipped'].includes(result.status);
     return jsonResponse(
-      ok ? 200 : result.status === "refused" ? 422 : 502,
+      ok ? 200 : result.status === 'refused' ? 422 : 502,
       { ok, results: [result] },
       cors,
     );
@@ -489,23 +363,18 @@ export async function handleRequest(request, env, deps = {}) {
   // (challenge = all entries + exp), the credential, exp window, origin, rpId and flags.
   const parsed = parseGrantLine(line);
   if (!parsed.ok) {
-    logEvent("grant_refused", { reason: parsed.reason, entries: null });
+    logEvent('grant_refused', { reason: parsed.reason, entries: null });
     return jsonResponse(422, { ok: false, error: parsed.reason }, cors);
   }
   const first = parsed.grant.entries[0];
   let verdict;
   try {
-    verdict = verifyGrant({
-      input: line,
-      credential,
-      expected: { repo: first.repo, pr: first.pr, sha: first.sha },
-      now: nowMs,
-    });
+    verdict = verifyGrant({ input: line, credential, expected: { repo: first.repo, pr: first.pr, sha: first.sha }, now: nowMs });
   } catch {
-    verdict = { valid: false, reason: "malformed" };
+    verdict = { valid: false, reason: 'malformed' };
   }
   if (!verdict.valid) {
-    logEvent("grant_refused", { reason: verdict.reason, entries: null });
+    logEvent('grant_refused', { reason: verdict.reason, entries: null });
     return jsonResponse(422, { ok: false, error: verdict.reason }, cors);
   }
   const grant = verdict.grant;
@@ -514,24 +383,15 @@ export async function handleRequest(request, env, deps = {}) {
   try {
     installations = JSON.parse(env.INSTALLATIONS_JSON);
   } catch {
-    return jsonResponse(500, { ok: false, error: "relay_misconfigured" }, cors);
+    return jsonResponse(500, { ok: false, error: 'relay_misconfigured' }, cors);
   }
 
   // Installation tokens first (one per installation, request-scoped): the PR read below
   // is authenticated with them.
   const tokens = new Map(); // installationId -> { token } | { reason }
-  const tokenFor = async (installationId) => {
+  const tokenFor = async installationId => {
     if (!tokens.has(installationId)) {
-      tokens.set(
-        installationId,
-        await installationToken(
-          gh,
-          env.APP_ID,
-          env.RELAY_APP_PRIVATE_KEY,
-          installationId,
-          nowMs,
-        ),
-      );
+      tokens.set(installationId, await installationToken(gh, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, installationId, nowMs));
     }
     return tokens.get(installationId);
   };
@@ -540,50 +400,26 @@ export async function handleRequest(request, env, deps = {}) {
   const checks = [];
   for (const entry of grant.entries) {
     const installationId = installations[entry.repo];
-    if (
-      !Number.isSafeInteger(Number(installationId)) ||
-      Number(installationId) < 1
-    ) {
-      checks.push({ entry, outcome: { reason: "relay_misconfigured" } });
+    if (!Number.isSafeInteger(Number(installationId)) || Number(installationId) < 1) {
+      checks.push({ entry, outcome: { reason: 'relay_misconfigured' } });
       continue;
     }
     const t = await tokenFor(installationId);
-    checks.push({
-      entry,
-      outcome: t.token
-        ? await checkEntry(gh, t.token, entry)
-        : { reason: t.reason },
-    });
+    checks.push({ entry, outcome: t.token ? await checkEntry(gh, t.token, entry) : { reason: t.reason } });
   }
-  const refused = checks.filter((c) => c.outcome.reason);
+  const refused = checks.filter(c => c.outcome.reason);
   if (refused.length) {
-    logEvent("entry_refused", {
+    logEvent('entry_refused', {
       entries: entryList(grant),
-      results: checks.map((c) => ({
-        repo: c.entry.repo,
-        pr: c.entry.pr,
-        status: "refused",
-        reason: c.outcome.reason,
-      })),
+      results: checks.map(c => ({ repo: c.entry.repo, pr: c.entry.pr, status: 'refused', reason: c.outcome.reason })),
     });
-    return jsonResponse(
-      422,
-      {
-        ok: false,
-        error: "entry_refused",
-        results: checks.map((c) =>
-          c.outcome.reason
-            ? {
-                repo: c.entry.repo,
-                pr: c.entry.pr,
-                status: "refused",
-                reason: c.outcome.reason,
-              }
-            : { repo: c.entry.repo, pr: c.entry.pr, status: "refused" },
-        ),
-      },
-      cors,
-    );
+    return jsonResponse(422, {
+      ok: false,
+      error: 'entry_refused',
+      results: checks.map(c => (c.outcome.reason
+        ? { repo: c.entry.repo, pr: c.entry.pr, status: 'refused', reason: c.outcome.reason }
+        : { repo: c.entry.repo, pr: c.entry.pr, status: 'refused' })),
+    }, cors);
   }
 
   const results = [];
@@ -591,45 +427,20 @@ export async function handleRequest(request, env, deps = {}) {
   for (const { entry } of checks) {
     const { token } = await tokenFor(installations[entry.repo]);
     const body = grantCommentBody(line, grant.entries, grant.exp);
-    const fail = (reason) => {
-      failed = true;
-      results.push({
-        repo: entry.repo,
-        pr: entry.pr,
-        status: "failed",
-        reason,
-      });
-    };
+    const fail = reason => { failed = true; results.push({ repo: entry.repo, pr: entry.pr, status: 'failed', reason }); };
     try {
       const existing = await commentAlreadyPosted(gh, token, entry, line);
-      if (existing.error) {
-        fail(existing.error);
-        continue;
-      }
-      if (existing.exists) {
-        results.push({ repo: entry.repo, pr: entry.pr, status: "skipped" });
-        continue;
-      }
+      if (existing.error) { fail(existing.error); continue; }
+      if (existing.exists) { results.push({ repo: entry.repo, pr: entry.pr, status: 'skipped' }); continue; }
       const posted = await postComment(gh, token, entry, body);
-      if (posted.error) {
-        fail(posted.error);
-        continue;
-      }
-      results.push({
-        repo: entry.repo,
-        pr: entry.pr,
-        status: "posted",
-        commentId: posted.commentId,
-      });
+      if (posted.error) { fail(posted.error); continue; }
+      results.push({ repo: entry.repo, pr: entry.pr, status: 'posted', commentId: posted.commentId });
     } catch {
-      fail("relay_error");
+      fail('relay_error');
     }
   }
 
-  logEvent("grant_relayed", {
-    entries: entryList(grant),
-    results: results.map((r) => `${r.repo}#${r.pr}:${r.status}`),
-  });
+  logEvent('grant_relayed', { entries: entryList(grant), results: results.map(r => `${r.repo}#${r.pr}:${r.status}`) });
   return jsonResponse(failed ? 502 : 200, { ok: !failed, results }, cors);
 }
 

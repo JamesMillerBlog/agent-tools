@@ -2,6 +2,7 @@
 // i.e. on the operator's real run. Metadata only: no credential value is read, printed or stored.
 import * as fsp from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { runSupervisedJson } from "./computer-terminal.mjs";
 import { runProcess as run } from "../../src/commands/recipe.js";
 import {
   AGENT_UID,
@@ -38,9 +39,6 @@ export async function scanBotHome(root, { maxFiles = 20000, maxBytes = 1 << 20 }
   return (await walk(root)) !== false;
 }
 
-const docker = (args, input) => run("docker", args, input);
-const exec = (container, user, args, input) =>
-  docker(["exec", ...(input === undefined ? [] : ["-i"]), "--user", user, container, ...args], input);
 const json = (text) => {
   try {
     return JSON.parse(text);
@@ -77,9 +75,28 @@ export function loadInput(env = process.env) {
 }
 
 /** Collect observations from the live container. Credential values are compared in-container only. */
-export async function collectObservations(input) {
+export async function collectObservations(input, {
+  execute = run,
+  cli = process.env.ORCA_CLI_COMMAND || "/Applications/Orca.app/Contents/Resources/bin/orca",
+  scanHome = scanBotHome,
+  ...pollOptions
+} = {}) {
   const container = input.container;
-  const inside = json(await exec(container, "agent", ["node", OBSERVER, "observe", ...(input.slackConnected ? ["--slack"] : []), "--relay", input.relayHost || "none"]));
+  const docker = (args, stdin) => execute("docker", args, stdin);
+  const exec = (user, args, stdin) => docker(["exec", ...(stdin === undefined ? [] : ["-i"]), "--user", user, container, ...args], stdin);
+  // A bot computer has no repository checkout. Register its existing writable home
+  // as a folder workspace only when absent; never initialize Git or mount a repo.
+  const listing = json(await execute(cli, ["repo", "list", "--environment", input.name, "--json"]));
+  if (!listing.ok || !Array.isArray(listing.result?.repos)) throw new Error("Probe workspace listing refused");
+  if (!listing.result.repos.some((row) => row.path === BOT_HOME_TARGET)) {
+    const added = json(await execute(cli, ["repo", "add", "--environment", input.name, "--path", BOT_HOME_TARGET, "--kind", "folder", "--json"]));
+    if (!added.ok) throw new Error("Probe workspace registration refused");
+  }
+  const inside = await runSupervisedJson({
+    ...pollOptions, name: input.name, container, cli, execute,
+    worktree: `path:${BOT_HOME_TARGET}`, title: "credential-boundary-probe",
+    argv: ["node", OBSERVER, "observe", ...(input.slackConnected ? ["--slack"] : []), "--relay", input.relayHost || "none"],
+  });
   const info = json(await docker(["inspect", container]))[0];
   const mounts = [];
   for (const m of info.Mounts || []) {
@@ -91,15 +108,15 @@ export async function collectObservations(input) {
       destination: m.Destination,
       writable: m.RW === true,
       recursiveReadOnly: m.RW === false && opts.ReadOnlyForceRecursive === true,
-      ...(m.Destination === BOT_HOME_TARGET ? { credentialScanPassed: await scanBotHome(input.botHome) } : {}),
+      ...(m.Destination === BOT_HOME_TARGET ? { credentialScanPassed: await scanHome(input.botHome) } : {}),
     });
   }
   for (const target of Object.keys(info.HostConfig?.Tmpfs || {})) mounts.push({ type: "tmpfs", destination: target });
   const observations = { ...inside, mounts };
   if (inside.claudeCredential) {
     // Needle scans run inside the container as root: the value never leaves it.
-    const fs = json(await exec(container, "root", ["node", OBSERVER, "scan-fs"]));
-    const piped = async (text) => json(await exec(container, "root", ["node", OBSERVER, "scan-stdin"], text)).clean === true;
+    const fs = json(await exec("root", ["node", OBSERVER, "scan-fs"]));
+    const piped = async (text) => json(await exec("root", ["node", OBSERVER, "scan-stdin"], text)).clean === true;
     const history = await docker(["history", "--no-trunc", info.Image]);
     observations.claudeCredential = {
       ...inside.claudeCredential,

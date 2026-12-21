@@ -363,13 +363,15 @@ describe('protected-path globs', () => {
 })
 
 describe('admin protected-paths patch (JAM-355)', () => {
-  it('applies cleanly to the current list and yields a valid list', async () => {
+  it('is landed: every line the historical patch adds is in the current list, and the list is valid', async () => {
     const root = new URL('../', import.meta.url).pathname
-    // Before the admin landing the patch applies forward; once landed it is already in the list (reverse applies).
-    const applies = (/** @type {string[]} */ flags) => { try { execFileSync('git', ['apply', '--check', ...flags, 'patches/cp5/protected-paths.patch'], { cwd: root, stdio: 'ignore' }); return true } catch { return false } }
-    expect(applies([]) || applies(['-R'])).toBe(true)
-    const lines = (await readFile(join(root, 'patches/cp5/protected-paths.patch'), 'utf8')).split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1))
-    expect(parseProtectedPaths(`${await readFile(join(root, '.sdlc/protected-paths'), 'utf8')}${lines.join('\n')}\n`).length).toBeGreaterThan(10)
+    // The patch landed (JAM-355); the list has since grown (later admin pushes), so a git-apply check can no longer hold.
+    // Assert the landed state instead: all lines the patch adds are present, and the current list parses.
+    const added = (await readFile(join(root, 'patches/cp5/protected-paths.patch'), 'utf8')).split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1).trim()).filter(Boolean)
+    const current = await readFile(join(root, '.sdlc/protected-paths'), 'utf8')
+    const present = new Set(current.split('\n').map(line => line.trim()))
+    for (const line of added) expect(present.has(line)).toBe(true)
+    expect(parseProtectedPaths(current).length).toBeGreaterThan(10)
   })
 })
 

@@ -70,14 +70,15 @@ printf '%s\n' 'PASS: missing, empty and malformed keys rejected; argv stays lite
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/key"
 public_key=$(ssh-keygen -y -f "$tmp/key")
 container=$(docker run -d -p 127.0.0.1::22 -e "ORCA_SSH_PUBLIC_KEY=$public_key" "$image")
-port=$(docker port "$container" 22/tcp)
-port=${port##*:}
 attempt=0
 until docker exec "$container" test -f /etc/ssh/ssh_host_ed25519_key.pub; do
   attempt=$((attempt + 1))
   test "$attempt" -lt 20
   sleep 1
 done
+port=$(docker port "$container" 22/tcp | head -1)
+port=${port##*:}
+test -n "$port"
 host_key=$(docker exec "$container" ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key)
 printf '[127.0.0.1]:%s %s\n' "$port" "$host_key" >"$tmp/known_hosts"
 ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes \

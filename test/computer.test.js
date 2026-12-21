@@ -510,3 +510,80 @@ describe("gh identity probe (JAM-351)", () => {
   });
 });
 
+describe("restart rewrites profile-specific egress allowlist (JAM-349)", () => {
+  const state = { id: "a".repeat(64) };
+  const makeRunner = (events) =>
+    vi.fn(async (cmd, args, input) => {
+      events.push({ cmd, args, input });
+      return "";
+    });
+  const baseDeps = (events, profile, extra = {}) => ({
+    profile,
+    run: makeRunner(events),
+    inspect: async () => { events.push({ op: "inspect" }); },
+    syncScripts: async () => { events.push({ op: "syncScripts" }); },
+    refresh: async () => { events.push({ op: "refresh" }); },
+    ready: async () => { events.push({ op: "ready" }); },
+    startBridge: async () => { events.push({ op: "startBridge" }); },
+    ...extra,
+  });
+
+  it("keith-computer restart rewrites /etc/sdlc/egress-allow and transport-port before docker restart", async () => {
+    const { restart } = await import("../bin/container-computer.mjs");
+    const { allowedHosts, profileFor } = await import("../bin/lib/keith-computer.mjs");
+    const profile = profileFor("keith-computer");
+    const kin = { relayHost: "relay.example.test" };
+    const events = [];
+    await restart(state, baseDeps(events, profile, { kin }));
+
+    const restartIdx = events.findIndex((e) => e.cmd === "docker" && e.args[0] === "restart");
+    const egressIdx = events.findIndex(
+      (e) => e.cmd === "docker" && e.args[0] === "exec" && e.args.join(" ").includes("/etc/sdlc/egress-allow"),
+    );
+    const portIdx = events.findIndex(
+      (e) => e.cmd === "docker" && e.args[0] === "exec" && e.args.join(" ").includes("/opt/sdlc-orca/transport-port"),
+    );
+    expect(restartIdx).toBeGreaterThan(-1);
+    expect(egressIdx).toBeGreaterThan(-1);
+    expect(portIdx).toBeGreaterThan(-1);
+    expect(egressIdx).toBeLessThan(restartIdx);
+    expect(portIdx).toBeLessThan(restartIdx);
+    expect(events[egressIdx].input).toBe(`${allowedHosts(kin).join("\n")}\n`);
+    expect(events[portIdx].input).toBe(String(profile.transportPort));
+  });
+
+  it("sdlc-computer restart does not rewrite egress-allow or transport-port", async () => {
+    const { restart } = await import("../bin/container-computer.mjs");
+    const { profileFor } = await import("../bin/lib/keith-computer.mjs");
+    const profile = profileFor("sdlc-computer");
+    const events = [];
+    await restart(state, baseDeps(events, profile));
+
+    const execWrites = events.filter((e) => e.cmd === "docker" && e.args[0] === "exec");
+    expect(execWrites).toHaveLength(0);
+    expect(events.some((e) => e.cmd === "docker" && e.args[0] === "restart")).toBe(true);
+  });
+
+  it("authtest-computer restart still rewrites only its egress-allow from env before docker restart", async () => {
+    const { restart } = await import("../bin/container-computer.mjs");
+    const { profileFor } = await import("../bin/lib/keith-computer.mjs");
+    const { authtestEgressHosts } = await import("../bin/lib/authtest-computer.mjs");
+    const profile = profileFor("authtest-computer");
+    const env = {};
+    const events = [];
+    await restart(state, baseDeps(events, profile, { env }));
+
+    const restartIdx = events.findIndex((e) => e.cmd === "docker" && e.args[0] === "restart");
+    const egressIdx = events.findIndex(
+      (e) => e.cmd === "docker" && e.args[0] === "exec" && e.args.join(" ").includes("/etc/sdlc/egress-allow"),
+    );
+    const portIdx = events.findIndex(
+      (e) => e.cmd === "docker" && e.args[0] === "exec" && e.args.join(" ").includes("/opt/sdlc-orca/transport-port"),
+    );
+    expect(egressIdx).toBeGreaterThan(-1);
+    expect(egressIdx).toBeLessThan(restartIdx);
+    expect(portIdx).toBe(-1);
+    expect(events[egressIdx].input).toBe(`${authtestEgressHosts(env).join("\n")}\n`);
+  });
+});
+

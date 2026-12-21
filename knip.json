@@ -1,0 +1,19 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "bin/*.{js,mjs,cjs,ts}",
+    "bin/sdlc",
+    "src/cli.js",
+    "src/commands/*.js",
+    "relay/*.acceptance.mjs",
+    "test/**/*.test.{js,mjs,ts}"
+  ],
+  "project": [
+    "src/**/*.{js,mjs,cjs,ts}",
+    "bin/**/*.{js,mjs,cjs,ts}",
+    "relay/**/*.{js,mjs,cjs,ts}",
+    "scripts/**/*.{js,mjs,cjs,ts}",
+    "test/**/*.{js,mjs,cjs,ts}"
+  ],
+  "ignore": ["test/fixtures/**"]
+}

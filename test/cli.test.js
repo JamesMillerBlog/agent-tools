@@ -87,7 +87,10 @@ describe('REQ-SDLC-07 AC-2 command contract registration', () => {
   // Every CLI command is registered, including unshipped commands. New commands
   // belong in src/cli.js commands and get this contract check automatically.
   it.each(commands)('$name always returns a JSON envelope', async ({ name, slice }) => {
-    const result = await invoke([name, '--json'])
+    const opts = name === 'check'
+      ? { loadCommand: async () => ({ run: () => success({ skipped: true }) }) }
+      : {}
+    const result = await invoke([name, '--json'], opts)
     const json = assertContract(result, name)
     if (slice !== 'S0') {
       expect(result.exitCode).toBe(2)

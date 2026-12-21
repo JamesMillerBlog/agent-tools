@@ -66,8 +66,12 @@ export const commands = [
     slice: "S0",
     description: "Link agent skills from skills/manifest.yaml",
   },
+  {
+    name: "check",
+    slice: "S0",
+    description: "Run code standards checks against baseline",
+  },
   { name: "new", slice: "S2", description: "Start an SDLC project" },
-  { name: "check", slice: "S2", description: "Check stages and requirements" },
   { name: "approve", slice: "S3", description: "Approve a plan" },
   { name: "tickets", slice: "S2", description: "Write ticket SDLC blocks" },
   { name: "lock", slice: "S2", description: "Lock protected paths" },

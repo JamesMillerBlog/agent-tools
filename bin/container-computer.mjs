@@ -539,7 +539,7 @@ export function createAction(state, running) {
 const LIFECYCLE = ["create", "status", "restart", "destroy", "refresh", "prove"];
 const KEITH_OPS = ["plan", "probe", "checks", "rollback"];
 const USAGE =
-  "Usage: bin/container-computer.mjs [--name sdlc-computer|keith-computer] create [--resources PATH] [--node-binary PATH] | status | restart | refresh | prove | destroy | (keith-computer only) plan | probe | checks | rollback --host-confirmed [--dry-run]";
+  "Usage: bin/container-computer.mjs [--name sdlc-computer|keith-computer] create [--resources PATH] [--node-binary PATH] | status | restart | refresh | prove | destroy | (keith-computer only) plan | probe | checks | rollback --host-confirmed [--dry-run]. keith-computer env: SDLC_KEITH_BOT_HOME, SDLC_KEITH_VAULT_ROOT required; SDLC_KEITH_RELAY_HOST optional (unset or none adds no host)";
 // Host bind sources for keith-computer create, handed to the recipe via env (never argv).
 let keithBinds = {};
 

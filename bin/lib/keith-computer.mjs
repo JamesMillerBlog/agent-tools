@@ -109,18 +109,52 @@ export function profileFor(name = SDLC_NAME, base = configBase()) {
 }
 
 const refuse = (code, error) => ({ exitCode: 1, code, error });
+const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const REFUSED_RELAY = (h) =>
+  h === "localhost" ||
+  h === "host.docker.internal" ||
+  h === "onorca.dev" ||
+  h.endsWith(".onorca.dev") ||
+  /^[0-9.]+$/.test(h);
+
+/**
+ * The relay host is optional: the Mac pairs to this container as the client over loopback, so
+ * no Orca host is needed. Unset, empty or "none" means no relay host. Any other value must be a
+ * bare hostname (no wildcard, IP, scheme, port, path, host.docker.internal or Orca relay).
+ */
+export function normalizeRelayHost(value) {
+  const v = String(value ?? "").trim().toLowerCase();
+  if (v === "" || v === "none") return null;
+  if (!HOSTNAME.test(v) || REFUSED_RELAY(v))
+    throw Object.assign(new Error("SDLC_KEITH_RELAY_HOST must be unset, \"none\" or a bare hostname (never relay.onorca.dev)"), {
+      code: "RELAY_HOST_INVALID",
+    });
+  return v;
+}
 export const allowedHosts = (input) =>
   [
-    ...EGRESS_BASE_HOSTS,
-    ...(input.relayHost ? [input.relayHost] : []),
-    ...(input.slackConnected ? ["slack.com"] : []),
+    ...new Set([
+      ...EGRESS_BASE_HOSTS,
+      ...[normalizeRelayHost(input.relayHost)].filter(Boolean),
+      ...(input.slackConnected ? ["slack.com"] : []),
+    ]),
   ].sort();
+const relayRefusal = (input) => {
+  try {
+    normalizeRelayHost(input.relayHost);
+    return null;
+  } catch (e) {
+    return refuse(e.code, e.message);
+  }
+};
 export const vaultSource = (input) => `${input.vaultRoot}/Projects/agentic-sdlc`;
 
 /** REQ-KEITH-01. Pure: identity, ports, paths and the approved-but-unimplemented Claude seam. */
 export function planComputer(input) {
   const profile = profileFor(input.name || KEITH_NAME);
   if (profile.kind !== "keith") return refuse("PROFILE_UNSUPPORTED", "plan is for keith-computer");
+  const badRelay = relayRefusal(input);
+  if (badRelay) return badRelay;
   const sdlc = profileFor(SDLC_NAME);
   const existing = input.existing || [
     {
@@ -283,6 +317,8 @@ function evaluateEgress(input, o) {
 
 /** REQ-KEITH-02/03. First failure wins; all three sections must PASS. */
 export function evaluateProbe(input, observations) {
+  const badRelay = relayRefusal(input);
+  if (badRelay) return badRelay;
   const credentials = evaluateCredentials(observations);
   if (credentials.exitCode) return credentials;
   const mounts = evaluateMounts(input, observations);

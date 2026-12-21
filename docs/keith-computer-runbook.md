@@ -10,11 +10,16 @@ requirement text live in `docs/keith-computer-design.md`; the executable contrac
 | ---------------------------------- | ------------------------------------------------------------ |
 | `SDLC_KEITH_BOT_HOME`              | absolute host path of Keith's bot home (the one writable bind) |
 | `SDLC_KEITH_VAULT_ROOT`            | absolute host path of the vault root (only `Projects/agentic-sdlc` is mounted, read-only) |
-| `SDLC_KEITH_RELAY_HOST`            | the Orca relay host name (added to the egress allowlist)     |
+| `SDLC_KEITH_RELAY_HOST`            | **optional**; leave unset (or `none`) and no relay host is allowed. Any other value must be a bare hostname and is added to the egress allowlist |
 | `SDLC_KEITH_SLACK_CONNECTED`       | `1` only when Slack is connected (adds `slack.com`)          |
 | `SDLC_KEITH_MAC_BOT_RESTORE_ARGV`  | JSON argv that restarts the original Mac bot (rollback only) |
 
 `--bot-home PATH` and `--vault-root PATH` on `create` override the first two.
+
+Why the relay host is optional: the Mac pairs to the container computer as the client over
+loopback (a published port), so Orca traffic is inbound and the container needs no Orca egress.
+`relay.onorca.dev` is the Mac's own relay: never pass `relay.onorca.dev` (the plan and probe
+refuse it, along with wildcards, IPs and `host.docker.internal`). Leave the variable unset.
 
 ## Create and prove
 

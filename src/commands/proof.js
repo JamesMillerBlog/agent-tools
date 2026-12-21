@@ -45,6 +45,9 @@ function parseRun(args) {
     "--why",
     "--not-covered",
     "--expected-fail",
+    "--contract-ticket",
+    "--contract-hash",
+    "--contract-approved-at",
   ];
   /** @type {Map<string,string[]>} */
   const values = new Map();
@@ -103,7 +106,28 @@ function parseRun(args) {
   };
   const problems = presentationProblems(presentation);
   if (problems.length) throw new UsageError(`proof layout invalid: ${problems.join("; ")}`);
-  return { req, argv, claim, stdout: expectStdout, presentation };
+  const contractFlags = [
+    one("--contract-ticket"),
+    one("--contract-hash"),
+    one("--contract-approved-at"),
+  ];
+  let contract = null;
+  if (contractFlags.some((value) => value !== undefined)) {
+    const [ticket, hash, approvedAt] = contractFlags;
+    if (
+      !ticket ||
+      !hash ||
+      !approvedAt ||
+      !/^[A-Z][A-Z0-9]*-\d+$/.test(ticket) ||
+      !/^[a-f0-9]{64}$/.test(hash) ||
+      !/^\d{4}-\d\d-\d\dT[0-9:.]+Z$/.test(approvedAt)
+    )
+      throw new UsageError(
+        "contract flags require valid --contract-ticket, --contract-hash (64 hex), and --contract-approved-at (ISO UTC)",
+      );
+    contract = { ticket, hash, approvedAt };
+  }
+  return { req, argv, claim, stdout: expectStdout, presentation, contract };
 }
 /** Dependency injection is for synthetic tests; production identity is fixed tmpfs metadata.
  * @param {string[]} args @param {import('../cli.js').CommandContext} context
@@ -187,9 +211,20 @@ export async function run(args, context, dependencies = {}) {
       head: identity.head,
       image: identity.image,
     };
+    const contract = options.contract ?? identity.contract ?? null;
+    if (contract) {
+      if (
+        !/^[A-Z][A-Z0-9]*-\d+$/.test(contract.ticket ?? "") ||
+        !/^[a-f0-9]{64}$/.test(contract.hash ?? "") ||
+        typeof contract.approvedAt !== "string" ||
+        !/^\d{4}-\d\d-\d\dT[0-9:.]+Z$/.test(contract.approvedAt)
+      )
+        throw new UsageError("contract identity invalid");
+    }
     await privacy(
       canonical({
         ...metadata,
+        ...(contract ? { contract: { ticket: contract.ticket, hash: contract.hash, approvedAt: contract.approvedAt } } : {}),
         argv: options.argv,
         presentation: options.presentation,
         expected: options.stdout ?? "",
@@ -218,6 +253,7 @@ export async function run(args, context, dependencies = {}) {
       v: 1,
       ...metadata,
       ...(enrollment ? { enrollment } : {}),
+      ...(contract ? { contract: { ticket: contract.ticket, hash: contract.hash, approvedAt: contract.approvedAt } } : {}),
       presentation: options.presentation,
       createdAt: at,
       command: { argv: options.argv, cwd: "." },

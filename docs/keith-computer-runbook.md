@@ -51,6 +51,35 @@ Each command prints JSON and sets its exit code (0 pass, 1 refused or failed, 2 
 `keith-computer` is proven with `probe` and `checks`; the GLM `prove` operation is for
 `sdlc-computer` only and refuses `--name keith-computer`.
 
+### Probe process context and workspace
+
+`probe` must run the `observe` step as a child of Orca's supervised runtime. A fresh
+`docker exec --user agent` inherits Docker's default capability bounding set, not the
+empty bounding set enforced on the runtime; it is not a valid observer context.
+The capability checks remain strict: both effective and bounding sets must be empty.
+
+The host collector lists projects in the paired `keith-computer` environment. If bot
+home is absent, it registers the existing mount as a **folder**, not a Git repository:
+
+```sh
+orca repo add --environment keith-computer --path /home/agent/bot-home --kind folder --json
+```
+
+This registration is retained and reused on later probes (no checkout or new bind).
+The collector creates a temporary terminal with `--environment keith-computer` and
+`--worktree path:/home/agent/bot-home`, runs the observer there, and retrieves only its
+per-run JSON and exit files using fixed Docker `cat` argv. It polls at most 90 times
+with 500 ms between unsuccessful reads; missing/nonzero exit or malformed output
+fails closed. Terminal closure and metadata-file removal are attempted on success
+and failure, including polling exhaustion. No terminal is focused or kept open.
+The root-side `scan-fs` and stdin-only `scan-stdin` steps still use Docker exec as
+root: those scan container-wide metadata, not the observer's capability context.
+
+Operator acceptance remains required: run the probe against the paired live computer,
+confirm `effectiveCaps` and `boundingCaps` are zero, and confirm repeated probes reuse
+the folder workspace without leaving terminals behind. Unit tests use injected
+runners and do not prove live pairing, folder registration or capability inheritance.
+
 ### Check configuration
 
 Checks that depend on Keith's own tooling read argv from `keith-checks.json` in bot home

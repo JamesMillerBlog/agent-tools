@@ -1,7 +1,7 @@
 // Lifecycle-owned live acceptance. No marker is minted from caller-supplied exits.
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { runSupervisedJson } from "./computer-terminal.mjs";
 import { markerPath, writeMarker } from "./computer-proof-marker.mjs";
 function json(text) {
   try {
@@ -99,86 +99,18 @@ export async function proveComputer({
     join(root, "bin/lib/computer-probes.mjs"),
     `${container}:/opt/sdlc-orca/computer-probes.mjs`,
   ]);
-  const prefix = `/tmp/sdlc-proof-${randomUUID()}`;
-  let terminal;
-  let probes;
-  try {
-    const launched = json(
-      await execute(cli, [
-        "terminal",
-        "create",
-        "--environment",
-        name,
-        "--worktree",
-        "path:/work/agent-tools",
-        "--title",
-        "lifecycle-computer-proof",
-        "--command",
-        `node /opt/sdlc-orca/computer-probes.mjs > ${prefix}.json; code=$?; printf '%s\\n' "$code" > ${prefix}.exit; exit "$code"`,
-        "--json",
-      ]),
-    );
-    terminal = launched.result?.terminal?.handle;
-    if (!launched.ok || !terminal)
-      throw new Error("Proof terminal creation refused");
-    let exit;
-    for (let attempt = 0; attempt < 90; attempt++) {
-      try {
-        exit = (
-          await execute("docker", [
-            "exec",
-            "--user",
-            "agent",
-            container,
-            "cat",
-            `${prefix}.exit`,
-          ])
-        ).trim();
-        break;
-      } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-    if (exit !== "0")
-      throw new Error(`Containment proof exit ${exit ?? "not observed"}`);
-    probes = json(
-      await execute("docker", [
-        "exec",
-        "--user",
-        "agent",
-        container,
-        "cat",
-        `${prefix}.json`,
-      ]),
-    );
-    if (
-      probes.hostname !== state.id.slice(0, 12) ||
-      probes.uid !== 1001 ||
-      !Object.values(probes.checks).every(Boolean) ||
-      !probes.network.every((x) => x.pass)
-    )
-      throw new Error("Containment proof did not match owned computer");
-  } finally {
-    if (terminal)
-      await execute(cli, [
-        "terminal",
-        "close",
-        "--environment",
-        name,
-        "--terminal",
-        terminal,
-        "--json",
-      ]);
-    await execute("docker", [
-      "exec",
-      "--user",
-      "agent",
-      container,
-      "rm",
-      "-f",
-      `${prefix}.json`,
-      `${prefix}.exit`,
-    ]);
-  }
+  const probes = await runSupervisedJson({
+    name, container, cli, execute,
+    worktree: "path:/work/agent-tools", title: "lifecycle-computer-proof",
+    argv: ["node", "/opt/sdlc-orca/computer-probes.mjs"],
+  });
+  if (
+    probes.hostname !== state.id.slice(0, 12) ||
+    probes.uid !== 1001 ||
+    !Object.values(probes.checks).every(Boolean) ||
+    !probes.network.every((x) => x.pass)
+  )
+    throw new Error("Containment proof did not match owned computer");
   const record = {
     schemaVersion: 1,
     computer: name,

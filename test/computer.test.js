@@ -16,6 +16,7 @@ import {
   stageRuntime,
   validateComputer,
   createAction,
+  refresh,
 } from "../bin/container-computer.mjs";
 import { CAP_ADD, restoreRuntimeSecrets } from "../src/commands/recipe.js";
 import { verifyManifest } from "../bin/lib/computer-verify.mjs";
@@ -456,5 +457,36 @@ describe("root-home profile migration (JAM-351)", () => {
       expect(names.includes("local-default.root-home-1")).toBe(moved);
       expect(names.includes("local-default")).toBe(!moved);
     }
+  });
+});
+
+describe("computer refresh renews the attestation (JAM-355)", () => {
+  const state = { id: "a".repeat(64) };
+  it("calls refresh-token (which renews the cert), then restores runtime secrets", async () => {
+    const order = [];
+    const recipe = vi.fn(async (args) => {
+      order.push(args.join(" "));
+      return { exitCode: 0, errors: [], data: { token_expires_at: "2099-01-01T00:00:00Z", attestation: { renewed: true } } };
+    });
+    const restore = vi.fn(async () => { order.push("restore"); });
+    const expires = await refresh(state, { inspect: async () => {}, recipe, restore });
+    expect(expires).toBe("2099-01-01T00:00:00Z");
+    expect(order).toEqual([`refresh-token ${CONTAINER}`, "restore"]);
+  });
+  it("renewal failure still restores secrets, then fails loudly", async () => {
+    const recipe = async () => ({ exitCode: 1, errors: ["Token refreshed; attestation not renewed: x"], data: { attestation: { error: "x" } } });
+    const restore = vi.fn(async () => {});
+    await expect(refresh(state, { inspect: async () => {}, recipe, restore })).rejects.toThrow(/attestation not renewed/);
+    expect(restore).toHaveBeenCalledOnce();
+  });
+  it("failed token refresh stops before restoring secrets", async () => {
+    const recipe = async () => ({ exitCode: 1, errors: ["mint failed"], data: null });
+    const restore = vi.fn(async () => {});
+    await expect(refresh(state, { inspect: async () => {}, recipe, restore })).rejects.toThrow("mint failed");
+    expect(restore).not.toHaveBeenCalled();
+  });
+  it("restart, create-start and prove paths all go through refresh", async () => {
+    const source = await readFile(new URL("../bin/container-computer.mjs", import.meta.url), "utf8");
+    expect(source.match(/await refresh\(state\)/g)?.length).toBeGreaterThanOrEqual(3);
   });
 });

@@ -116,14 +116,19 @@ async function save(state) {
   await writeFile(`${statePath}.tmp`, JSON.stringify(state), { mode: 0o600 });
   await rename(`${statePath}.tmp`, statePath);
 }
-async function refresh(state) {
-  await inspect(state);
-  const result = await recipe(["refresh-token", CONTAINER], {
+// refresh-token also renews the container attestation certificate (key regenerated if a restart
+// cleared tmpfs). restart, create/start, refresh and prove all pass through here.
+export async function refresh(state, deps = {}) {
+  await (deps.inspect || inspect)(state);
+  const result = await (deps.recipe || recipe)(["refresh-token", CONTAINER], {
     env,
     json: true,
   });
+  // No data = the token refresh itself failed. With data the token is replaced and only the
+  // attestation renewal failed: still restore runtime secrets, then fail loudly.
+  if (result.exitCode && !result.data) throw new Error(result.errors.join("; "));
+  await (deps.restore || restoreRuntimeSecrets)(CONTAINER, REPO, env);
   if (result.exitCode) throw new Error(result.errors.join("; "));
-  await restoreRuntimeSecrets(CONTAINER, REPO, env);
   return result.data.token_expires_at;
 }
 

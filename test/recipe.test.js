@@ -11,6 +11,7 @@ import {
   updateKnownHosts,
 } from "../src/commands/recipe.js";
 import { runCli } from "../src/cli.js";
+import { generateKeyPair } from "../src/lib/attest.js";
 
 const ID = "a".repeat(64);
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest";
@@ -64,7 +65,20 @@ async function fixture(publicClone = true) {
       Ports: { "22/tcp": [{ HostIp: "127.0.0.1", HostPort: "49152" }] },
     },
   });
-  const processRunner = vi.fn(async (command, args) => {
+  // Throwaway CA and container keys, generated per fixture; no real key material.
+  const ca = generateKeyPair();
+  const containerKey = generateKeyPair();
+  const certState = { cert: "" };
+  const processRunner = vi.fn(async (command, args, input) => {
+    if (command === "/usr/bin/security" && args.includes("sdlc-attest-ca"))
+      return ca.privatePem;
+    if (args.includes("write-secret") && args.at(-1) === "attest.cert") {
+      certState.cert = input;
+      return "";
+    }
+    if (args.includes("/run/sdlc/attest.cert")) return certState.cert;
+    if (args.includes("/run/sdlc/attest.pub") || args.includes("node"))
+      return containerKey.publicB64;
     if (command === "ssh-keygen") return `${KEY} machine-comment`;
     if (command === "/usr/bin/security") return "OPENCODE_SENTINEL";
     if (args[0] === "image") return '["/usr/local/bin/sdlc-entrypoint"]';
@@ -91,6 +105,8 @@ async function fixture(publicClone = true) {
   return {
     home,
     env,
+    ca,
+    certState,
     info,
     processRunner,
     spawnWatcher,
@@ -362,6 +378,71 @@ describe("REQ-CONT-01 SSH lifecycle and credentials", () => {
       ["exec", "-i", ID, "sh", "-c", SECRET_WRITE, "write-secret", "token"],
       "TOKEN_SENTINEL",
     );
+  });
+
+  it("explicit refresh-token also renews the attestation cert for the same key", async () => {
+    const f = await fixture(false);
+    await run(["create", "mac-docker"], context(f), f.dependencies);
+    const before = JSON.parse(f.certState.cert);
+    f.processRunner.mockClear();
+    const result = await run(
+      ["refresh-token", "orca-mac-docker-test-123"],
+      context(f),
+      { ...f.dependencies, certNow: () => Date.now() + 3600_000 },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.data.attestation.renewed).toBe(true);
+    const after = JSON.parse(f.certState.cert);
+    expect(after.pub).toBe(before.pub);
+    expect(after.exp).toBeGreaterThan(before.exp);
+    expect(
+      f.processRunner.mock.calls.some(([, args]) => args.includes("node")),
+    ).toBe(false);
+    expect(JSON.stringify(result)).not.toMatch(/PRIVATE|TOKEN_SENTINEL/);
+    expect(
+      f.processRunner.mock.calls.every(
+        ([, args]) => !JSON.stringify(args).includes("PRIVATE"),
+      ),
+    ).toBe(true);
+  });
+
+  it("failed renewal exits non-zero but the token refresh already happened", async () => {
+    const f = await fixture(false);
+    await run(["create", "mac-docker"], context(f), f.dependencies);
+    const old = f.certState.cert;
+    f.processRunner.mockClear();
+    const impl = f.processRunner.getMockImplementation();
+    f.processRunner.mockImplementation(async (command, args, input) => {
+      if (args.includes("write-secret") && args.at(-1) === "attest.cert")
+        throw new Error("disk full");
+      return impl(command, args, input);
+    });
+    const result = await run(
+      ["refresh-token", "orca-mac-docker-test-123"],
+      context(f),
+      f.dependencies,
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.errors[0]).toMatch(/Token refreshed; attestation not renewed/);
+    expect(f.certState.cert).toBe(old);
+    expect(
+      f.processRunner.mock.calls.some(([, , input]) => input === "TOKEN_SENTINEL"),
+    ).toBe(true);
+  });
+
+  it("watcher refresh skips renewal while the cert has ample validity", async () => {
+    const f = await fixture(false);
+    await run(["create", "mac-docker"], context(f), f.dependencies);
+    f.processRunner.mockClear();
+    const { renewAttestation } = await import("../src/lib/attest-host.js");
+    const result = await renewAttestation({
+      execute: f.processRunner,
+      id: ID,
+      repo: "JamesMillerBlog/blog",
+      secretWrite: SECRET_WRITE,
+    });
+    expect(result.renewed).toBe(false);
+    expect(f.processRunner.mock.calls.some(([, a]) => a.includes("attest.cert") && a.at(-1) === "attest.cert")).toBe(false);
   });
 
   it("failed mint during refresh never writes or truncates existing token", async () => {

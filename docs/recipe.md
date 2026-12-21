@@ -77,6 +77,16 @@ imports this primary clone and creates its own linked worktree there.
   refreshes in a row (old token then lapses at its 1 hour mark). Its log is
   `<state>.refresh.log` with timestamps and outcomes only. Weakest point: the watcher is a host process, so a host
   reboot ends it; re-run the `--watch` command by hand for a still-running container.
+- **Attestation renewal (JAM-355):** `refresh-token` also renews the container attestation cert (see
+  `docs/attestation.md`, 12 hour lifetime). The container key never leaves `/run/sdlc`; the host reads only
+  `attest.pub`, signs a new cert with the Keychain CA through the same code as `create`, and writes
+  `attest.cert` with the atomic stdin path (tmp + rename, mode 0600). An explicit `refresh-token` always renews;
+  the `--watch` loop renews only when under 4 hours remain (or the cert is missing/expired/for another
+  container). If a restart cleared tmpfs the key is missing, so a new key is made in the container first.
+  Renewal failure never undoes the token refresh: the command exits 1 with `Token refreshed; attestation not renewed`
+  (the watcher logs `attestation renewal failed` and keeps refreshing the token). The container computer
+  (`bin/container-computer.mjs`) calls `refresh-token` on create/start, `restart`, `refresh` and `prove`, so
+  its cert is renewed there; it restores runtime secrets before reporting a renewal failure.
 - Failed create removes its own container, state and host-key entry. An
   interrupted create can be recovered with destroy using its instance ID.
   Docker subprocess errors are deliberately sanitized because they may contain

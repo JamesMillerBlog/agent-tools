@@ -12,6 +12,9 @@ invalid or different proof blocks gate.
 REQ-PROOF-5: only independently obtained main CI failure evidence can excuse test regression.
 REQ-PROOF-6: missing proof entries or managed SDLC `Proofs: - None supplied` fail the gate,
 unless trusted changed-path inspection establishes the strict docs-only exemption below.
+REQ-PROOF-7: each PR may change only paths declared allowed before work starts, from a trusted
+source the PR author cannot edit; any change outside that scope fails the gate, in addition to
+the existing protected-path rule.
 
 This PR implements none of those features. Acceptance tests exercise existing exported
 `run`/`renderBody` boundaries with proposed injected dependencies. Current proof command only
@@ -220,6 +223,96 @@ nonempty regular-file diff, no code/workflow/test/config, trusted rename/mode in
 It must also state whether this PR is exempt. This spec PR changes tests, so is NOT docs-only
 and does not claim exemption. Workflow implementation and deployment remain admin follow-up;
 this amendment adds design and expected-red cases only, not current enforcement.
+
+## REQ-PROOF-7: pre-declared change scope
+
+Goal: an agent cannot widen what it touches. Allowed scope is written by the coordinator from
+the ticket/spec before work starts and read by the gate from a source the PR head cannot change.
+New `scope` gate check runs next to, never instead of, `protected-paths`.
+
+### Where scope lives
+
+Authoritative source is exactly one admin-configured trusted source:
+
+1. Preferred: `.sdlc/scope/<TICKET>.json` read from the PR **base** commit
+   (`pull_request.base.sha`, via the same `readAtCommit` trusted read used for protected paths),
+   never from the PR head or working tree. `.sdlc/**` is already protected, so a PR that edits
+   it fails twice: protected-paths and scope. The coordinator lands scope files through a
+   separately authorized change on the base branch before dispatching the worker.
+2. Alternative: the Linear ticket body read by the gate through the live API with an
+   admin-provisioned read-only credential, in a fenced `sdlc-scope` block. Ticket must be
+   authored/edited by the coordinator identity; edits by the PR author identity are ignored.
+
+If both sources exist and disagree, the gate fails closed. A scope block inside the PR body,
+PR head files, commit messages or labels is never read. The gate passes the loader only the
+ticket id and the trusted base; the loader never receives the head SHA.
+
+```json
+{ "v": 1, "ticket": "JAM-359", "allow": ["src/lib/", "test/proof-gate.test.js", "docs/proofs-design.md"], "setBy": "coordinator", "setAt": "2027-01-15T07:00:00Z" }
+```
+
+The scope ticket must equal the PR ticket from the managed SDLC block, otherwise fail.
+
+### Entry rules
+
+- Entry is either an exact file path (`test/proof-gate.test.js`) or a directory prefix ending
+  in `/` (`src/lib/`, matches every descendant at any depth, only on a path-component boundary,
+  so `src/lib/` does not match `src/library/x`).
+- No wildcard syntax at all (`*`, `?`, `[`, `{`), so `**` and `src/*.js` are invalid. No empty
+  entry, no `/` or `./` root prefix (no allow-everything). No `..` or `.` components, no leading
+  `/`, no backslash or NUL. Any invalid entry makes the whole scope invalid: fail closed
+  with `invalid scope entry`.
+- Matching is case-sensitive, whole-path, using the same `/`-separated repo-relative form git
+  reports.
+
+### What counts as a change
+
+Gate takes the trusted base-to-head diff (same trusted source as REQ-PROOF-6) with status, old
+and new path, old and new mode. Every entry in it must satisfy scope:
+
+- Added, modified and **deleted** paths count equally.
+- Rename or copy: **both** old and new path must be in scope.
+- **Mode change** (including exec bit) counts as a change to that path and must be in scope.
+- Symlinks (`120000`), gitlinks/submodules (`160000`), type changes to or from those, and
+  unknown modes are refused regardless of scope (`non-regular`).
+- Malformed changed paths (`..`, `.` components, absolute, backslash, empty component) are
+  refused as `invalid path`, never normalized into scope.
+- Failed or unreadable diff, unreadable scope source: fail closed.
+
+### No scope declared
+
+Code PR with no declared scope **fails** (`no allowed scope declared`); a scope file in the PR
+head does not count. The REQ-PROOF-6 docs-only exemption stays: with no declared scope and a
+strictly docs-only diff the `scope` check is `skip` with `docs-only`. If a scope IS declared it
+binds docs PRs too. Exemption never skips protected-path, attestation or privacy checks.
+
+### Changing scope mid-work
+
+Only the coordinator changes scope: it updates the trusted source (new base commit with the
+scope file, or Linear ticket edit). The gate re-reads on every run; the existing recheck
+workflow re-evaluates the open PR. The agent cannot widen scope because both sources are outside
+its write authority; an agent that needs more asks the coordinator. Narrowing works the same way
+and may turn a passing PR red until its diff is reduced.
+
+### Reporting
+
+`scope` check message and step summary:
+
+- Pass: `files changed: all within allowed scope (N files, M in scope)` followed by the list of
+  changed paths with the matching entry for each.
+- Fail: `files outside allowed scope (K): first, second, ...` listing at most 5 paths then
+  `and X more`, plus any refused symlink/invalid-path reasons.
+
+PR Artifacts shows the same line under a `scope` row. This summary is evidence for review, not
+a proof record; the gate recomputes it from the trusted diff.
+
+### Status
+
+This PR amendment adds design and expected-red tests only (proposed injected `scope.load` /
+`scope.changes` dependencies). Enforcement needs admin work: gate implementation, scope file
+location and coordinator tooling under `.sdlc/**`, optional Linear read credential, and a
+workflow change to feed the trusted diff modes. Never edit `.github/workflows/**`, `.sdlc/**`
+or `rules/**` in the spec PR; deliver as admin patch files.
 
 ## PR Artifacts
 

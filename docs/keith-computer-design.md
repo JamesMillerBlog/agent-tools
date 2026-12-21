@@ -81,6 +81,38 @@ false`. `probe` verifies, by metadata only, that the credential appears nowhere
 but that tmpfs: not in image layers, outside tmpfs, any process env, `docker
 inspect`, or logs. Until James decides, no code path writes it.
 
+### Orca auth tmpfs guard (JAM-349)
+
+When `orcad` restarts inside `computer-supervisor.mjs`, Orca rewrites
+`<userData>/profiles/local-default/account-session.json.enc` as a regular file
+on container disk, replacing the symlink to `/run/sdlc/auth/credential` (tmpfs).
+`bin/lib/keith-auth-guard.mjs` keeps the credential on tmpfs behind the symlink:
+
+- **Keith-only flag:** started by `computer-supervisor.mjs` via dynamic import
+  only when `/opt/sdlc-orca/auth-guard` exists. `installKeith` and `keith-computer`
+  `restart` write the flag and copy `keith-auth-guard.mjs` and
+  `keith-auth-tmpfs.mjs` into `/opt/sdlc-orca/`. `sdlc-computer` and
+  `authtest-computer` never receive the flag or modules and remain unchanged.
+- **Boot and poll:** runs `ensureAuthDir` (from `keith-auth-tmpfs.mjs`) to create
+  `/run/sdlc/auth` (`0700`, verified `tmpfs`) before `orcad` spawns, then polls
+  every 1 s (`lstat`). Non-empty regular files are moved to tmpfs via
+  `moveAuthToTmpfs` (`0600`) and replaced with a symlink. If the tmpfs target
+  already exists with a newer `mtimeMs`, the guard prefers it, best-effort
+  zero-overwrites and unlinks the disk copy, and restores the symlink.
+- **Stray sibling cleanup:** each tick scans the credential's directory
+  (non-recursive) for explicit backup/temp siblings of `account-session.json.enc`
+  owned by `agent` and created after guard start; unrelated profile files
+  (such as `profile-state.db`) are never touched.
+- **Accepted risk:** polling leaves a seconds-long window (roughly 1–2 s after an
+  `orcad` rewrite) where the encrypted file sits on container disk before the
+  symlink is restored. James accepted this trade-off.
+- **Fail-closed:** if `/run/sdlc/auth` is not on `tmpfs`, the guard does nothing
+  and logs `tmpfs missing` (never falls back to disk). Migration errors are logged
+  by code only and retried on the next tick without crashing the supervisor.
+- **Logging:** writes one line per action to fd 3
+  (`/var/log/sdlc-computer/server.stderr`) with timestamp, action, `fsType`, and
+  modes only — never credential contents or byte sizes.
+
 ## 3. Egress allowlist (REQ-KEITH-03)
 
 Not inherited from `sdlc-computer`'s additive defaults (npm, opencode.ai are

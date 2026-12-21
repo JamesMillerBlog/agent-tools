@@ -550,9 +550,24 @@ describe("restart rewrites profile-specific egress allowlist (JAM-349)", () => {
     expect(portIdx).toBeLessThan(restartIdx);
     expect(events[egressIdx].input).toBe(`${allowedHosts(kin).join("\n")}\n`);
     expect(events[portIdx].input).toBe(String(profile.transportPort));
+    const flagIdx = events.findIndex(
+      (e) => e.cmd === "docker" && e.args[0] === "exec" && e.args.join(" ").includes("/opt/sdlc-orca/auth-guard"),
+    );
+    const guardCpIdx = events.findIndex(
+      (e) => e.cmd === "docker" && e.args[0] === "cp" && e.args.join(" ").includes("keith-auth-guard.mjs"),
+    );
+    const tmpfsCpIdx = events.findIndex(
+      (e) => e.cmd === "docker" && e.args[0] === "cp" && e.args.join(" ").includes("keith-auth-tmpfs.mjs"),
+    );
+    expect(flagIdx).toBeGreaterThan(-1);
+    expect(flagIdx).toBeLessThan(restartIdx);
+    expect(guardCpIdx).toBeGreaterThan(-1);
+    expect(guardCpIdx).toBeLessThan(restartIdx);
+    expect(tmpfsCpIdx).toBeGreaterThan(-1);
+    expect(tmpfsCpIdx).toBeLessThan(restartIdx);
   });
 
-  it("sdlc-computer restart does not rewrite egress-allow or transport-port", async () => {
+  it("sdlc-computer restart does not rewrite egress-allow, transport-port, or auth-guard", async () => {
     const { restart } = await import("../bin/container-computer.mjs");
     const { profileFor } = await import("../bin/lib/keith-computer.mjs");
     const profile = profileFor("sdlc-computer");
@@ -561,6 +576,10 @@ describe("restart rewrites profile-specific egress allowlist (JAM-349)", () => {
 
     const execWrites = events.filter((e) => e.cmd === "docker" && e.args[0] === "exec");
     expect(execWrites).toHaveLength(0);
+    const guardCopies = events.filter(
+      (e) => e.cmd === "docker" && e.args[0] === "cp" && /keith-auth-/.test(e.args.join(" ")),
+    );
+    expect(guardCopies).toHaveLength(0);
     expect(events.some((e) => e.cmd === "docker" && e.args[0] === "restart")).toBe(true);
   });
 
@@ -580,9 +599,17 @@ describe("restart rewrites profile-specific egress allowlist (JAM-349)", () => {
     const portIdx = events.findIndex(
       (e) => e.cmd === "docker" && e.args[0] === "exec" && e.args.join(" ").includes("/opt/sdlc-orca/transport-port"),
     );
+    const flagIdx = events.findIndex(
+      (e) => e.cmd === "docker" && e.args[0] === "exec" && e.args.join(" ").includes("/opt/sdlc-orca/auth-guard"),
+    );
+    const guardCopies = events.filter(
+      (e) => e.cmd === "docker" && e.args[0] === "cp" && /keith-auth-/.test(e.args.join(" ")),
+    );
     expect(egressIdx).toBeGreaterThan(-1);
     expect(egressIdx).toBeLessThan(restartIdx);
     expect(portIdx).toBe(-1);
+    expect(flagIdx).toBe(-1);
+    expect(guardCopies).toHaveLength(0);
     expect(events[egressIdx].input).toBe(`${authtestEgressHosts(env).join("\n")}\n`);
   });
 });

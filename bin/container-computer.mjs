@@ -233,6 +233,19 @@ async function writeKeithConfig(kin, exec = run, profile = P) {
     "set -eu; cat >/opt/sdlc-orca/transport-port; chmod 644 /opt/sdlc-orca/transport-port",
     String(profile.transportPort),
   );
+  await sh("set -eu; : >/opt/sdlc-orca/auth-guard; chmod 644 /opt/sdlc-orca/auth-guard");
+}
+async function syncKeithAuthGuard(exec = run, profile = P) {
+  await exec("docker", [
+    "cp",
+    join(root, "bin/lib/keith-auth-guard.mjs"),
+    `${profile.container}:/opt/sdlc-orca/keith-auth-guard.mjs`,
+  ]);
+  await exec("docker", [
+    "cp",
+    join(root, "bin/keith-auth-tmpfs.mjs"),
+    `${profile.container}:/opt/sdlc-orca/keith-auth-tmpfs.mjs`,
+  ]);
 }
 async function installKeith(kin) {
   await writeKeithConfig(kin);
@@ -242,6 +255,7 @@ async function installKeith(kin) {
       join(root, "bin/lib", file),
       `${P.container}:/opt/sdlc-orca/${file}`,
     ]);
+  await syncKeithAuthGuard();
 }
 
 // authtest-computer only (JAM-349): exact egress allowlist and its own host transport port.
@@ -543,8 +557,10 @@ export async function restart(state, deps = {}) {
   // The allowlist is re-written before restart so changes reach an existing container.
   if (profile.kind === "authtest")
     await writeAuthtestEgress(authtestEgressHosts(deps.env ?? process.env), exec, profile);
-  if (profile.kind === "keith")
+  if (profile.kind === "keith") {
     await writeKeithConfig(deps.kin, exec, profile);
+    await syncKeithAuthGuard(exec, profile);
+  }
   await exec("docker", ["restart", profile.container]);
   if (deps.refresh) await deps.refresh(state);
   else await refresh(state);

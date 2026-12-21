@@ -73,6 +73,43 @@ Each command prints JSON and sets its exit code (0 pass, 1 refused or failed, 2 
 `keith-computer` is proven with `probe` and `checks`; the GLM `prove` operation is for
 `sdlc-computer` only and refuses `--name keith-computer`.
 
+### Auth tmpfs guard (automatic on `keith-computer`, JAM-349)
+
+When `keith-computer` is installed or restarted via `bin/container-computer.mjs`,
+it copies `keith-auth-guard.mjs`, `keith-auth-tmpfs.mjs`, and the updated
+`computer-supervisor.mjs` into `/opt/sdlc-orca/` and writes the flag file
+`/opt/sdlc-orca/auth-guard`. `sdlc-computer` and `authtest-computer` do not get
+the flag or guard modules.
+
+- **What it does:** at supervisor boot (before `orcad` spawns), it runs
+  `ensureAuthDir` to create `/run/sdlc/auth` (`0700`, verified `tmpfs`). It then
+  polls every 1 s: if `orcad` replaced the symlink with a non-empty regular file,
+  it migrates the file back to `/run/sdlc/auth/credential` (`0600`) and restores
+  the symlink (preferring the newer `mtimeMs` if both exist, zero-overwriting and
+  unlinking the older disk copy). It also removes stray backup/temp siblings of
+  `account-session.json.enc` owned by `agent` and created after the guard started.
+- **Disk window:** there is an accepted seconds-long window (about 1–2 s) after
+  an `orcad` rewrite where the encrypted file exists on container disk before the
+  guard restores the symlink.
+- **Deploying requires a container restart:** running
+  `node bin/container-computer.mjs restart --name keith-computer` deploys the
+  guard and restarts the container, which wipes `/run/sdlc`. Re-inject the Claude
+  credential (step 3 above) and complete a fresh Orca sign-in afterward.
+- **Reading the log:** guard lines go to `/var/log/sdlc-computer/server.stderr`
+  (timestamp, action, `fsType`, and modes only — never contents or byte sizes):
+  ```sh
+  docker exec orca-mac-docker-keith-computer grep auth-guard /var/log/sdlc-computer/server.stderr
+  ```
+  If `/run/sdlc/auth` is not on `tmpfs`, the guard logs `tmpfs missing` and does
+  not fall back to disk.
+- **Disabling the guard:** remove `/opt/sdlc-orca/auth-guard` and restart the
+  container (remember a container restart wipes `/run/sdlc`):
+  ```sh
+  docker exec orca-mac-docker-keith-computer rm -f /opt/sdlc-orca/auth-guard
+  ```
+  Note: the next `installKeith` or `restart --name keith-computer` writes the
+  flag file again.
+
 ### Probe process context and workspace
 
 `probe` must run the `observe` step as a child of Orca's supervised runtime. A fresh

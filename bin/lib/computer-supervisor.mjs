@@ -1,6 +1,6 @@
 // Runs as agent, with an empty capability bounding set. Never log pairing offers.
 import { spawn } from "node:child_process";
-import { mkdir, writeFile, rename, rm, readFile } from "node:fs/promises";
+import { access, mkdir, writeFile, rename, rm, readFile } from "node:fs/promises";
 import { writeSync } from "node:fs";
 import { safeStartupError } from "./computer-startup.mjs";
 import { migrateRootHomeProfile } from "./computer-home.mjs";
@@ -15,6 +15,16 @@ try {
   /* Unreadable profile: leave untouched, server startup reports its own error. */
 }
 await mkdir("/run/sdlc", { recursive: true, mode: 0o700 });
+// JAM-349: keith-computer only — flag file absent on sdlc-computer and authtest-computer.
+let authGuardEnabled = false;
+try {
+  await access(`${root}/auth-guard`);
+  authGuardEnabled = true;
+} catch {}
+if (authGuardEnabled) {
+  const { startAuthGuard } = await import("./keith-auth-guard.mjs");
+  await startAuthGuard({ userData: "/home/agent/.local/share/orca-computer" });
+}
 // Host loopback port the pairing offer advertises. Absent file = sdlc-computer's 17678;
 // keith-computer's install writes its own so the two never advertise the same port.
 let transportPort = "17678";

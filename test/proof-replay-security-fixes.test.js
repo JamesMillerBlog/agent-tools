@@ -117,14 +117,23 @@ describe("PR 108 security review regressions", () => {
       REPLAY_URL,
       {
         repo: REPO,
+        prNumber: 108,
         headSha: HEAD,
-        manifestHeadSha: HEAD,
         trustedRef: "refs/heads/main",
         workflowPath: WORKFLOW_PATH,
         jobNamePrefix: "replay",
         token: "t",
       },
       {
+        fetchManifest: async () => ({
+          v: 1,
+          ok: true,
+          pr: 108,
+          head: HEAD,
+          replayUrl: REPLAY_URL,
+          count: 1,
+          results: [{ requirementId: "REQ-PROOF-4", verdict: "PASS", runner: { head: HEAD, replayUrl: REPLAY_URL } }],
+        }),
         fetch: async (url) => {
           if (String(url).includes("/actions/runs/")) {
             return {
@@ -163,14 +172,23 @@ describe("PR 108 security review regressions", () => {
       REPLAY_URL,
       {
         repo: REPO,
+        prNumber: 108,
         headSha: HEAD,
-        manifestHeadSha: HEAD,
         trustedRef: "refs/heads/main",
         workflowPath: WORKFLOW_PATH,
         jobNamePrefix: "replay",
         token: "t",
       },
       {
+        fetchManifest: async () => ({
+          v: 1,
+          ok: true,
+          pr: 108,
+          head: HEAD,
+          replayUrl: REPLAY_URL,
+          count: 1,
+          results: [{ requirementId: "REQ-PROOF-4", verdict: "PASS", runner: { head: HEAD, replayUrl: REPLAY_URL } }],
+        }),
         fetch: async (url) => {
           if (String(url).includes("/actions/runs/")) {
             return {

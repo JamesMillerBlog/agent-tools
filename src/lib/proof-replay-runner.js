@@ -24,6 +24,8 @@ export const SAFE_PATH = "/opt/agent-tools/node_modules/.bin:/usr/local/bin:/usr
 const IMAGE_DIGEST = /^sha256:[a-f0-9]{64}$/;
 const NON_ROOT_NUMERIC_USER = /^[1-9][0-9]*:[1-9][0-9]*$/;
 const SAFE_CONTAINER_NAME = /^sdlc-replay-[a-zA-Z0-9-]+$/;
+export const EXACT_TMPFS = "/tmp:rw,nosuid,nodev,size=128m,mode=1777";
+const EXACT_MOUNT_RE = /^type=bind,src=[^,:]+,dst=\/work\/repo,readonly$/;
 
 export const ALLOWED_REPLAY_ENV_KEYS = Object.freeze([
   "HOME",
@@ -116,7 +118,7 @@ export function buildDockerReplayArgs(opts) {
     "--mount",
     `type=bind,src=${opts.sourceDir},dst=/work/repo,readonly`,
     "--tmpfs",
-    "/tmp:rw,nosuid,nodev,size=128m,mode=1777",
+    EXACT_TMPFS,
     "--workdir",
     "/work/repo",
     "--name",
@@ -223,14 +225,12 @@ export function validateDockerReplayArgs(args, expectedImage) {
     throw new Error(`docker replay must run as non-root numeric uid:gid user, got: ${user}`);
   }
   const mount = seenSingle.get("--mount") ?? "";
-  if (/docker\.sock/i.test(mount)) {
-    throw new Error("docker replay forbids docker.sock mount");
+  if (/docker\.sock/i.test(mount) || !EXACT_MOUNT_RE.test(mount)) {
+    throw new Error("docker replay --mount must match exact single readonly bind at /work/repo");
   }
-  if (
-    !mount.startsWith("type=bind,src=") ||
-    !mount.endsWith(",dst=/work/repo,readonly")
-  ) {
-    throw new Error("docker replay mount must be single readonly bind at /work/repo");
+  const tmpfs = seenSingle.get("--tmpfs") ?? "";
+  if (tmpfs !== EXACT_TMPFS) {
+    throw new Error(`docker replay --tmpfs must equal ${EXACT_TMPFS}`);
   }
   if (seenSingle.get("--workdir") !== "/work/repo") {
     throw new Error("docker replay must use fixed --workdir /work/repo");
@@ -278,9 +278,10 @@ function runnerInfo(opts, at) {
 }
 
 /** Default docker runner using `docker run` with neutral trusted cwd and `docker rm -f` cleanup.
- * @param {string[]} args @param {{cwd:string, timeoutMs:number, dockerRemove?:(name:string)=>Promise<any>}} opts */
-async function defaultDockerRunner(args, opts) {
+ * @param {string[]} args @param {{cwd:string, timeoutMs:number, dockerRemove?:(name:string)=>Promise<any>, runCmd?:typeof defaultRunCommand}} opts */
+export async function defaultDockerRunner(args, opts) {
   const name = args[args.indexOf("--name") + 1];
+  const runCmd = opts.runCmd ?? defaultRunCommand;
   const removeFn =
     opts.dockerRemove ??
     (async (/** @type {string} */ cName) => {
@@ -293,7 +294,7 @@ async function defaultDockerRunner(args, opts) {
   }, opts.timeoutMs);
   timer.unref();
   try {
-    const res = await defaultRunCommand(["docker", ...args], {
+    const res = await runCmd(["docker", ...args], {
       cwd: opts.cwd,
       env: { PATH: process.env.PATH ?? SAFE_PATH },
       maxOutputBytes: MAX_OUTPUT_BYTES,

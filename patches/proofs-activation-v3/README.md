@@ -20,9 +20,9 @@ Do **not** apply or stack the old activation bundles alongside this one.
 
 ## Exact apply order (admin only)
 
-> **Prerequisite:** Apply `patches/image-bump` (PR 102) **before** this bundle, and refresh any pinned image digests using `fill-digest` (`patches/proofs-activation/fill-digest.mjs` or the image-bump equivalent) so `image.lock` and workflow pins match the published digest before enabling `contract-gate.yml`.
+> **Prerequisite:** `patches/image-bump-7e17860` (PR 102) has landed: `agent-tools` `main` (`c519558`) and `blog` `main` (`baa9383`) now pin `ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20`. When bumping digests in the future, refresh pins with `patches/image-bump-7e17860/fill-digest.mjs` before enabling workflow changes. This bundle carries no `.patch` files and no hardcoded image digest — its workflow runs trusted `main` code via `setup-node` and applies by copying the template files below.
 
-1. **Apply `patches/image-bump` (PR 102) first** and refresh digest pins with `fill-digest` on `main`.
+1. **Confirm `patches/image-bump-7e17860` (PR 102) is landed** (`image.lock` pinned to `sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20`).
 2. **Provision the contract grants ledger issue** (once per repo: `agent-tools` and `blog`):
    ```sh
    gh issue create --repo JamesMillerBlog/agent-tools \

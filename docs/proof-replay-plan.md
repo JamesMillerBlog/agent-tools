@@ -13,9 +13,9 @@ a published, independently authenticated replay job. `SDLC_REPLAY_URL` is unset.
 The layout checker currently validates URL/run shape, not full workflow provenance.
 A plausible URL or `GITHUB_RUN_ID` alone cannot establish trusted replay.
 
-The v3 Linear contract gate and hash binding are source code, **not present in the previously published image**
-`sha256:f6f881ddb6b7ba828f3dd3d7eed82d171838d2eaca60d495c3911fe076fb3af6`.
-Rebuild before activation. Do not use that old digest to claim v3 deployed.
+The v3 Linear contract gate and hash binding are source code, **not present in the currently pinned image**
+`sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20` (built from `7e17860`, landed on `agent-tools` `c519558` and `blog` `baa9383`).
+Rebuild before replay activation. Do not use that digest to claim v3 replay deployed.
 
 ## Contract-hash flow (activation v3)
 

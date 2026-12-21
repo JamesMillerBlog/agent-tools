@@ -162,7 +162,9 @@ export async function runCommand(argv, options) {
         const out = Buffer.concat(stdout);
         const err = Buffer.concat(stderr);
         // Reject invalid UTF-8 rather than silently normalizing bytes in replay.
-        const utf8Valid = [out, err].every(bytes => Buffer.from(bytes.toString("utf8")).equals(bytes));
+        const utf8Valid = [out, err].every((bytes) =>
+          Buffer.from(bytes.toString("utf8")).equals(bytes),
+        );
         if (!utf8Valid) throw new Error("proof output encoding invalid");
         await options.privacy?.(out.toString("utf8"));
         await options.privacy?.(err.toString("utf8"));

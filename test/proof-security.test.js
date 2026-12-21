@@ -18,7 +18,11 @@ import {
   parseProofMetadata,
   replayMatches,
 } from "../src/lib/proof-gate.js";
-import { escapeProof, renderArtifacts, safeProofUrl } from "../src/lib/proof-summary.js";
+import {
+  escapeProof,
+  renderArtifacts,
+  safeProofUrl,
+} from "../src/lib/proof-summary.js";
 import { validateContext } from "../src/lib/proof-runtime.js";
 import {
   snapshotDigest,
@@ -90,7 +94,9 @@ describe("renderer single-pass entity regression", () => {
   it("escapes raw pipe, backtick, newline and hash without re-escaping inserted entity hashes", () => {
     expect(escapeProof("|`\n#")).toBe("&#124;&#96;&#10;&#35;");
     expect(escapeProof("&#124;")).toBe("&amp;&#35;124;");
-    expect(escapeProof("<img>|`\n#bad")).toBe("&lt;img&gt;&#124;&#96;&#10;&#35;bad");
+    expect(escapeProof("<img>|`\n#bad")).toBe(
+      "&lt;img&gt;&#124;&#96;&#10;&#35;bad",
+    );
   });
 });
 
@@ -272,8 +278,13 @@ describe("enrollment, origin, rendering and gate negative controls", () => {
     expect(parseProofMetadata(managed("- None supplied")).urls).toEqual([]);
     const first = "https://example.test/proofs/REQ-PROOF-1.json";
     const second = "https://example.test/proofs/REQ-PROOF-2.json";
-    expect(parseProofMetadata(managed(`- ${first}\n- ${second}`)).urls).toEqual([first, second]);
-    expect(parseProofMetadata(managed(`- ${first}\n- ${first}`)).urls).toEqual([first, first]);
+    expect(parseProofMetadata(managed(`- ${first}\n- ${second}`)).urls).toEqual(
+      [first, second],
+    );
+    expect(parseProofMetadata(managed(`- ${first}\n- ${first}`)).urls).toEqual([
+      first,
+      first,
+    ]);
     expect(() => parseProofMetadata(managed("- agent says passed"))).toThrow();
     expect(() =>
       parseProofMetadata(

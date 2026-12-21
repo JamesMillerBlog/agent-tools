@@ -36,8 +36,10 @@ export async function loadEnrollment(
  const item = policy.tickets?.[ticket];
  if (
   !item ||
-  Object.keys(item).filter(key => key !== "baseline").sort().join(",") !==
-   "commands,requirements,snapshotDigest,source" ||
+  Object.keys(item)
+   .filter((key) => key !== "baseline")
+   .sort()
+   .join(",") !== "commands,requirements,snapshotDigest,source" ||
   !Array.isArray(item.commands) ||
   !item.commands.length ||
   item.commands.some(
@@ -163,7 +165,11 @@ export async function productionDependencies(context, pr, metadata) {
     head: pr.head.sha,
     commands,
    }),
-  mainFailureEvidence: async (/** @type {any} */ proof, /** @type {any} */ authority) => resolveMainFailure(proof, authority, { token: context.env.GH_TOKEN ?? '' }),
+  mainFailureEvidence: async (
+   /** @type {any} */ proof,
+   /** @type {any} */ authority,
+  ) =>
+   resolveMainFailure(proof, authority, { token: context.env.GH_TOKEN ?? "" }),
  };
  return { input, adapters };
 }

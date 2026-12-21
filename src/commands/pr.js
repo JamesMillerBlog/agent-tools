@@ -20,7 +20,7 @@ import {
   scanHistory,
   scanText,
 } from "../lib/privacy.js";
-import { parseRecord, verifyRecord } from "../lib/proof-record.js";
+import { machineAttachment, verifyRecord } from "../lib/proof-record.js";
 import { loadAnchor } from "../lib/attest.js";
 import { renderArtifacts } from "../lib/proof-summary.js";
 
@@ -699,20 +699,24 @@ export async function run(args, ctx, dependencies = {}) {
         let record;
         if (name.endsWith(".json")) {
           try {
-            record = parseRecord(content);
+            record = machineAttachment(content);
           } catch {
             throw new UsageError(
               "Machine proof attachment must be canonical JSON",
             );
           }
-          const verdict = verifyRecord(record, {
-            anchor: await loadAnchor(),
-            at: (dependencies.now ?? Date.now)(),
-            repo: repo.repo,
-            head: headSha,
-          });
-          if (!verdict.ok)
-            throw new UsageError("Machine proof signature or identity invalid");
+          if (record) {
+            const verdict = verifyRecord(record, {
+              anchor: await loadAnchor(),
+              at: (dependencies.now ?? Date.now)(),
+              repo: repo.repo,
+              head: headSha,
+            });
+            if (!verdict.ok)
+              throw new UsageError(
+                "Machine proof signature or identity invalid",
+              );
+          }
         }
         proofs.push({ name, content, ...(record ? { record } : {}) });
       }

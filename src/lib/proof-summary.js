@@ -5,11 +5,24 @@ import { REQ_ID } from "./proof-record.js";
 export function escapeProof(value) {
   /** @type {Record<string,string>} */
   const entities = {
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", "|": "&#124;",
-    "`": "&#96;", "[": "&#91;", "]": "&#93;", "\\": "&#92;",
-    "\r": "&#13;", "\n": "&#10;", "*": "&#42;", "_": "&#95;", "#": "&#35;",
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "|": "&#124;",
+    "`": "&#96;",
+    "[": "&#91;",
+    "]": "&#93;",
+    "\\": "&#92;",
+    "\r": "&#13;",
+    "\n": "&#10;",
+    "*": "&#42;",
+    _: "&#95;",
+    "#": "&#35;",
   };
-  return String(value).replace(/[&<>|`\[\]\\\r\n*_#]/g, char => entities[char]);
+  return String(value).replace(
+    /[&<>|`\[\]\\\r\n*_#]/g,
+    (char) => entities[char],
+  );
 }
 /** Only immutable artifact URLs. example.test is reserved for synthetic unit fixtures.
  * @param {any} value */

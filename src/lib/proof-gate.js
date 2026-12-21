@@ -121,7 +121,9 @@ export function parseProofMetadata(body) {
   const ticket = [...block.matchAll(/^Ticket: \[([A-Z][A-Z0-9]*-\d+)\]/gm)];
   if (ticket.length !== 1) throw new Error("proof ticket missing");
   const bodyLines = block.split("\n");
-  const headings = bodyLines.flatMap((line, index) => line === "Proofs:" ? [index] : []);
+  const headings = bodyLines.flatMap((line, index) =>
+    line === "Proofs:" ? [index] : [],
+  );
   if (headings.length > 1) throw new Error("proof entries ambiguous");
   const lines = [];
   if (headings.length) {

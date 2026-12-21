@@ -57,6 +57,27 @@ export function parseRecord(bytes) {
     throw new Error("record is not canonical JSON");
   }
 }
+/** Legacy JSON remains supplementary, never a requirement proof. Claimed machine
+ * evidence still requires canonical bytes, schema and signature verification by caller.
+ * @param {string | Buffer} bytes */
+export function machineAttachment(bytes) {
+  let value;
+  try {
+    value = JSON.parse(bytes.toString());
+  } catch {
+    return null;
+  }
+  if (
+    !value ||
+    value.v !== 1 ||
+    !(
+      Object.hasOwn(value, "requirement") ||
+      (Object.hasOwn(value, "cert") && Object.hasOwn(value, "command"))
+    )
+  )
+    return null;
+  return parseRecord(bytes);
+}
 /** @param {any} object @param {string[]} keys */
 function exact(object, keys) {
   if (

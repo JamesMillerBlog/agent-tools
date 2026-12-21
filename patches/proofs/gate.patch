@@ -130,6 +130,45 @@
      expect(workflow).not.toContain('pull_request_target')
      for (const line of workflow.matchAll(/uses: actions\/[^@]+@([^\s]+)/g)) {
        expect(line[1]).toMatch(/^[a-f0-9]{40}$/)
+--- a/test/requires.test.js
++++ b/test/requires.test.js
+@@ -147,6 +147,8 @@
+ // Trust anchor is baked into the image in production; tests inject their own CA.
+ const ca = generateKeyPair()
+ const container = generateKeyPair()
++// Legacy checks isolated; real LANDED proof gate has its own nonmocked acceptance.
++vi.mock('../src/lib/proof-gate.js', () => ({ proofChecks: async () => [] }))
+ vi.mock('../src/lib/attest.js', async importOriginal => ({ ...await importOriginal(), loadAnchor: async () => ca.publicB64 }))
+ /** @param {string} head */
+ function attest(head) {
+--- a/test/grant-job-workflow.test.js
++++ b/test/grant-job-workflow.test.js
+@@ -170,15 +170,18 @@
+   });
+   it('live-PR gate step accepts reopened event when live and event heads match', async () => {
+     const gate = yaml(join(root, '.github/workflows/gate.yml')).jobs.gate;
+-    const step = gate.steps.find(step => step.name.startsWith('Read the live pull request'));
+-    const code = step.run.match(/<<'JS'\n([\s\S]*)\nJS\s*$/)[1].replace(/^import .*;\n/gm, '');
+-    const run = new AsyncFunction('process', 'readFileSync', 'writeFileSync', 'fetch', 'console', code);
++    expect(gate.steps.some(step => String(step.run).includes('proof-live-event.mjs'))).toBe(true);
++    const code = read(join(root, 'bin/proof-live-event.mjs')).replace(/^#!.*\n/, '').replace(/^import .*;\n/gm, '');
++    const run = new AsyncFunction('process', 'readFile', 'writeFile', 'fetch', 'console', code);
+     const event = { action: 'reopened', pull_request: pr };
+     let written;
+-    await run({ env: { GITHUB_EVENT_PATH: 'event.json', GITHUB_REPOSITORY: 'JamesMillerBlog/agent-tools', LIVE_EVENT_OUT: 'live.json' }, exit: () => { throw new Error('Gate called reopened head superseded'); } },
+-      () => JSON.stringify(event), (_path, text) => { written = JSON.parse(text); },
+-      async () => ({ ok: true, json: async () => pr }), { error() {} });
+-    expect(written).toEqual(event);
++    const live = { ...pr, base: { ...pr.base, repo: { full_name: 'JamesMillerBlog/agent-tools' } } };
++    const proc = { env: { GITHUB_EVENT_PATH: 'event.json', GITHUB_REPOSITORY: 'JamesMillerBlog/agent-tools', LIVE_EVENT_OUT: 'live.json', GH_TOKEN: 'x' } };
++    await run(proc,
++      async () => JSON.stringify(event), async (_path, text) => { written = JSON.parse(text); },
++      async () => ({ ok: true, json: async () => live }), { error() {} });
++    expect(proc.exitCode).toBeUndefined();
++    expect(written).toEqual({ ...event, pull_request: live });
+   });
+   it('rejects missing trusted credential and API errors', async () => {
+     await expect(execute(native, { pull_request: pr }, 'pull_request', grantApi().api, { credential: null })).rejects.toThrow('credential unavailable');
 --- a/.github/workflows/gate.yml
 +++ b/.github/workflows/gate.yml
 @@ -1,74 +1,63 @@

@@ -70,10 +70,10 @@ function dispatchIdFor(address, workspaceId, workers) {
 /**
  * Run the CP6 detector. `runner` is injectable for tests; the default shells
  * out to the real `orca` CLI. Returns the process exit code and output.
- * @param {{runner?: (args: string[]) => Promise<{code: number, stdout: string, stderr: string}>, enforce?: boolean, allow?: string[]}} [options]
- * @returns {Promise<{code: number, stdout: string, stderr: string}>}
+ * @param {{runner?: (args: string[]) => Promise<{code: number, stdout: string, stderr: string}>, enforce?: boolean, allow?: string[], ignoreDone?: boolean}} [options]
+ * @returns {Promise<{code: number, stdout: string, stderr: string, ignoredDone?: number}>}
  */
-export async function cp6Detect({ runner = defaultRunner, enforce = false, allow = [] } = {}) {
+export async function cp6Detect({ runner = defaultRunner, enforce = false, allow = [], ignoreDone = false } = {}) {
   let ps;
   try {
     ps = await runner(['worktree', 'ps', '--json']);
@@ -107,6 +107,7 @@ export async function cp6Detect({ runner = defaultRunner, enforce = false, allow
   }
 
   const violations = [];
+  let ignoredDone = 0;
   for (const w of worktrees) {
     if (!w || typeof w.path !== 'string') continue;
     if (!isRepoChildWorkspace(w)) continue;
@@ -114,6 +115,11 @@ export async function cp6Detect({ runner = defaultRunner, enforce = false, allow
     if (isAllowed(w.path, allow)) continue;
     for (const a of w.agents ?? []) {
       if (!a || typeof a.address !== 'string') continue;
+      // Skip only the exact terminal state, before dispatch lookup or enforcement.
+      if (ignoreDone && a.state === 'done') {
+        ignoredDone++;
+        continue;
+      }
       const dispatchId = dispatchIdFor(a.address, w.worktreeId, workers);
       let stop = 'dry-run';
       if (enforce) {
@@ -131,20 +137,22 @@ export async function cp6Detect({ runner = defaultRunner, enforce = false, allow
     }
   }
 
-  if (!violations.length) return { code: EXIT_OK, stdout: '', stderr: '' };
+  const ignored = ignoreDone ? { ignoredDone } : {};
+  if (!violations.length) return { code: EXIT_OK, stdout: '', stderr: '', ...ignored };
   const lines = violations.map(v =>
     `VIOLATION workspace=${v.workspace} agent=${v.agent} dispatch=${v.dispatchId ?? 'unknown'}${enforce ? ` stop=${v.stop}` : ''}`);
-  const report = { cp6: 'host-workspace-detector', ticket: 'JAM-356', enforce, violations, lines };
+  const report = { cp6: 'host-workspace-detector', ticket: 'JAM-356', enforce, ...ignored, violations, lines };
   return { code: EXIT_VIOLATIONS, stdout: `${JSON.stringify(report, null, 2)}\n`, stderr: '' };
 }
 
-/** @param {string[]} argv @returns {{enforce: boolean, allow: string[], help: boolean, error?: string}} */
+/** @param {string[]} argv @returns {{enforce: boolean, ignoreDone: boolean, allow: string[], help: boolean, error?: string}} */
 export function parseArgs(argv) {
-  const options = { enforce: false, allow: [], help: false };
+  const options = { enforce: false, ignoreDone: false, allow: [], help: false };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--help' || flag === '-h') { options.help = true; return options; }
     if (flag === '--enforce') { options.enforce = true; continue; }
+    if (flag === '--ignore-done') { options.ignoreDone = true; continue; }
     if (flag === '--allow') {
       const value = argv[++i];
       if (!value) { options.error = '--allow requires a value'; return options; }
@@ -157,7 +165,7 @@ export function parseArgs(argv) {
   return options;
 }
 
-const HELP = `Usage: node scripts/cp6-detect.mjs [--enforce] [--allow <path-substring>]...
+const HELP = `Usage: node scripts/cp6-detect.mjs [--enforce] [--ignore-done] [--allow <path-substring>]...
 
 CP6/JAM-356 detector: lists agents running in repo child workspaces and flags
 those on host/local (agents on sdlc-computer or any sdlc-* environment are
@@ -165,6 +173,8 @@ allowed; bot home folders and non-repo folders are never violations).
 
   --enforce        actually stop violations with orca orchestration worker-stop
                    (default is dry-run: report only)
+  --ignore-done    skip exact state done; count ignoredDone in violation reports
+                   (done-only results exit 0 silently, including with --enforce)
   --allow <s>      skip workspaces whose path contains <s> (repeatable);
                    also read from CP6_ALLOW (comma-separated)
 
@@ -184,7 +194,7 @@ async function main() {
     return;
   }
   const allow = [...options.allow, ...((process.env.CP6_ALLOW ?? '').split(',').map(s => s.trim()).filter(Boolean))];
-  const { code, stdout, stderr } = await cp6Detect({ enforce: options.enforce, allow });
+  const { code, stdout, stderr } = await cp6Detect({ enforce: options.enforce, ignoreDone: options.ignoreDone, allow });
   if (stdout) process.stdout.write(stdout);
   if (stderr) process.stderr.write(stderr);
   process.exitCode = code;

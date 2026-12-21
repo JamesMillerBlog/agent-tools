@@ -32,6 +32,14 @@ Host runtime: Node.js v23.11.0 (repository target is Node.js 22).
    gitleaks was absent). Retried once with `sdlc-local:latest`, Node.js v22.19.0
    and gitleaks 8.30.1: **exit 0**, all 219 tests passed. `npm ci --ignore-scripts`
    reported one moderate dependency advisory; no dependency changes were made.
+8. After rebase onto `1def9e7` and reuse of the CodeRabbit marker helper,
+   full `npm test` on source commit `8ee9b05` exited **0**: seven acceptance
+   tests passed; Vitest reported 63 files passed, 1695 passed, 73 expected
+   failures and two skipped tests (1770 total).
+9. Isolated Node.js v22.19.0/gitleaks 8.30.1 on the same rebased source:
+   `npx vitest run test/pr-threads.test.js test/pr.test.js test/pr-body.test.js test/skills.test.js test/coderabbit-tag.test.js`,
+   **exit 0**, all 231 tests passed across five files. No mounts or credentials.
+   Final amendment adds these evidence lines only; production code is unchanged.
 
 All new command execution uses fake token readers and request-boundary GitHub
 stubs; no human credential fallback or live reply/resolve call was used. Coverage
@@ -42,11 +50,14 @@ forbidden review actions, and missing/non-installation mounted credentials.
 
 ## Limits
 
-This checkout at base `0b1b616` has no `coderabbit-tag.js` or existing generic
-review-reply idempotency helper. Implementation reuses `createGitHub`,
-`readToken` with an empty fallback environment, `APP_LOGIN`, `ALLOWED_REPOS`,
-shared prose-placeholder rules, and the privacy gate, with a small scoped
-reply-marker helper where the checkout lacked one.
+Initial checkout at base `0b1b616` lacked `coderabbit-tag.js`. After publication,
+main advanced to `1def9e7` with that helper; the coordinator authorized rebasing
+and lease-protected republication. Marker lookup now shares `findMarkedComment`
+with the existing CodeRabbit poster, adding strict App attribution and exact-body
+matching for review replies without changing the existing tag policy.
+Implementation also reuses `createGitHub`, `readToken` with an empty fallback
+environment, `APP_LOGIN`, `ALLOWED_REPOS`, shared prose-placeholder rules, and
+the privacy gate.
 
 Retry deduplication is not a distributed mutex for concurrent identical writers.
 The coordinator owns live verification on PR 95 after merge, not this PR.

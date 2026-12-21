@@ -448,20 +448,24 @@ async function ready() {
     `Computer readiness timed out: ${firstError || "no safe startup error title emitted"}`,
   );
 }
-async function startBridge(state) {
+export async function startBridge(state, profile = P, deps = {}) {
+  const doFetch = deps.fetch ?? fetch;
+  const doSpawn = deps.spawn ?? spawn;
+  const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const url = `http://127.0.0.1:${profile.controlPort}/health`;
   // Only this computer service owns the private PID receipt. Never kill a PID
   // merely because it is present in a stale file; use authenticated health.
   try {
-    const response = await fetch(`http://127.0.0.1:${P.controlPort}/health`);
+    const response = await doFetch(url);
     if ((await response.text()) === state.id) return;
     throw new Error("Computer bridge port belongs to another service");
   } catch (error) {
     if (error.message === "Computer bridge port belongs to another service")
       throw error;
   }
-  const child = spawn(
+  const child = doSpawn(
     process.execPath,
-    [join(root, "bin/lib/computer-bridge.mjs"), state.id, root, P.name],
+    [join(root, "bin/lib/computer-bridge.mjs"), state.id, root, profile.name],
     {
       detached: true,
       stdio: "ignore",
@@ -471,13 +475,9 @@ async function startBridge(state) {
   child.unref();
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
-      if (
-        (await (await fetch(`http://127.0.0.1:${P.controlPort}/health`)).text()) ===
-        state.id
-      )
-        return;
+      if ((await (await doFetch(url)).text()) === state.id) return;
     } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await sleep(200);
   }
   throw new Error("Computer bridge failed to start");
 }

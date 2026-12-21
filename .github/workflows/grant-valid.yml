@@ -15,7 +15,17 @@ permissions:
   pull-requests: read
   actions: write
 concurrency:
-  group: sdlc-grant-job-recheck
+  # GitHub keeps ONE pending run per group and cancels the rest, so a single shared group lost 6 of
+  # a batch of 8 grant comments. A grant comment gets its own slot per PR; the comment body is only
+  # compared by contains() here, never interpolated into a script. Other comments get a private
+  # group so their (skipped) runs cannot supersede a pending grant run. Sweeps (schedule, dispatch,
+  # workflow_run) share one slot: each sweep re-reads every open PR, so a superseded pending sweep
+  # loses nothing, and no comment run can ever occupy or starve it.
+  group: >-
+    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && contains(github.event.comment.body, 'sdlc-grant-v2 '))
+    && format('pr-{0}', github.event.issue.number)
+    || (github.event_name == 'issue_comment' && format('skip-{0}', github.run_id))
+    || 'sweep' }}
   cancel-in-progress: false
 jobs:
   recheck:
@@ -53,33 +63,45 @@ jobs:
           const prs = kind === 'issue_comment'
             ? [await api(`${root}/pulls/${event.issue.number}`)]
             : await paginated(api, `${root}/pulls?state=open&base=main`);
+          // One bad PR must not hide the rest of the sweep: remember the first error, keep going, fail at the end.
+          const done = new Set();
+          let failure;
           for (const pr of prs) {
-            const head = pr.head?.sha;
-            if (pr.state !== 'open' || pr.base?.ref !== 'main' || !/^[a-f0-9]{40}$/.test(head ?? '')) continue;
-            const candidates = await api(`${root}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=100`);
-            const run = (candidates.workflow_runs ?? [])
-              .filter(run => run.event === 'pull_request' && run.head_sha === head &&
-                run.path === `.github/workflows/${workflow}` &&
-                run.pull_requests?.some(item => item.number === pr.number))
-              .sort((a, b) => b.id - a.id)[0];
-            // A comment can race the initial run. Never cancel or start a duplicate;
-            // workflow_run on first completion and the schedule recover that race.
-            if (!run || run.status !== 'completed') continue;
-            const jobs = await paginated(async path => (await api(path)).jobs,
-              `${root}/actions/runs/${run.id}/jobs?filter=latest`);
-            const grants = jobs.filter(job => job.name === 'sdlc / grant-valid');
-            // Legacy PR heads may predate admin landing; do not block other PRs.
-            if (grants.length === 0) continue;
-            if (grants.length !== 1) throw new Error('Expected exactly one native grant job');
-            const job = grants[0];
-            if (!Number.isSafeInteger(job.id)) throw new Error('Invalid native grant job ID');
-            if (job.status !== 'completed') continue;
-            // Never reset a successful required check to in_progress, even for comments.
-            // Expiry is revalidated by the next real pull_request run, not this retry loop.
-            if (!['failure', 'cancelled'].includes(job.conclusion)) continue;
-            const current = await api(`${root}/pulls/${pr.number}`);
-            if (current.state !== 'open' || current.base?.ref !== 'main' || current.head?.sha !== head) continue;
-            await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');
-            console.log(`Requested grant job rerun for PR ${pr.number}`);
+            try {
+              const head = pr.head?.sha;
+              if (pr.state !== 'open' || pr.base?.ref !== 'main' || !/^[a-f0-9]{40}$/.test(head ?? '')) continue;
+              // Select by the PR head SHA. The pull_requests array on workflow run objects is empty on many
+              // runs (PRs 63 and 64), so it is neither required nor consulted.
+              const candidates = await api(`${root}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=100`);
+              const run = (candidates.workflow_runs ?? [])
+                .filter(run => run.event === 'pull_request' && run.head_sha === head &&
+                  run.path === `.github/workflows/${workflow}`)
+                .sort((a, b) => b.id - a.id)[0];
+              // A comment can race the initial run. Never cancel or start a duplicate;
+              // workflow_run on first completion and the schedule recover that race.
+              if (!run || run.status !== 'completed') continue;
+              const jobs = await paginated(async path => (await api(path)).jobs,
+                `${root}/actions/runs/${run.id}/jobs?filter=latest`);
+              const grants = jobs.filter(job => job.name === 'sdlc / grant-valid');
+              // Legacy PR heads may predate admin landing; do not block other PRs.
+              if (grants.length === 0) continue;
+              if (grants.length !== 1) throw new Error('Expected exactly one native grant job');
+              const job = grants[0];
+              if (!Number.isSafeInteger(job.id)) throw new Error('Invalid native grant job ID');
+              if (job.status !== 'completed') continue;
+              // Never reset a successful required check to in_progress, even for comments.
+              // Expiry is revalidated by the next real pull_request run, not this retry loop.
+              if (!['failure', 'cancelled'].includes(job.conclusion)) continue;
+              if (done.has(job.id)) continue;
+              const current = await api(`${root}/pulls/${pr.number}`);
+              if (current.state !== 'open' || current.base?.ref !== 'main' || current.head?.sha !== head) continue;
+              await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');
+              done.add(job.id);
+              console.log(`Requested grant job rerun for PR ${pr.number}`);
+            } catch (error) {
+              console.error(`PR ${pr.number}: ${error.message}`);
+              failure ??= error;
+            }
           }
+          if (failure) throw failure;
           JS

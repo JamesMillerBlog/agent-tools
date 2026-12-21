@@ -1,0 +1,135 @@
+diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
+index 233dcf8..912ffa7 100644
+--- a/.github/workflows/grant-valid.yml
++++ b/.github/workflows/grant-valid.yml
+@@ -15,7 +15,17 @@ permissions:
+   pull-requests: read
+   actions: write
+ concurrency:
+-  group: sdlc-grant-job-recheck
++  # GitHub keeps ONE pending run per group and cancels the rest, so a single shared group lost 6 of
++  # a batch of 8 grant comments. A grant comment gets its own slot per PR; the comment body is only
++  # compared by contains() here, never interpolated into a script. Other comments get a private
++  # group so their (skipped) runs cannot supersede a pending grant run. Sweeps (schedule, dispatch,
++  # workflow_run) share one slot: each sweep re-reads every open PR, so a superseded pending sweep
++  # loses nothing, and no comment run can ever occupy or starve it.
++  group: >-
++    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && contains(github.event.comment.body, 'sdlc-grant-v2 '))
++    && format('pr-{0}', github.event.issue.number)
++    || (github.event_name == 'issue_comment' && format('skip-{0}', github.run_id))
++    || 'sweep' }}
+   cancel-in-progress: false
+ jobs:
+   recheck:
+@@ -53,33 +63,45 @@ jobs:
+           const prs = kind === 'issue_comment'
+             ? [await api(`${root}/pulls/${event.issue.number}`)]
+             : await paginated(api, `${root}/pulls?state=open&base=main`);
++          // One bad PR must not hide the rest of the sweep: remember the first error, keep going, fail at the end.
++          const done = new Set();
++          let failure;
+           for (const pr of prs) {
+-            const head = pr.head?.sha;
+-            if (pr.state !== 'open' || pr.base?.ref !== 'main' || !/^[a-f0-9]{40}$/.test(head ?? '')) continue;
+-            const candidates = await api(`${root}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=100`);
+-            const run = (candidates.workflow_runs ?? [])
+-              .filter(run => run.event === 'pull_request' && run.head_sha === head &&
+-                run.path === `.github/workflows/${workflow}` &&
+-                run.pull_requests?.some(item => item.number === pr.number))
+-              .sort((a, b) => b.id - a.id)[0];
+-            // A comment can race the initial run. Never cancel or start a duplicate;
+-            // workflow_run on first completion and the schedule recover that race.
+-            if (!run || run.status !== 'completed') continue;
+-            const jobs = await paginated(async path => (await api(path)).jobs,
+-              `${root}/actions/runs/${run.id}/jobs?filter=latest`);
+-            const grants = jobs.filter(job => job.name === 'sdlc / grant-valid');
+-            // Legacy PR heads may predate admin landing; do not block other PRs.
+-            if (grants.length === 0) continue;
+-            if (grants.length !== 1) throw new Error('Expected exactly one native grant job');
+-            const job = grants[0];
+-            if (!Number.isSafeInteger(job.id)) throw new Error('Invalid native grant job ID');
+-            if (job.status !== 'completed') continue;
+-            // Never reset a successful required check to in_progress, even for comments.
+-            // Expiry is revalidated by the next real pull_request run, not this retry loop.
+-            if (!['failure', 'cancelled'].includes(job.conclusion)) continue;
+-            const current = await api(`${root}/pulls/${pr.number}`);
+-            if (current.state !== 'open' || current.base?.ref !== 'main' || current.head?.sha !== head) continue;
+-            await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');
+-            console.log(`Requested grant job rerun for PR ${pr.number}`);
++            try {
++              const head = pr.head?.sha;
++              if (pr.state !== 'open' || pr.base?.ref !== 'main' || !/^[a-f0-9]{40}$/.test(head ?? '')) continue;
++              // Select by the PR head SHA. The pull_requests array on workflow run objects is empty on many
++              // runs (PRs 63 and 64), so it is neither required nor consulted.
++              const candidates = await api(`${root}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=100`);
++              const run = (candidates.workflow_runs ?? [])
++                .filter(run => run.event === 'pull_request' && run.head_sha === head &&
++                  run.path === `.github/workflows/${workflow}`)
++                .sort((a, b) => b.id - a.id)[0];
++              // A comment can race the initial run. Never cancel or start a duplicate;
++              // workflow_run on first completion and the schedule recover that race.
++              if (!run || run.status !== 'completed') continue;
++              const jobs = await paginated(async path => (await api(path)).jobs,
++                `${root}/actions/runs/${run.id}/jobs?filter=latest`);
++              const grants = jobs.filter(job => job.name === 'sdlc / grant-valid');
++              // Legacy PR heads may predate admin landing; do not block other PRs.
++              if (grants.length === 0) continue;
++              if (grants.length !== 1) throw new Error('Expected exactly one native grant job');
++              const job = grants[0];
++              if (!Number.isSafeInteger(job.id)) throw new Error('Invalid native grant job ID');
++              if (job.status !== 'completed') continue;
++              // Never reset a successful required check to in_progress, even for comments.
++              // Expiry is revalidated by the next real pull_request run, not this retry loop.
++              if (!['failure', 'cancelled'].includes(job.conclusion)) continue;
++              if (done.has(job.id)) continue;
++              const current = await api(`${root}/pulls/${pr.number}`);
++              if (current.state !== 'open' || current.base?.ref !== 'main' || current.head?.sha !== head) continue;
++              await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');
++              done.add(job.id);
++              console.log(`Requested grant job rerun for PR ${pr.number}`);
++            } catch (error) {
++              console.error(`PR ${pr.number}: ${error.message}`);
++              failure ??= error;
++            }
+           }
++          if (failure) throw failure;
+           JS
+diff --git a/scripts/release/sdlc-workflow.test.mjs b/scripts/release/sdlc-workflow.test.mjs
+index 7ed0c16..7214d5f 100644
+--- a/scripts/release/sdlc-workflow.test.mjs
++++ b/scripts/release/sdlc-workflow.test.mjs
+@@ -102,7 +102,7 @@ test('trusted recheck filters grant comments in expressions and never reads comm
+ })
+ 
+ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
+-async function retryGrant(conclusion, kind = 'schedule') {
++async function retryGrant(conclusion, kind = 'schedule', pullRequests = [{ number: 7 }]) {
+   const raw = grantRecheck.match(/<<'JS'\n([\s\S]*?)\n {10}JS/)[1]
+   const code = raw.replace(/^ {10}/gm, '').replace(/^import .*;\n/gm, '')
+   const run = new AsyncFunction('process', 'readFileSync', 'githubClient', 'paginated', 'console', code)
+@@ -114,7 +114,7 @@ async function retryGrant(conclusion, kind = 'schedule') {
+     if (method === 'POST') return null
+     if (path.endsWith('/pulls/7')) return pr
+     if (path.includes('/pulls?')) return [pr]
+-    if (path.includes('/actions/workflows/sdlc.yml/runs?')) return { workflow_runs: [{ id: 42, event: 'pull_request', path: '.github/workflows/sdlc.yml', head_sha: head, status: 'completed', pull_requests: [{ number: 7 }] }] }
++    if (path.includes('/actions/workflows/sdlc.yml/runs?')) return { workflow_runs: [{ id: 42, event: 'pull_request', path: '.github/workflows/sdlc.yml', head_sha: head, status: 'completed', pull_requests: pullRequests }] }
+     if (path.includes('/actions/runs/42/jobs?')) return { jobs: [{ id: 70, name: 'sdlc / grant-valid', status: 'completed', conclusion }] }
+     throw new Error(`Unexpected request ${path}`)
+   }
+@@ -140,3 +140,16 @@ test('grant comment retries only its PR, without enumerating other PRs', async (
+   assert.ok(calls.every(call => !call.path.includes('/pulls?')))
+   assert.equal(calls.filter(call => call.method === 'POST').length, 1)
+ })
++
++// JAM-358 recheck concurrency: one slot per PR for grant comments; runs are found by head SHA.
++test('grant comments get a per-PR concurrency slot and never cancel in progress', () => {
++  assert.match(grantRecheck, /group: >-\n\s+sdlc-grant-job-recheck-\$\{\{ \(github\.event_name == 'issue_comment' && github\.event\.issue\.pull_request != null && contains\(github\.event\.comment\.body, 'sdlc-grant-v2 '\)\)\n\s+&& format\('pr-\{0\}', github\.event\.issue\.number\)/)
++  assert.match(grantRecheck, /format\('skip-\{0\}', github\.run_id\)/)
++  assert.match(grantRecheck, /cancel-in-progress: false/)
++  assert.doesNotMatch(grantRecheck, /^  group: sdlc-grant-job-recheck$/m)
++})
++test('rerun selection works when the run has no pull_requests entries', async () => {
++  const writes = (await retryGrant('cancelled', 'workflow_dispatch', [])).filter(call => call.method !== 'GET')
++  assert.deepEqual(writes, [{ path: '/repos/JamesMillerBlog/blog/actions/jobs/70/rerun', method: 'POST' }])
++  assert.doesNotMatch(grantRecheck, /run\.pull_requests|pull_requests\?\.some/)
++})

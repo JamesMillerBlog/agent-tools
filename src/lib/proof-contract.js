@@ -38,11 +38,14 @@ export function scopeContract(contract, files) {
         status: "fail",
         message: "unrecognized changed-file status",
       };
-    if (file.status === "renamed" && typeof file.previous_filename !== "string")
+    if (
+      (file.status === "renamed" || file.status === "copied") &&
+      typeof file.previous_filename !== "string"
+    )
       return {
         name: "scope",
         status: "fail",
-        message: "rename lacks old path",
+        message: `${file.status} entry lacks old path`,
       };
     for (const path of [
       file.filename,

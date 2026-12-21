@@ -33,7 +33,7 @@ Do **not** apply or stack the old activation bundles alongside this one.
 3. **Add `rules/contract-grants.json`** on `main` using `contract-grants.json.template`:
    ```sh
    cp patches/proofs-activation-v3/contract-grants.json.template rules/contract-grants.json
-   # Edit ledgerIssue to the integer issue number from step 1:
+   # Edit ledgerIssue to the integer issue number from step 2:
    # { "v": 1, "ledgerIssue": <ISSUE_NUMBER> }
    git add rules/contract-grants.json
    git commit -m "chore(rules): configure contract grants ledger issue"
@@ -53,7 +53,8 @@ Do **not** apply or stack the old activation bundles alongside this one.
    git add .github/workflows/contract-gate.yml
    git commit -m "ci(proofs): enable base-branch Linear contract gate"
    ```
-   The workflow uses `pull_request_target` with code checked out **only from `main`** (PR head is never checked out or executed), runs inside `environment: proofs`, and passes `LINEAR_READ_KEY` and read-only `GH_TOKEN`.
+   The workflow uses `pull_request_target`, verifies `base.ref == default_branch` and a 40-hex `base.sha` **before** any step holding `LINEAR_READ_KEY`, checks out that immutable `base.sha` only (PR head is never checked out or executed), runs inside `environment: proofs`, and wires real `loadProofs` and `verifyRecord` adapters via `productionContractProofAdapters`.
+   Ticket binding convention: PRs must carry **exactly one** `Ticket: [JAM-xxx]` line in the PR body (title ignored) and use head branch convention `sdlc/<TICKET>/...` matching that ticket (chosen because no durable GitHub-side worker start record exists today).
 7. **Approve contracts for in-flight tickets** (`JAM-359`, `JAM-362`, `JAM-363`, `JAM-349`):
    Run `sdlc prework <TICKET> --repo <owner/repo> --file <ticket-export>` and approve with James's passkey.
 8. **Post-landing live verification (not run in this PR)**: run one PR event against the active workflow with the real `LINEAR_READ_KEY` after step 6. Workers never read or handle `LINEAR_READ_KEY`.
@@ -70,6 +71,10 @@ Do **not** apply or stack the old activation bundles alongside this one.
 `bin/start-agent` and `sdlc worker start` check the live ticket contract against the ledger before launching a worker and refuse with `ticket JAM-xxx has no approved contract: run sdlc prework JAM-xxx`.
 That local check is a convenience only: the raw `orca orchestration worker-start` command does not run through `sdlc`.
 The **base-branch CI gate job** (`contract-gate.yml`) is the authoritative enforcement for every PR.
+
+## Known limit: grant revocation (NICE-4)
+
+Contract grants have no revocation list prior to expiry (`exp` is capped at **24 hours** from `approvedAt`). Editing a ticket's `## Proof contract` block immediately invalidates the old hash, but reverting the block back to a previously approved hash within 24 hours re-activates that earlier approval until `exp` passes.
 
 ## Rollback
 

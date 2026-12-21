@@ -71,6 +71,7 @@ function makeApprovedFixture({
       id: "REQ-CONTRACT-1",
       text: "PR review comment tags CodeRabbit.",
     },
+    command: { argv: ["npx", "vitest", "run", "test/pr.test.js"], cwd: "." },
     contract: {
       ticket: TICKET,
       hash: proofHash ?? parsed.hash,
@@ -229,14 +230,23 @@ describe("contract gate on PR-95-shaped event (JAM-362)", () => {
     });
   });
 
-  it("docs-only exemption remains unchanged without calling Linear", async () => {
+  it("docs-only exemption remains unchanged without calling Linear when real git modes are regular", async () => {
     const f = makeApprovedFixture({
       files: [
         { filename: "README.md", status: "modified" },
         { filename: "docs/guide.md", status: "added" },
       ],
     });
-    const result = await evaluateContractGate(f.input, f.deps);
+    const result = await evaluateContractGate(
+      {
+        ...f.input,
+        diffEntries: [
+          { status: "M", oldMode: "100644", newMode: "100644", paths: ["README.md"] },
+          { status: "A", oldMode: "000000", newMode: "100644", paths: ["docs/guide.md"] },
+        ],
+      },
+      f.deps,
+    );
     expect(result.ok).toBe(true);
     expect(result.exitCode).toBe(0);
     expect(findCheck(result, "contract")).toMatchObject({

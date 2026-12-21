@@ -1,127 +1,112 @@
 // @ts-check
 // Base-branch contract gate evaluator (activation v3).
-// Never checks out or executes PR head code. Reads the ticket from Linear using the
-// read-only key in environment "proofs", recomputes the canonical contract hash, verifies
-// the passkey-signed contract grant from the trusted ledger issue, then enforces
-// proofs-required (every contract REQ has a passing signed proof bound to ticket+hash)
-// and scope (PR changed files from GitHub API match approved allowed-files globs).
-// Docs-only exemption is unchanged. Fail closed on everything else.
+// Delegates ALL ticket binding, trusted-base validation, contract loading,
+// and record-to-contract binding to src/lib/contract-binding.js (single source of truth).
 import { docsOnly } from "./proof-gate.js";
-import { parseContract, preworkMessage, scopeContract, TICKET } from "./proof-contract.js";
-import { approvedContract } from "./contract-grant.js";
-import { contractAuthority, githubContractAPI, pages, readLinearContract } from "./contract-authority.js";
+import { preworkMessage, scopeContract, TICKET } from "./proof-contract.js";
+import {
+  bindRecordsToContract,
+  loadApprovedContract,
+  resolveTrustedTicket,
+  verifyTrustedBase,
+} from "./contract-binding.js";
+import { githubContractAPI, pages } from "./contract-authority.js";
 
-/** Map GitHub API PR file entries to docsOnly() raw diff shape.
- * @param {any[]} files */
-function toDocsEntries(files) {
-  /** @type {Record<string, string>} */
-  const map = { added: "A", modified: "M", removed: "D", renamed: "R", copied: "C" };
-  return files.map((file) => {
-    const status = map[file?.status];
-    if (!status || typeof file?.filename !== "string") {
-      return { status: "X", oldMode: "000000", newMode: "000000", paths: [] };
-    }
-    const paths = file.previous_filename
-      ? [file.previous_filename, file.filename]
-      : [file.filename];
-    return {
-      status,
-      oldMode: status === "A" ? "000000" : "100644",
-      newMode: status === "D" ? "000000" : "100644",
-      paths,
-    };
-  });
-}
-
-/** @param {{repo:string, ticket:string, prNumber:number, baseSha:string, headSha:string, files:any[], now?:number}} input
- * @param {{readLinear?:(ticket:string)=>Promise<string>, authority?:(repo:string, opts?:any)=>Promise<any>, loadProofs?:(args:any)=>Promise<any[]>, verifyRecord?:(record:any, expected:any)=>Promise<{ok:boolean,message?:string}>}} [deps] */
+/** @param {{repo:string, ticket:string, prNumber:number, baseSha:string, headSha:string, files:any[], diffEntries?:any[], now?:number}} input
+ * @param {{readLinear?:(ticket:string, token?:string)=>Promise<string>, authority?:(repo:string, opts?:any)=>Promise<any>, loadProofs?:(args:any)=>Promise<any[]>, verifyRecord?:(record:any, expected:any)=>Promise<{ok:boolean,message?:string}>}} [deps] */
 export async function evaluateContractGate(input, deps = {}) {
   /** @type {Array<{name:string, status:string, message:string}>} */
   const checks = [];
-  const add = (/** @type {string} */ name, /** @type {string} */ status, /** @type {string} */ message) =>
-    checks.push({ name, status, message });
+  const add = (
+    /** @type {string} */ name,
+    /** @type {string} */ status,
+    /** @type {string} */ message,
+  ) => checks.push({ name, status, message });
   const done = () => ({
     ok: !checks.some((check) => check.status === "fail"),
     exitCode: checks.some((check) => check.status === "fail") ? 1 : 0,
     checks,
   });
 
-  const { repo, ticket, baseSha, headSha, files, now = Date.now() } = input;
+  const {
+    repo,
+    ticket,
+    baseSha,
+    headSha,
+    files,
+    diffEntries,
+    now = Date.now(),
+  } = input;
   if (!TICKET.test(ticket ?? "")) {
-    add("contract", "fail", `invalid ticket identifier (${preworkMessage(ticket || "JAM-xxx")})`);
+    add(
+      "contract",
+      "fail",
+      `invalid ticket identifier (${preworkMessage(ticket || "JAM-xxx")})`,
+    );
     return done();
   }
   if (!Array.isArray(files) || !files.length) {
-    add("contract", "fail", `trusted PR changed files unavailable or empty (${preworkMessage(ticket)})`);
+    add(
+      "contract",
+      "fail",
+      `trusted PR changed files unavailable or empty (${preworkMessage(ticket)})`,
+    );
     return done();
   }
 
-  // Docs-only exemption remains unchanged.
-  if (docsOnly(toDocsEntries(files))) {
-    const msg = `docs-only: ${files.length} checked regular-file changes`;
+  // Docs-only exemption requires real Git modes (never fabricated from /pulls/{n}/files).
+  if (
+    Array.isArray(diffEntries) &&
+    diffEntries.length > 0 &&
+    docsOnly(diffEntries)
+  ) {
+    const msg = `docs-only: ${diffEntries.length} checked regular-file changes`;
     add("contract", "skip", msg);
     add("proofs-required", "skip", msg);
     add("scope", "skip", msg);
     return done();
   }
 
-  let description;
+  let loaded;
   try {
     if (!deps.readLinear) throw new Error("contract unavailable");
-    description = await deps.readLinear(ticket);
-  } catch {
-    add("contract", "fail", `contract unavailable (${preworkMessage(ticket)})`);
-    return done();
-  }
-
-  let authority;
-  try {
-    authority = await (deps.authority || contractAuthority)(repo, { base: baseSha });
-  } catch {
-    add("contract", "fail", `trusted contract authority unavailable (${preworkMessage(ticket)})`);
-    return done();
-  }
-
-  let parsed;
-  try {
-    parsed = parseContract(ticket, description, authority.locked);
+    loaded = await loadApprovedContract(
+      { repo, ticket, trustedSha: baseSha, now },
+      {
+        readLinear: deps.readLinear,
+        authority: deps.authority,
+      },
+    );
   } catch (error) {
-    const reason = error instanceof Error ? error.message : "contract block invalid";
-    add("contract", "fail", `${reason} (${preworkMessage(ticket)})`);
-    return done();
-  }
-
-  const approval = approvedContract(
-    authority.comments,
-    authority.credential,
-    { repo, ticket, hash: parsed.hash },
-    now,
-  );
-  if (!approval) {
-    add("contract", "fail", preworkMessage(ticket));
+    add(
+      "contract",
+      "fail",
+      error instanceof Error ? error.message : preworkMessage(ticket),
+    );
     return done();
   }
 
   add(
     "contract",
     "pass",
-    `contract ${parsed.hash.slice(0, 8)}, approved by James at ${approval.approvedAt}`,
+    `contract ${loaded.hash.slice(0, 8)}, approved by James at ${loaded.approvedAt}`,
   );
 
   // Scope: PR changed files from GitHub API vs approved globs.
-  checks.push(scopeContract(parsed.contract, files));
+  checks.push(scopeContract(loaded.contract, files));
 
-  // Proofs-required: every contract REQ has a passing signed proof bound to ticket+hash.
+  // Proofs-required: delegate strictly to contract-binding.js.
   let records;
   try {
-    if (!deps.loadProofs || !deps.verifyRecord) throw new Error("proof transport unavailable");
+    if (!deps.loadProofs || !deps.verifyRecord)
+      throw new Error("proof transport unavailable");
     records = await deps.loadProofs({
       repo,
       ticket,
       baseSha,
       headSha,
-      contractHash: parsed.hash,
-      requirements: parsed.contract.requirements,
+      contractHash: loaded.hash,
+      requirements: loaded.requirements,
     });
     if (!Array.isArray(records)) throw new Error("invalid proof records");
   } catch {
@@ -129,105 +114,108 @@ export async function evaluateContractGate(input, deps = {}) {
     return done();
   }
 
-  let proofFailures = 0;
-  for (const req of parsed.contract.requirements) {
-    const matches = records.filter((record) => record?.requirement?.id === req.id);
-    if (matches.length !== 1) {
-      proofFailures++;
-      add(
-        `proof:${req.id}`,
-        "fail",
-        matches.length ? "duplicate proof records for requirement" : "missing proof record",
-      );
-      continue;
-    }
-    const record = matches[0];
-    const recordTicket = record?.ticket ?? record?.enrollment?.ticket ?? record?.contract?.ticket;
-    if (recordTicket !== ticket) {
-      proofFailures++;
-      add(`proof:${req.id}`, "fail", "proof ticket mismatch");
-      continue;
-    }
-    if (record?.contract?.hash !== parsed.hash) {
-      proofFailures++;
-      add(`proof:${req.id}`, "fail", "proof contract hash mismatch");
-      continue;
-    }
-    if (record?.result?.status !== "PASS") {
-      proofFailures++;
-      add(`proof:${req.id}`, "fail", "proof result is not PASS");
-      continue;
-    }
-    let verdict;
-    try {
-      verdict = await deps.verifyRecord(record, {
-        repo,
-        head: headSha,
-        ticket,
-        contractHash: parsed.hash,
-      });
-    } catch {
-      verdict = { ok: false, message: "proof signature verification unavailable" };
-    }
-    if (!verdict?.ok) {
-      proofFailures++;
-      add(`proof:${req.id}`, "fail", verdict?.message || "proof signature invalid");
-      continue;
-    }
-    add(`proof:${req.id}`, "pass", "signed proof matches approved contract hash");
-  }
-  add(
-    "proofs-required",
-    proofFailures ? "fail" : "pass",
-    proofFailures
-      ? `${proofFailures} contract requirement proof(s) missing or invalid`
-      : `all ${parsed.contract.requirements.length} contract requirement proof(s) verified`,
-  );
-
+  const bound = await bindRecordsToContract(loaded, records, {
+    headSha,
+    verifyRecord: deps.verifyRecord,
+  });
+  checks.push(...bound.checks);
   return done();
 }
 
-/** Extract ticket id from managed SDLC PR body marker, title, or head branch.
+/** Extract ticket ID strictly via shared resolveTrustedTicket().
  * @param {any} pr */
 export function extractPrTicket(pr) {
-  const body = typeof pr?.body === "string" ? pr.body : "";
-  const marker = /^Ticket:\s*\[([A-Z][A-Z0-9]*-\d+)\]/m.exec(body);
-  if (marker) return marker[1];
-  const title = typeof pr?.title === "string" ? pr.title : "";
-  const titleMatch = /\b([A-Z][A-Z0-9]*-\d+)\b/.exec(title);
-  return titleMatch ? titleMatch[1] : "";
+  const res = resolveTrustedTicket(pr);
+  return res.ok ? res.ticket : "";
+}
+
+/** Production proof transport & verification adapters for the base-branch contract gate.
+ * @param {string} prBody */
+export function productionContractProofAdapters(prBody) {
+  return {
+    loadProofs: async (/** @type {{repo:string}} */ { repo }) => {
+      const { parseProofMetadata } = await import("./proof-gate.js");
+      const { downloadRecord } = await import("./proof-transport.js");
+      const { urls } = parseProofMetadata(prBody);
+      if (!urls.length) throw new Error("no proof URLs in PR body");
+      return Promise.all(urls.map((url) => downloadRecord(url, repo)));
+    },
+    verifyRecord: async (
+      /** @type {any} */ record,
+      /** @type {{repo:string, head:string}} */ expected,
+    ) => {
+      const { loadAnchor } = await import("./attest.js");
+      const { verifyRecord } = await import("./proof-record.js");
+      const anchor = await loadAnchor();
+      return verifyRecord(record, {
+        anchor,
+        at: Date.now(),
+        repo: expected.repo,
+        head: expected.head,
+      });
+    },
+  };
 }
 
 /** Production runner for the base-branch GitHub Actions job (pull_request_target style).
  * Uses LINEAR_READ_KEY from environment "proofs" and GH_TOKEN (read-only) for GitHub API.
  * Never checks out or executes PR head code.
  * @param {{env:NodeJS.ProcessEnv}} context
- * @param {{readFile?:typeof import('node:fs/promises').readFile, api?:any, readLinear?:any, loadProofs?:any, verifyRecord?:any, now?:number}} [deps] */
+ * @param {{readFile?:typeof import('node:fs/promises').readFile, api?:any, readLinear?:any, loadProofs?:any, verifyRecord?:any, diffEntries?:any[], now?:number}} [deps] */
 export async function runContractGate(context, deps = {}) {
   const { readFile } = await import("node:fs/promises");
   const reader = deps.readFile || readFile;
-  const event = JSON.parse(await reader(context.env.GITHUB_EVENT_PATH || "", "utf8"));
+  const event = JSON.parse(
+    await reader(context.env.GITHUB_EVENT_PATH || "", "utf8"),
+  );
   const pr = event.pull_request;
   if (!pr || !Number.isSafeInteger(pr.number)) {
     return {
       ok: false,
       exitCode: 1,
-      checks: [{ name: "contract", status: "fail", message: "missing pull_request event payload" }],
+      checks: [
+        {
+          name: "contract",
+          status: "fail",
+          message: "missing pull_request event payload",
+        },
+      ],
+    };
+  }
+  const baseCheck = verifyTrustedBase({
+    baseRef: pr.base?.ref,
+    defaultBranch: event.repository?.default_branch,
+    baseSha: pr.base?.sha,
+  });
+  if (!baseCheck.ok) {
+    return {
+      ok: false,
+      exitCode: 1,
+      checks: [{ name: "contract", status: "fail", message: baseCheck.reason }],
     };
   }
   const repo = pr.base?.repo?.full_name || context.env.GITHUB_REPOSITORY || "";
   const api = deps.api || githubContractAPI(context.env.GH_TOKEN || "");
   const live = await api(`/repos/${repo}/pulls/${pr.number}`);
   const files = await pages(api, `/repos/${repo}/pulls/${pr.number}/files`);
-  const ticket = extractPrTicket(live);
+  const ticketRes = resolveTrustedTicket(live);
+  if (!ticketRes.ok) {
+    return {
+      ok: false,
+      exitCode: 1,
+      checks: [{ name: "contract", status: "fail", message: ticketRes.reason }],
+    };
+  }
+  const adapters = productionContractProofAdapters(live.body || "");
   return evaluateContractGate(
     {
       repo,
-      ticket,
+      ticket: ticketRes.ticket,
       prNumber: live.number,
-      baseSha: live.base.sha,
+      baseSha: baseCheck.baseSha,
       headSha: live.head.sha,
       files,
+      diffEntries: deps.diffEntries,
       now: deps.now,
     },
     {
@@ -235,8 +223,8 @@ export async function runContractGate(context, deps = {}) {
         deps.readLinear ||
         ((id) => readLinearContract(id, context.env.LINEAR_READ_KEY || "")),
       authority: (r, opts) => contractAuthority(r, { api, ...opts }),
-      loadProofs: deps.loadProofs,
-      verifyRecord: deps.verifyRecord,
+      loadProofs: deps.loadProofs || adapters.loadProofs,
+      verifyRecord: deps.verifyRecord || adapters.verifyRecord,
     },
   );
 }

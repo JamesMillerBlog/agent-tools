@@ -179,7 +179,7 @@ describe("sdlc proof run emits approved contract hash and ticket", () => {
     expect(gate.exitCode).toBe(1);
     expect(gate.checks.find((c) => c.name === "proof:REQ-CONTRACT-1")).toMatchObject({
       status: "fail",
-      message: expect.stringMatching(/contract hash mismatch/),
+      message: expect.stringMatching(/contract (ticket|hash) mismatch/),
     });
   });
 

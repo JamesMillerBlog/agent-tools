@@ -79,6 +79,8 @@ export async function run(args, context, dependencies = {}) {
       } catch {
         throw new Error("ticket export is invalid JSON");
       }
+      if (value?.result?.meta?.partial === true)
+        throw new Error("ticket export is partial; fetch the full ticket before prework");
       const issue = value?.result?.issue || value?.issue || value;
       if (issue.identifier !== ticket || typeof issue.description !== "string")
         throw new Error("ticket export identity differs");

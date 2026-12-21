@@ -144,7 +144,8 @@ export function validateRecord(record) {
       !/^[A-Z][A-Z0-9]*-\d+$/.test(c.ticket) ||
       !/^[a-f0-9]{64}$/.test(c.hash) ||
       typeof c.approvedAt !== "string" ||
-      !/^\d{4}-\d\d-\d\dT[0-9:.]+Z$/.test(c.approvedAt)
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(c.approvedAt) ||
+      new Date(c.approvedAt).toISOString() !== c.approvedAt
     )
       throw new Error("record contract invalid");
   }

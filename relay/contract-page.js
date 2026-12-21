@@ -38,7 +38,9 @@ export async function parseContractRequest(fragment, config, now) {
     if (hash !== request.hash)
         throw new Error("contract hash differs from displayed content");
     if (
-        !Number.isFinite(Date.parse(request.exp)) ||
+        typeof request.exp !== "string" ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(request.exp) ||
+        new Date(request.exp).toISOString() !== request.exp ||
         Date.parse(request.exp) <= now ||
         Date.parse(request.exp) - now > 24 * 3600000
     )

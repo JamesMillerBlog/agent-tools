@@ -10,6 +10,7 @@ import { ALLOWED_REPOS, MAX_GRANT_LIFETIME_MS } from "./grant.js";
 import {
   CONTRACT_GRANT_PREFIX,
   contractGrantPayload,
+  contractJSON,
   TICKET,
 } from "./contract-format.js";
 export { CONTRACT_GRANT_PREFIX };
@@ -39,13 +40,17 @@ export function parseContractGrant(line) {
     throw new Error("invalid contract grant line");
   let grant;
   try {
-    grant = JSON.parse(
+    grant = contractJSON(
       decode(line.slice(CONTRACT_GRANT_PREFIX.length + 1).trim()).toString(
         "utf8",
       ),
     );
-  } catch {
-    throw new Error("malformed contract grant");
+  } catch (error) {
+    throw new Error(
+      error instanceof Error && /duplicate/.test(error.message)
+        ? "duplicate contract grant JSON key"
+        : "malformed contract grant",
+    );
   }
   if (
     !grant ||

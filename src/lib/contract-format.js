@@ -46,7 +46,9 @@ const text = (value, max) =>
   typeof value === "string" &&
   value.length > 0 &&
   value.length <= max &&
-  !/[\x00-\x1f\x7f]/.test(value);
+  !/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/.test(
+    value,
+  );
 const clean = (path) =>
   typeof path === "string" &&
   !path.includes("\\") &&

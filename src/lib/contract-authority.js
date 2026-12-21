@@ -18,6 +18,8 @@ export async function boundedJSON(
       signal: AbortSignal.timeout(15000),
     });
     if (!response.ok || !response.body) throw new Error();
+    const contentType = response.headers?.get?.("content-type") ?? "";
+    if (!/\bapplication\/json\b/i.test(contentType)) throw new Error();
     const chunks = [];
     let size = 0;
     for await (const chunk of response.body) {
@@ -157,7 +159,7 @@ export async function readLinearContract(ticket, token, fetcher = fetch) {
       headers: { Authorization: token, "Content-Type": "application/json" },
       body: JSON.stringify({
         query:
-          "query ProofContract($ticket: String!) { issue(id: $ticket) { identifier description } }",
+          "query ProofContract($ticket: String!) { issue(id: $ticket) { identifier description archivedAt trashed } }",
         variables: { ticket },
       }),
     },
@@ -166,6 +168,8 @@ export async function readLinearContract(ticket, token, fetcher = fetch) {
   if (
     data.errors?.length ||
     data.data?.issue?.identifier !== ticket ||
+    data.data?.issue?.archivedAt != null ||
+    data.data?.issue?.trashed === true ||
     typeof data.data.issue.description !== "string"
   )
     throw new Error("contract unavailable");

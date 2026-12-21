@@ -45,7 +45,7 @@ export function contractGrantStore(api) {
       if (issue.number !== config.ledgerIssue || issue.pull_request)
         throw new Error("ledger is not an issue");
       const comments = [];
-      for (let page = 1; page <= 10; page++) {
+      for (let page = 1; page <= 20; page++) {
         const list = await api(
           repo,
           `${root}/issues/${config.ledgerIssue}/comments?per_page=100&page=${page}`,

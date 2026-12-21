@@ -1,7 +1,18 @@
-import { appendFile } from "node:fs/promises";
-import { runContractGate } from "../../src/lib/contract-gate.js";
+import { appendFile, readFile } from "node:fs/promises";
+import {
+  productionContractProofAdapters,
+  runContractGate,
+} from "../../src/lib/contract-gate.js";
 
-const result = await runContractGate({ env: process.env });
+const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH || "", "utf8"));
+const adapters = productionContractProofAdapters(event.pull_request?.body || "");
+const result = await runContractGate(
+  { env: process.env },
+  {
+    loadProofs: adapters.loadProofs,
+    verifyRecord: adapters.verifyRecord,
+  },
+);
 const summaryPath = process.env.GITHUB_STEP_SUMMARY;
 if (summaryPath) {
   const rows = result.checks

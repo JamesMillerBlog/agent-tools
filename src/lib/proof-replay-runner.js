@@ -13,7 +13,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { recordId, verifyRecord } from "./proof-record.js";
+import { recordId, validArgv, verifyRecord } from "./proof-record.js";
 import { runCommand as defaultRunCommand } from "./proof-runtime.js";
 
 const exec = promisify(execFile);
@@ -25,7 +25,7 @@ const IMAGE_DIGEST = /^sha256:[a-f0-9]{64}$/;
 const NON_ROOT_NUMERIC_USER = /^[1-9][0-9]*:[1-9][0-9]*$/;
 const SAFE_CONTAINER_NAME = /^sdlc-replay-[a-zA-Z0-9-]+$/;
 export const EXACT_TMPFS = "/tmp:rw,nosuid,nodev,size=128m,mode=1777";
-const EXACT_MOUNT_RE = /^type=bind,src=[^,:]+,dst=\/work\/repo,readonly$/;
+const EXACT_MOUNT_RE = /^type=bind,src=\/[^,:\0\r\n]+,dst=\/work\/repo,readonly$/;
 
 export const ALLOWED_REPLAY_ENV_KEYS = Object.freeze([
   "HOME",
@@ -85,7 +85,7 @@ export function buildDockerReplayArgs(opts) {
   if (!opts.sourceDir || /[,:]/.test(opts.sourceDir) || opts.sourceDir.includes("\0")) {
     throw new Error("replay sourceDir invalid");
   }
-  if (!Array.isArray(opts.argv) || !opts.argv.length) {
+  if (!validArgv(opts.argv)) {
     throw new Error("replay command argv invalid");
   }
   const cleanEnv = buildCleanEnv(opts.env);
@@ -225,7 +225,11 @@ export function validateDockerReplayArgs(args, expectedImage) {
     throw new Error(`docker replay must run as non-root numeric uid:gid user, got: ${user}`);
   }
   const mount = seenSingle.get("--mount") ?? "";
-  if (/docker\.sock/i.test(mount) || !EXACT_MOUNT_RE.test(mount)) {
+  if (
+    /docker\.sock/i.test(mount) ||
+    /^type=bind,src=\/var\/run(\/|[,])/.test(mount) ||
+    !EXACT_MOUNT_RE.test(mount)
+  ) {
     throw new Error("docker replay --mount must match exact single readonly bind at /work/repo");
   }
   const tmpfs = seenSingle.get("--tmpfs") ?? "";

@@ -22,6 +22,7 @@ const repo = process.env.GITHUB_REPOSITORY ?? "";
 const headSha = arg("--head") ?? process.env.PR_HEAD_SHA ?? "";
 const prRaw = arg("--pr") ?? "";
 const prNumber = prRaw ? Number(prRaw) : undefined;
+const contractHash = arg("--contract-hash") || undefined;
 const reqsRaw = arg("--reqs") ?? "";
 const requirements = reqsRaw.split(",").map((s) => s.trim()).filter(Boolean);
 
@@ -68,6 +69,7 @@ const result = await evaluateReplayGate({
   repo,
   prNumber,
   headSha,
+  contractHash,
   requirements,
   replayUrl,
   replayResults,

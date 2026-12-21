@@ -188,6 +188,9 @@ export async function fetchRunManifest(repo, runId, options, deps = {}) {
     if (artifacts.length === 0 || (Number.isFinite(total) && seen >= total)) {
       break;
     }
+    if (page === maxPages) {
+      throw new Error(`artifact list pagination incomplete/truncated at maxPages=${maxPages}`);
+    }
   }
   if (matches.length !== 1) {
     throw new Error(`expected exactly 1 ${REPLAY_MANIFEST_ARTIFACT} artifact, found ${matches.length}`);
@@ -241,6 +244,7 @@ export async function fetchRunManifest(repo, runId, options, deps = {}) {
  *   repo: string,
  *   prNumber?: number,
  *   headSha: string,
+ *   contractHash?: string,
  *   trustedRef?: string,
  *   workflowPath?: string,
  *   jobNamePrefix?: string,
@@ -382,6 +386,9 @@ export async function verifyReplayRun(replayUrl, options, deps = {}) {
   if (manifest.replayUrl !== replayUrl) {
     return { ok: false, message: "replay manifest replayUrl does not match SDLC_REPLAY_URL" };
   }
+  if (options.contractHash !== undefined && manifest.contractHash !== options.contractHash) {
+    return { ok: false, message: "replay manifest contractHash does not match approved contract hash" };
+  }
   /** @type {Set<string>} */
   const seenReqs = new Set();
   for (const r of manifest.results) {
@@ -424,6 +431,7 @@ export async function verifyReplayRun(replayUrl, options, deps = {}) {
  *   repo: string,
  *   prNumber?: number,
  *   headSha: string,
+ *   contractHash?: string,
  *   requirements: string[],
  *   replayUrl?: string,
  *   replayResults?: any[],
@@ -469,6 +477,7 @@ export async function evaluateReplayGate(input, deps = {}) {
       repo: input.repo,
       prNumber: input.prNumber,
       headSha: input.headSha,
+      contractHash: input.contractHash,
       trustedRef: config.trustedRef,
       workflowPath: config.workflowPath,
       jobNamePrefix: config.jobNamePrefix,
@@ -483,7 +492,7 @@ export async function evaluateReplayGate(input, deps = {}) {
   }
 
   const verifiedResults = runCheck.manifest.results;
-  // Cross-check caller-supplied local replayResults if provided: any mismatch FAILS.
+  // Cross-check caller-supplied local replayResults if provided: any mismatch or duplicate FAILS.
   if (Array.isArray(input.replayResults) && input.replayResults.length > 0) {
     if (input.replayResults.length !== verifiedResults.length) {
       return {
@@ -492,8 +501,18 @@ export async function evaluateReplayGate(input, deps = {}) {
         message: "local replayResults count differs from API-verified manifest results",
       };
     }
+    /** @type {Set<string>} */
+    const seenLocal = new Set();
     for (const local of input.replayResults) {
-      const remote = verifiedResults.find((/** @type {any} */ v) => v.requirementId === local?.requirementId);
+      if (typeof local?.requirementId !== "string" || seenLocal.has(local.requirementId)) {
+        return {
+          name: "proof-replay",
+          status: "fail",
+          message: `local replayResults contains duplicate or missing requirementId: ${String(local?.requirementId)}`,
+        };
+      }
+      seenLocal.add(local.requirementId);
+      const remote = verifiedResults.find((/** @type {any} */ v) => v.requirementId === local.requirementId);
       if (
         !remote ||
         remote.verdict !== local.verdict ||

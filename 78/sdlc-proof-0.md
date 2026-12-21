@@ -12,6 +12,8 @@ recipe-container app publication is the only permitted remote-write path.
 - `npx vitest run test/merge-queue.test.js` before fixtures/bundles: exit **1**;
   7 tests, 5 failed because required desired-state fixtures/admin bundles were absent.
 - Same command after fixture and patch generation: exit **0**; 7 tests passed.
+- Same focused command after final blog queue-bypass documentation correction:
+  exit **0**; 7 tests passed. Final commit only changes documentation/patch text.
 - `node /tmp/mq-generate.mjs`: exit **0**; generation verified every configured
   top-level, merge_queue and queue-rule key exists in fetched current JSON schema.
 - `npm test`: exit **0**; 48 Vitest files passed, 1232 tests passed,
@@ -45,6 +47,15 @@ closed when files are missing. Patch tests use frozen baselines, never live main
 - Read-only GitHub branch-rule inspection confirmed four agent-tools admission
   checks, five blog checks. Blog has no required test check. Its pr-security.yml
   triggers on all pull_request events without draft/path filters.
+
+## Publication
+
+- First `bin/push-from-container.sh` invocation: exit **0**; PR
+  https://github.com/JamesMillerBlog/agent-tools/pull/78, initially head
+  8f6595c5022d91cec032f2c73527df254dd59200. Publication uses recipe app identity.
+- Initial checks: GitGuardian SUCCESS; artifact publish SUCCESS; tests/gate pending;
+  grant-valid FAILURE (owner grant missing); Mergify Merge Queue NEUTRAL.
+  No Mergify Configuration Check/config-check was reported.
 
 ## Unproven live behavior and risks
 

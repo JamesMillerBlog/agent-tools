@@ -3,7 +3,7 @@
 Scope: `sdlc pr threads`, `reply`, and `resolve`, App-only mounted credentials,
 exact existing repository allowlist, review-thread membership, reply validation,
 App attribution, retry deduplication, pagination, and unchanged gh write shim.
-No locked paths or gh shim were changed. No live PR used as a command test target.
+No locked paths or gh shim were changed. No live PR used as a reply/resolve test target.
 
 ## Tests first
 
@@ -39,11 +39,17 @@ Host runtime: Node.js v23.11.0 (repository target is Node.js 22).
 9. Isolated Node.js v22.19.0/gitleaks 8.30.1 on the same rebased source:
    `npx vitest run test/pr-threads.test.js test/pr.test.js test/pr-body.test.js test/skills.test.js test/coderabbit-tag.test.js`,
    **exit 0**, all 231 tests passed across five files. No mounts or credentials.
-   Final amendment adds these evidence lines only; production code is unchanged.
+10. Final shared-helper config reader also sanitizes malformed/unreadable config
+    errors without changing valid-config behavior. Repeated full host `npm test`,
+    **exit 0** (1695 passed, 73 expected failures, two skipped; seven acceptance
+    tests passed), and isolated Node.js 22 focused regression, **exit 0**
+    (231 passed). Subsequent amendment adds evidence prose only.
 
-All new command execution uses fake token readers and request-boundary GitHub
-stubs; no human credential fallback or live reply/resolve call was used. Coverage
-includes numeric and node comment IDs, foreign threads, copied markers, changed
+All unit/regression command execution uses fake token readers and request-boundary
+GitHub stubs; no human credential fallback or live reply/resolve call was used.
+The coordinator separately authorized a read-only live `sdlc pr threads 95`
+query before merge; its output is attached to the PR body if that check succeeds.
+Coverage includes numeric and node comment IDs, foreign threads, copied markers, changed
 bodies, lost mutation responses, multiple thread/comment pages, repeated cursors,
 GraphQL errors, wrong mutation identity, privacy refusal, placeholder bodies,
 forbidden review actions, and missing/non-installation mounted credentials.

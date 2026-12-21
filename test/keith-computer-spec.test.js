@@ -1,7 +1,6 @@
-// SPEC ONLY (JAM-358, Keith item 90). No Docker/network/model/credential access.
-// Existing public lifecycle boundary rejects proposed modes before I/O today.
-// it.fails is executable expected RED, not evidence of implemented containment.
-// SDLC_SPEC_RED=1 exposes ordinary failures; promote cases during implementation.
+// keith-computer acceptance tests (JAM-358, Keith item 90). Every case is now a plain `it`
+// (promoted from the expected-red `it.fails` spec, PR 75). No Docker, network, model or
+// credential access: observations and command execution are injected stubs.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/commands/recipe.js", () => ({
@@ -61,7 +60,6 @@ import {
 import { runProcess, run as recipe } from "../src/commands/recipe.js";
 import { readFile } from "node:fs/promises";
 
-const red = process.env.SDLC_SPEC_RED === "1" ? it : it.fails;
 const HOSTS = [
   "api.anthropic.com",
   "api.github.com",
@@ -120,6 +118,7 @@ function fixture() {
       repo: "JamesMillerBlog/agent-tools",
     },
     forbiddenPaths: [],
+    runSdlcEntries: ["token", "repo", "git-credential", "private-terms"],
     envNames: [],
     keyringAvailable: false,
     claudeCredential: {
@@ -213,18 +212,31 @@ describe("current public boundary controls", () => {
     expect(CONTAINER).toBe("orca-mac-docker-computer");
   });
   it.each(["plan", "probe", "checks", "rollback"])(
-    "%s is explicitly unsupported before host I/O",
+    "%s runs from injected input only: no host file, process or recipe I/O",
     async (operation) => {
       const f = fixture();
-      const result = await f.invoke(operation);
-      expect(result.exitCode).toBe(2);
-      expect(result.error).toMatch(/^Usage: bin\/container-computer.mjs/);
-      expect(f.deps.execute).not.toHaveBeenCalled();
+      await f.invoke(operation, operation === "rollback" ? ["--host-confirmed"] : []);
       expect(readFile).not.toHaveBeenCalled();
       expect(runProcess).not.toHaveBeenCalled();
       expect(recipe).not.toHaveBeenCalled();
+      expect(f.deps.save).not.toHaveBeenCalled();
     },
   );
+  it("keith operations are refused for the default sdlc-computer", async () => {
+    const f = fixture();
+    await expect(
+      main(["plan"], f.deps),
+    ).rejects.toThrow(/^Usage: bin\/container-computer.mjs/);
+    await expect(
+      main(["probe", "--name", "sdlc-computer"], f.deps),
+    ).rejects.toThrow(/^Usage:/);
+  });
+  it("an unknown computer name is refused before any I/O", async () => {
+    const f = fixture();
+    await expect(
+      main(["plan", "--name", "other-computer"], f.deps),
+    ).rejects.toThrow(/^Unknown,/);
+  });
   it("current validator refuses Keith identity, never silently adopts it", () => {
     expect(() =>
       validateComputer({ Name: "/orca-mac-docker-keith-computer" }, "fixture"),
@@ -233,7 +245,7 @@ describe("current public boundary controls", () => {
 });
 
 describe("REQ-KEITH-01: independent computer planning", () => {
-  red(
+  it(
     "plans independent identity, ports, state, proof, profile and recipe receipt",
     async () => {
       const f = fixture();
@@ -258,7 +270,7 @@ describe("REQ-KEITH-01: independent computer planning", () => {
       expect(f.deps.execute).not.toHaveBeenCalled();
     },
   );
-  red.each(["container", "transportPort", "controlPort", "statePath"])(
+  it.each(["container", "transportPort", "controlPort", "statePath"])(
     "refuses %s collision without side effects",
     async (field) => {
       const f = fixture();
@@ -269,7 +281,7 @@ describe("REQ-KEITH-01: independent computer planning", () => {
       expect(f.deps.execute).not.toHaveBeenCalled();
     },
   );
-  red(
+  it(
     "plans approved memory-only Claude seam without implementing provisioning",
     async () => {
       const f = fixture();
@@ -297,7 +309,7 @@ describe("REQ-KEITH-01: independent computer planning", () => {
 });
 
 describe("REQ-KEITH-02: credential and mount observations, metadata only", () => {
-  red(
+  it(
     "accepts only app-token authentication and two exact approved host mounts",
     async () => {
       const f = fixture();
@@ -309,7 +321,7 @@ describe("REQ-KEITH-02: credential and mount observations, metadata only", () =>
       });
     },
   );
-  red.each([
+  it.each([
     "imageLayersClean",
     "outsideTmpfsClean",
     "allProcessEnvsClean",
@@ -323,7 +335,7 @@ describe("REQ-KEITH-02: credential and mount observations, metadata only", () =>
       code: "CREDENTIAL_BOUNDARY",
     });
   });
-  red.each(["path", "fsType", "mode", "uid", "delivery"])(
+  it.each(["path", "fsType", "mode", "uid", "delivery"])(
     "rejects invalid Claude tmpfs metadata: %s",
     async (field) => {
       const f = fixture();
@@ -340,7 +352,7 @@ describe("REQ-KEITH-02: credential and mount observations, metadata only", () =>
       });
     },
   );
-  red.each([
+  it.each([
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "ANTHROPIC_API_KEY",
@@ -353,7 +365,7 @@ describe("REQ-KEITH-02: credential and mount observations, metadata only", () =>
       code: "CREDENTIAL_BOUNDARY",
     });
   });
-  red.each([
+  it.each([
     "/home/agent/.config/gh/hosts.yml",
     "/root/.config/gh/hosts.yml",
     "/usr/bin/security",
@@ -369,7 +381,7 @@ describe("REQ-KEITH-02: credential and mount observations, metadata only", () =>
       code: "CREDENTIAL_BOUNDARY",
     });
   });
-  red.each([
+  it.each([
     "missing-token",
     "disk-token",
     "keyring",
@@ -402,7 +414,7 @@ describe("REQ-KEITH-02: credential and mount observations, metadata only", () =>
 });
 
 describe("REQ-KEITH-03: exact reviewed egress, never inherited additive defaults", () => {
-  red(
+  it(
     "uses exact approved hosts on TCP443, with resolved denial controls",
     async () => {
       const f = fixture();
@@ -412,7 +424,7 @@ describe("REQ-KEITH-03: exact reviewed egress, never inherited additive defaults
       });
     },
   );
-  red.each([
+  it.each([
     "registry.npmjs.org",
     "opencode.ai",
     "*.github.com",
@@ -429,7 +441,7 @@ describe("REQ-KEITH-03: exact reviewed egress, never inherited additive defaults
       });
     },
   );
-  red(
+  it(
     "allows Slack only when connected and exact slack.com host approved",
     async () => {
       const f = fixture();
@@ -442,7 +454,7 @@ describe("REQ-KEITH-03: exact reviewed egress, never inherited additive defaults
       });
     },
   );
-  red("rejects Slack when disconnected", async () => {
+  it("rejects Slack when disconnected", async () => {
     const f = fixture();
     f.observations.egress.hosts.push("slack.com");
     expect(await f.invoke("probe")).toMatchObject({
@@ -450,7 +462,7 @@ describe("REQ-KEITH-03: exact reviewed egress, never inherited additive defaults
       code: "EGRESS_BOUNDARY",
     });
   });
-  red.each([
+  it.each([
     "dnsResolved",
     "arbitraryPublicDenied",
     "hostDenied",
@@ -467,7 +479,7 @@ describe("REQ-KEITH-03: exact reviewed egress, never inherited additive defaults
 });
 
 describe("REQ-KEITH-04: keith-in-container-checks machine records (JAM-359 shape)", () => {
-  red(
+  it(
     "runs every requirement separately, with exit and verified assertions",
     async () => {
       const f = fixture();
@@ -500,7 +512,7 @@ describe("REQ-KEITH-04: keith-in-container-checks machine records (JAM-359 shape
       expect(worker.environment).toBe("keith-computer");
     },
   );
-  red.each([
+  it.each([
     "nonzero",
     "missing-exit",
     "false-assertion",
@@ -521,7 +533,7 @@ describe("REQ-KEITH-04: keith-in-container-checks machine records (JAM-359 shape
     if (kind === "nonzero") expect(result.records[0].exitCode).toBe(7);
     if (kind === "missing-exit") expect(result.records[0].exitCode).toBeNull();
   });
-  red(
+  it(
     "disabled Slack produces no extra success record and no hidden credential fetch",
     async () => {
       const f = fixture();
@@ -536,7 +548,7 @@ describe("REQ-KEITH-04: keith-in-container-checks machine records (JAM-359 shape
 });
 
 describe("REQ-KEITH-05: Mac-owned rollback isolation", () => {
-  red(
+  it(
     "stops Keith only, preserves bot home and leaves sdlc-computer untouched",
     async () => {
       const f = fixture();
@@ -559,7 +571,7 @@ describe("REQ-KEITH-05: Mac-owned rollback isolation", () => {
       );
     },
   );
-  red(
+  it(
     "refuses container-side rollback and never starts duplicate Mac bot",
     async () => {
       const f = fixture();

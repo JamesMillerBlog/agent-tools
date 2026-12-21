@@ -4,15 +4,21 @@ import http from "node:http";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { runProcess as run } from "../../src/commands/recipe.js";
-const [id, root] = process.argv.slice(2);
-const { CONTAINER, validateComputer, main } = await import(
+const [id, root, name = "sdlc-computer"] = process.argv.slice(2);
+const { validateComputer, main } = await import(
   pathToFileURL(`${root}/bin/container-computer.mjs`).href
 );
+const { profileFor } = await import(
+  pathToFileURL(`${root}/bin/lib/keith-computer.mjs`).href
+);
+const profile = profileFor(name);
+const CONTAINER = profile.container;
 let initial;
 try {
   initial = validateComputer(
     JSON.parse(await run("docker", ["inspect", CONTAINER]))[0],
     id,
+    profile,
   );
 } catch {
   process.exit(1);
@@ -48,7 +54,7 @@ const transport = net.createServer({ allowHalfOpen: true }, (socket) => {
   socket.on("error", () => child.kill());
   socket.on("close", () => child.kill());
 });
-transport.listen(17678, "127.0.0.1");
+transport.listen(profile.transportPort, "127.0.0.1");
 transport.on("error", () => process.exit(1));
 const health = http.createServer((request, response) => {
   if (request.url === "/health" && request.method === "GET") {
@@ -83,7 +89,7 @@ const health = http.createServer((request, response) => {
     health.close();
   });
 });
-health.listen(17679, "127.0.0.1");
+health.listen(profile.controlPort, "127.0.0.1");
 health.on("error", () => process.exit(1));
 // Service supervision, not an agent wait loop. Restart clears tmpfs; rehydrate
 // exclusively through the existing recipe credential path. No raw errors/logs.
@@ -94,13 +100,14 @@ const timer = setInterval(async () => {
     const info = validateComputer(
       JSON.parse(await run("docker", ["inspect", CONTAINER]))[0],
       id,
+      profile,
     );
     if (
       info.State.Running &&
       (info.State.StartedAt !== started ||
         Date.now() - lastRefresh > 45 * 60 * 1000)
     ) {
-      await main(["refresh"]);
+      await main(["refresh", "--name", name]);
       started = info.State.StartedAt;
       lastRefresh = Date.now();
     }

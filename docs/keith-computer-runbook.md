@@ -1,0 +1,88 @@
+# keith-computer runbook (JAM-358, Keith item 90)
+
+Operator steps for the Mac. Nothing here is run by CI or by a worker. The design and the
+requirement text live in `docs/keith-computer-design.md`; the executable contract is
+`test/keith-computer-spec.test.js`.
+
+## Inputs (environment, never committed)
+
+| variable                           | meaning                                                      |
+| ---------------------------------- | ------------------------------------------------------------ |
+| `SDLC_KEITH_BOT_HOME`              | absolute host path of Keith's bot home (the one writable bind) |
+| `SDLC_KEITH_VAULT_ROOT`            | absolute host path of the vault root (only `Projects/agentic-sdlc` is mounted, read-only) |
+| `SDLC_KEITH_RELAY_HOST`            | the Orca relay host name (added to the egress allowlist)     |
+| `SDLC_KEITH_SLACK_CONNECTED`       | `1` only when Slack is connected (adds `slack.com`)          |
+| `SDLC_KEITH_MAC_BOT_RESTORE_ARGV`  | JSON argv that restarts the original Mac bot (rollback only) |
+
+`--bot-home PATH` and `--vault-root PATH` on `create` override the first two.
+
+## Create and prove
+
+```sh
+# 1. Pure plan: identity, ports, paths, mounts, egress. No I/O. Refuses on collision.
+node bin/container-computer.mjs plan --name keith-computer
+
+# 2. Create the container, install the runtime, pair. Scans bot home for credentials first
+#    and refuses to mount it if the scan fails. sdlc-computer is not touched.
+node bin/container-computer.mjs create --name keith-computer
+
+# 3. Inject the Claude credential: STDIN ONLY, into tmpfs /run/sdlc/claude-credential
+#    (0400, uid 1001). Put YOUR credential command on the left of the pipe. The script never
+#    reads the Keychain, an env var or a file itself, and prints nothing about the value.
+<your command that prints the credential to stdout> | node bin/keith-inject-credential.mjs
+#    tmpfs is cleared by a container restart: re-run this step after any restart.
+
+# 4. Credential, mount and egress probe (REQ-KEITH-02/03). Exit 0 = PASS.
+node bin/container-computer.mjs probe --name keith-computer
+
+# 5. Machine-run checks, one record per requirement (REQ-KEITH-04). Exit 0 = every PASS.
+node bin/container-computer.mjs checks --name keith-computer
+
+# 6. Rollback dry run on the Mac (REQ-KEITH-05). Executes nothing, deletes nothing.
+node bin/container-computer.mjs rollback --name keith-computer --host-confirmed --dry-run
+```
+
+Each command prints JSON and sets its exit code (0 pass, 1 refused or failed, 2 usage).
+`keith-computer` is proven with `probe` and `checks`; the GLM `prove` operation is for
+`sdlc-computer` only and refuses `--name keith-computer`.
+
+### Check configuration
+
+Checks that depend on Keith's own tooling read argv from `keith-checks.json` in bot home
+(`/home/agent/bot-home/keith-checks.json` inside the container):
+
+```json
+{
+  "linear-read": { "argv": ["orca", "linear", "issue", "JAM-358", "--json"], "expectStdout": "JAM-358" },
+  "patricia-roundtrip": { "argv": ["<send to Patricia and wait for reply>", "{{correlationId}}"], "expectStdout": "{{correlationId}}" },
+  "item-list": { "argv": ["<list items>"] },
+  "item-add": { "argv": ["<add item>"] },
+  "item-comment": { "argv": ["<comment on item>"] },
+  "contained-worker": { "argv": ["orca", "orchestration", "worker-start", "--on", "{{on}}", "..."], "expectStdout": "\"target\"\\s*:\\s*\"sdlc-computer\"" }
+}
+```
+
+An unconfigured check records `exitCode: null`, FAIL. `mail-inbox` defaults to
+`orca orchestration inbox --limit 5 --json`; `vault-read`, `vault-write-refused` and
+`only-app-token` are built in. The reply in `patricia-roundtrip` must carry this run's
+correlation id; a stale reply is FAIL.
+
+## Rollback (REQ-KEITH-05)
+
+Mac-owned: it never depends on the container being rolled back.
+
+```sh
+node bin/container-computer.mjs rollback --name keith-computer --host-confirmed
+```
+
+1. Refused (`HOST_CONFIRMATION_REQUIRED`, nothing executed) from inside a container or without `--host-confirmed`.
+2. Stops Keith only: the loopback transport on 17688/17689, then `docker stop` of
+   `orca-mac-docker-keith-computer`, then confirms `Running=false`. `sdlc-computer`, its
+   state directory, ports and volumes are never referenced.
+3. Preserves the bot home. Rollback deletes nothing. `destroy --name keith-computer` is a
+   separate explicit step and also leaves bot home and the vault alone.
+4. Only after step 2 is confirmed, runs `SDLC_KEITH_MAC_BOT_RESTORE_ARGV` once to restore the
+   original Mac bot, so two Keiths never run at once.
+5. Reports `{environment: "host", stopped, originalMacBotRestored, preservedBotHome, sdlcComputerUnchanged}`.
+
+If the stop is not confirmed, the Mac bot is **not** restarted and the run exits 1.

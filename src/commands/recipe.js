@@ -103,7 +103,29 @@ export const PIDS_LIMIT = "1024";
 export const MEMORY_LIMIT = "4g";
 
 /** Only public SSH key is in container env; credentials never enter docker argv. */
-export function dockerRunArgs({ name, instance, repo, image, publicKey }) {
+/** Exact host binds, only for the keith-computer instance and only when both host paths are
+ * supplied. Anything else keeps the zero-bind rule. Returns [] for every other instance. */
+const KEITH_INSTANCE = "keith-computer";
+export const KEITH_VAULT_TARGET = "/vault/agentic-sdlc";
+export const KEITH_BOT_HOME_TARGET = "/home/agent/bot-home";
+export function keithMounts(env) {
+  if (env.ORCA_VM_INSTANCE_ID !== "keith-computer") return [];
+  const { SDLC_KEITH_VAULT_ROOT: vault, SDLC_KEITH_BOT_HOME: bot } = env;
+  if (!vault || !bot) return [];
+  for (const path of [vault, bot])
+    if (!path.startsWith("/") || /[,"\n\r\0]/.test(path) || path.split("/").includes(".."))
+      throw new RecipeError("Unsafe keith-computer bind path", 2);
+  return [
+    {
+      source: `${vault.replace(/\/+$/, "")}/Projects/agentic-sdlc`,
+      target: KEITH_VAULT_TARGET,
+      readonly: true,
+    },
+    { source: bot.replace(/\/+$/, ""), target: KEITH_BOT_HOME_TARGET, readonly: false },
+  ];
+}
+
+export function dockerRunArgs({ name, instance, repo, image, publicKey, mounts = [] }) {
   return [
     "run",
     "-d",
@@ -132,6 +154,10 @@ export function dockerRunArgs({ name, instance, repo, image, publicKey }) {
     "127.0.0.1::22",
     "--tmpfs",
     "/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700",
+    ...mounts.flatMap((m) => [
+      "--mount",
+      `type=bind,source=${m.source},target=${m.target}${m.readonly ? ",readonly,bind-recursive=readonly" : ""}`,
+    ]),
     "-e",
     `ORCA_SSH_PUBLIC_KEY=${publicKey}`,
     "-e",
@@ -339,20 +365,24 @@ async function create(env, dependencies, stderr) {
   let token;
   let opencode;
   let privateTerms;
+  const noProviderKey = config.instance === KEITH_INSTANCE;
   if (!publicOnly) {
     // Validate permissions/content before minting credentials. Never log contents.
     await loadDenylist(env);
     privateTerms = await readFile(denylistPath(env), "utf8");
     token = await (dependencies.mint || mintInstallationToken)(repo, { env });
-    opencode = (
-      await execute("/usr/bin/security", [
-        "find-generic-password",
-        "-s",
-        "sdlc-opencode-api-key",
-        "-w",
-      ])
-    ).trim();
-    if (!opencode) throw new RecipeError("OpenCode key missing from Keychain");
+    // keith-computer is never given the OpenCode/GLM key: its only credential is the app token.
+    if (!noProviderKey) {
+      opencode = (
+        await execute("/usr/bin/security", [
+          "find-generic-password",
+          "-s",
+          "sdlc-opencode-api-key",
+          "-w",
+        ])
+      ).trim();
+      if (!opencode) throw new RecipeError("OpenCode key missing from Keychain");
+    }
   }
   await mkdir(config.sshDir, { recursive: true, mode: 0o700 });
   try {
@@ -378,6 +408,7 @@ async function create(env, dependencies, stderr) {
   if (!/^ssh-ed25519 [A-Za-z0-9+/=]+$/.test(publicKey))
     throw new RecipeError("Invalid machine SSH public key");
   const projectRoot = `/work/${repo.split("/")[1]}`;
+  const mounts = keithMounts(env);
   let id;
   let state;
   try {
@@ -385,14 +416,24 @@ async function create(env, dependencies, stderr) {
     id = (
       await execute(
         "docker",
-        dockerRunArgs({ ...config, repo, image, publicKey }),
+        dockerRunArgs({ ...config, repo, image, publicKey, mounts }),
       )
     ).trim();
     if (!/^[a-f0-9]{64}$/.test(id))
       throw new RecipeError("Docker did not return a container ID");
     const info = await inspectOwned(id, config, execute);
     if (
-      info.Mounts.some((mount) => mount.Type === "bind") ||
+      info.Mounts.filter((mount) => mount.Type === "bind").length !== mounts.length ||
+      info.Mounts.some(
+        (mount) =>
+          mount.Type === "bind" &&
+          !mounts.some(
+            (m) =>
+              m.source === mount.Source &&
+              m.target === mount.Destination &&
+              m.readonly === (mount.RW === false),
+          ),
+      ) ||
       !(
         info.HostConfig?.Tmpfs?.["/run/sdlc"] ||
         info.Mounts.some(
@@ -481,20 +522,21 @@ async function create(env, dependencies, stderr) {
         ["exec", "-i", id, "sh", "-c", SECRET_WRITE, "write-secret", "token"],
         token.token,
       );
-      await execute(
-        "docker",
-        [
-          "exec",
-          "-i",
-          id,
-          "sh",
-          "-c",
-          SECRET_WRITE,
-          "write-secret",
-          "opencode-api-key",
-        ],
-        opencode,
-      );
+      if (!noProviderKey)
+        await execute(
+          "docker",
+          [
+            "exec",
+            "-i",
+            id,
+            "sh",
+            "-c",
+            SECRET_WRITE,
+            "write-secret",
+            "opencode-api-key",
+          ],
+          opencode,
+        );
       await execute(
         "docker",
         [
@@ -598,7 +640,7 @@ async function create(env, dependencies, stderr) {
       "-c",
       "rm -f /run/sdlc/askpass /home/agent/.sdlc-askpass",
     ]);
-    if (token) await configureAgentProvider(id, execute);
+    if (token && !noProviderKey) await configureAgentProvider(id, execute);
     await execute("ssh", [
       "-o",
       "BatchMode=yes",
@@ -757,18 +799,21 @@ export async function restoreRuntimeSecrets(
     denylistPath(env),
     "utf8",
   );
-  const key = (
-    await execute("/usr/bin/security", [
-      "find-generic-password",
-      "-s",
-      "sdlc-opencode-api-key",
-      "-w",
-    ])
-  ).trim();
-  if (!key) throw new RecipeError("OpenCode key missing from Keychain");
+  const noProviderKey = config.instance === KEITH_INSTANCE;
+  const key = noProviderKey
+    ? undefined
+    : (
+        await execute("/usr/bin/security", [
+          "find-generic-password",
+          "-s",
+          "sdlc-opencode-api-key",
+          "-w",
+        ])
+      ).trim();
+  if (!noProviderKey && !key) throw new RecipeError("OpenCode key missing from Keychain");
   for (const [name, value] of [
     ["private-terms", terms],
-    ["opencode-api-key", key],
+    ...(noProviderKey ? [] : [["opencode-api-key", key]]),
     ["repo", repo],
     ["git-credential", HELPER],
   ]) {

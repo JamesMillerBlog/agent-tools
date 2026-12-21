@@ -23,6 +23,7 @@ import {
 } from "../src/commands/recipe.js";
 
 import { proveComputer } from "./lib/computer-prove.mjs";
+import { completeComputerCreate } from "./lib/computer-repos.mjs";
 import { markerPath } from "./lib/computer-proof-marker.mjs";
 import { artifactVersion, safeStartupError } from "./lib/computer-startup.mjs";
 
@@ -586,30 +587,9 @@ export async function main(args) {
       }
       await startBridge(state);
     }
-    if (!state.paired) await pair(state);
-    await run("docker", [
-      "exec",
-      "--user",
-      "agent",
-      CONTAINER,
-      "sh",
-      "-c",
-      "test -d /work/blog/.git || git clone https://github.com/JamesMillerBlog/blog.git /work/blog",
-    ]);
-    for (const path of ["/work/agent-tools", "/work/blog"]) {
-      const result = parseJson(
-        await run(orca, [
-          "repo",
-          "add",
-          "--environment",
-          NAME,
-          "--path",
-          path,
-          "--json",
-        ]),
-      );
-      if (!result.ok) throw new Error("Remote repo registration refused");
-    }
+    await completeComputerCreate({
+      state, pair, execute: run, cli: orca, name: NAME, container: CONTAINER,
+    });
   } else if (operation === "restart") await restart(state);
   else if (operation === "refresh") await refresh(state);
   const proof =

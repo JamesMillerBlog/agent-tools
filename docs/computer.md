@@ -60,6 +60,11 @@ started automatically and detached from the invoking shell. Retain the checkout
 while it runs; a host reboot requires rerunning `create` (stored pairing is
 reused), whereas a **container restart does not**. This is not a host boot service.
 `status` performs a remote repo read using stored pairing, not a fresh offer.
+Every `create`, including one with saved paired state, registers both required
+repo paths and reads the registry back before reporting success. An `ok: true`
+empty or partial list is not sufficient: create fails with the missing paths.
+Rerun `create` to reconcile a recreated or migrated remote registry; this does
+not restart an already running current computer.
 
 `restart` restarts the owned container and restores volatile recipe inputs.
 The transport also detects Docker restart and refreshes credentials without

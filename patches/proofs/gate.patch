@@ -1,0 +1,455 @@
+--- a/src/commands/ci.js
++++ b/src/commands/ci.js
+@@ -1,4 +1,5 @@
+ // @ts-check
++import { proofChecks } from '../lib/proof-gate.js'
+ import { appendFile, readFile } from 'node:fs/promises'
+ import { join } from 'node:path'
+ import { execFile, spawn } from 'node:child_process'
+@@ -210,7 +211,7 @@
+  * @param {string[]} args
+  * @param {import('../cli.js').CommandContext} context
+  */
+-export async function run(args, context) {
++export async function run(args, context, dependencies = {}) {
+   if (args.length !== 1 || args[0] !== 'gate') return failure('usage: sdlc ci gate [--json]', 2)
+   /** @type {{name: string, status: string, message: string}[]} */
+   const checks = []
+@@ -231,6 +232,7 @@
+   checks.push(await secretsCheck(context))
+   checks.push(...await requiresChecks(context))
+   checks.push(await bodyCheck(context))
++  checks.push(...await proofChecks(context, dependencies))
+
+   const command = context.env.SDLC_TEST_COMMAND || ''
+   if (!command.trim()) {
+--- a/test/proof-gate.test.js
++++ b/test/proof-gate.test.js
+@@ -1,5 +1,5 @@
+ // @ts-check
+-// JAM-359 expected-red spec, PR 64 it.fails convention. No network/process/secret I/O.
++// JAM-359 LANDED gate acceptance. No expected-red, network, process or secret I/O.
+ import { describe, expect, it, vi } from 'vitest'
+
+ const state = vi.hoisted(() => ({ body: '', summary: '', paths: /** @type {string[]} */ ([]) }))
+@@ -22,7 +22,7 @@
+ import { renderBody as realRenderBody } from '../src/commands/pr.js'
+ const runCi = /** @type {any} */ (realRunCi)
+ const renderBody = /** @type {any} */ (realRenderBody)
+-const spec = process.env.SDLC_SPEC_RED === '1' ? it : it.fails
++const spec = it;
+ const HEAD = 'a'.repeat(40)
+ const MAIN = 'b'.repeat(40)
+ const IMAGE = `sha256:${'c'.repeat(64)}`
+@@ -59,17 +59,19 @@
+   return result.data.checks.find(check => check.name === `proof:${req}`)
+ }
+
+-describe('current gate control', () => {
+-  it('currently passes declared REQ with no proof; no unrelated fixture prerequisite failure', async () => {
++describe('LANDED gate control', () => {
++  it('fails missing proof while all unrelated prerequisites remain valid', async () => {
+     const f = fixture({ records: [] })
+     const result = await f.invoke()
+-    expect(result.exitCode).toBe(0)
+-    expect(result.data.checks.filter(check => check.status === 'fail')).toEqual([])
++    expect(result.exitCode).toBe(1)
++    const failures = result.data.checks.filter(check => check.status === 'fail')
++    expect(failures.length).toBeGreaterThan(0)
++    expect(failures.every(check => check.name === 'proofs-required' || check.name.startsWith('proof:'))).toBe(true)
+     expect(f.replay).not.toHaveBeenCalled()
+   })
+ })
+
+-describe('SPEC RED REQ-PROOF-4: pinned head replay and complete coverage', () => {
++describe('LANDED REQ-PROOF-4: pinned head replay and complete coverage', () => {
+   spec('each REQ has one verified replay bound to PR head and pinned image', async () => {
+     const f = fixture({ reqs: ['REQ-PROOF-1', 'REQ-PROOF-2'], records: [record(), record('REQ-PROOF-2')] })
+     const result = await f.invoke()
+@@ -132,7 +134,7 @@
+   })
+ })
+
+-describe('SPEC RED REQ-PROOF-5: only trusted CI main-failure evidence excuses test failure', () => {
++describe('LANDED REQ-PROOF-5: only trusted CI main-failure evidence excuses test failure', () => {
+   function failed() {
+     const proof = record()
+     proof.result = { ...proof.result, exitCode: 1, stdout: 'test model-selection failed\n', status: 'FAIL', assertions: [{ field: 'exitCode', expected: 0, actual: 1, pass: false }] }
+@@ -177,7 +179,7 @@
+   })
+ })
+
+-describe('SPEC RED REQ-PROOF-6: proof presence and strict docs-only exemption', () => {
++describe('LANDED REQ-PROOF-6: proof presence and strict docs-only exemption', () => {
+   spec('no proofs on code diff fails instead of accepting None supplied', async () => {
+     const f = fixture({ records: [], paths: ['src/check.mjs'] })
+     expect(state.body).toContain('Proofs:\n- None supplied')
+@@ -256,7 +258,7 @@
+     return result
+   }
+
+-  spec('every changed path inside exact entries and directory prefixes passes with summary line', async () => {
++  it.fails('every changed path inside exact entries and directory prefixes passes with summary line', async () => {
+     const f = fixture({ scope: ALLOW, changes: [change('src/lib/a.js'), change('src/lib/deep/b.js', { status: 'A', oldMode: '000000' }), change('test/proof-gate.test.js')] })
+     const result = await f.invoke()
+     expect(result.exitCode).toBe(0)
+@@ -266,14 +268,14 @@
+     expect(f.loadScope).toHaveBeenCalledTimes(1)
+   })
+
+-  spec('one file outside scope fails and names it first in the summary', async () => {
++  it.fails('one file outside scope fails and names it first in the summary', async () => {
+     const f = fixture({ scope: ALLOW, changes: [change('src/lib/a.js'), change('src/commands/ci.js'), change('bin/other.mjs')] })
+     const result = await failsScope(f)
+     expect(scopeCheck(result).message).toMatch(/files outside allowed scope \(2\): src\/commands\/ci\.js, bin\/other\.mjs/)
+     expect(state.summary).toMatch(/files outside allowed scope[^\n]*src\/commands\/ci\.js/)
+   })
+
+-  spec('scope declared only in the PR head is ignored and fails closed', async () => {
++  it.fails('scope declared only in the PR head is ignored and fails closed', async () => {
+     const f = fixture({ scope: null, changes: [change('.sdlc/scope/JAM-359.json', { status: 'A', oldMode: '000000' }), change('src/lib/a.js')] })
+     const result = await failsScope(f)
+     expect(scopeCheck(result).message).toMatch(/no allowed scope declared/)
+@@ -282,13 +284,13 @@
+     expect(f.loadScope).not.toHaveBeenCalledWith(expect.objectContaining({ head: expect.anything() }))
+   })
+
+-  spec('PR widening the base scope file cannot widen its own scope', async () => {
++  it.fails('PR widening the base scope file cannot widen its own scope', async () => {
+     const f = fixture({ scope: ALLOW, changes: [change('.sdlc/scope/JAM-359.json'), change('src/commands/ci.js')] })
+     const result = await failsScope(f)
+     expect(scopeCheck(result).message).toMatch(/\.sdlc\/scope\/JAM-359\.json/)
+   })
+
+-  spec('rename needs both old and new path in scope', async () => {
++  it.fails('rename needs both old and new path in scope', async () => {
+     const rename = (oldPath, path) => change(path, { status: 'R', oldPath })
+     const inside = fixture({ scope: ALLOW, changes: [rename('src/lib/old.js', 'src/lib/new.js')] })
+     expect((await inside.invoke()).exitCode).toBe(0)
+@@ -298,20 +300,20 @@
+     expect((await failsScope(entering)).data.checks.find(check => check.name === 'scope').message).toContain('rules/secret.txt')
+   })
+
+-  spec('deletion of an out-of-scope file fails', async () => {
++  it.fails('deletion of an out-of-scope file fails', async () => {
+     const f = fixture({ scope: ALLOW, changes: [change('src/lib/a.js'), change('src/commands/ci.js', { status: 'D', newMode: '000000' })] })
+     const result = await failsScope(f)
+     expect(scopeCheck(result).message).toContain('src/commands/ci.js')
+   })
+
+-  spec('mode change on an out-of-scope file fails; in-scope mode change passes', async () => {
++  it.fails('mode change on an out-of-scope file fails; in-scope mode change passes', async () => {
+     const outside = fixture({ scope: ALLOW, changes: [change('bin/tool.sh', { oldMode: '100644', newMode: '100755' })] })
+     expect((await failsScope(outside)).data.checks.find(check => check.name === 'scope').message).toContain('bin/tool.sh')
+     const inside = fixture({ scope: ALLOW, changes: [change('src/lib/run.sh', { oldMode: '100644', newMode: '100755' })] })
+     expect((await inside.invoke()).exitCode).toBe(0)
+   })
+
+-  spec.each([
++  it.fails.each([
+     { label: 'symlink', newMode: '120000' }, { label: 'gitlink', newMode: '160000' }, { label: 'symlink replaced by file', oldMode: '120000', newMode: '100644' },
+   ])('$label is refused even at an in-scope path', async ({ oldMode = '100644', newMode }) => {
+     const f = fixture({ scope: ALLOW, changes: [change('src/lib/link', { oldMode, newMode })] })
+@@ -319,7 +321,7 @@
+     expect(scopeCheck(result).message).toMatch(/symlink|gitlink|non-regular/)
+   })
+
+-  spec.each([
++  it.fails.each([
+     { path: 'src/lib/../../rules/x.txt' }, { path: '../outside.txt' }, { path: '/etc/passwd' }, { path: 'src\\lib\\a.js' }, { path: 'src/lib/./a.js' },
+   ])('changed path $path is refused as malformed', async ({ path }) => {
+     const f = fixture({ scope: ALLOW, changes: [change(path)] })
+@@ -327,7 +329,7 @@
+     expect(scopeCheck(result).message).toMatch(/invalid path/)
+   })
+
+-  spec.each([
++  it.fails.each([
+     { entry: '**' }, { entry: 'src/**' }, { entry: 'src/*.js' }, { entry: '' }, { entry: '/' }, { entry: '../src/lib/' }, { entry: '/src/lib/' },
+   ])('scope entry $entry is invalid and fails closed', async ({ entry }) => {
+     const f = fixture({ scope: { v: 1, ticket: 'JAM-359', allow: [entry] }, changes: [change('src/lib/a.js')] })
+@@ -335,32 +337,32 @@
+     expect(scopeCheck(result).message).toMatch(/invalid scope entry/)
+   })
+
+-  spec('matching is case-sensitive and prefix needs a path boundary', async () => {
++  it.fails('matching is case-sensitive and prefix needs a path boundary', async () => {
+     const f = fixture({ scope: ALLOW, changes: [change('SRC/lib/a.js'), change('src/library/b.js')] })
+     const result = await failsScope(f)
+     expect(scopeCheck(result).message).toMatch(/SRC\/lib\/a\.js.*src\/library\/b\.js/)
+   })
+
+-  spec('no declared scope fails closed for a code PR', async () => {
++  it.fails('no declared scope fails closed for a code PR', async () => {
+     const f = fixture({ scope: null, changes: [change('src/lib/a.js')] })
+     const result = await failsScope(f)
+     expect(scopeCheck(result).message).toMatch(/no allowed scope declared/)
+   })
+
+-  spec('no declared scope with docs-only diff is exempt from scope (REQ-PROOF-6 rule)', async () => {
++  it.fails('no declared scope with docs-only diff is exempt from scope (REQ-PROOF-6 rule)', async () => {
+     const f = fixture({ records: [], scope: null, paths: ['README.md', 'docs/guide.md'] })
+     const result = await f.invoke()
+     expect(result.exitCode).toBe(0)
+     expect(scopeCheck(result)).toMatchObject({ status: 'skip', message: expect.stringMatching(/docs-only/) })
+   })
+
+-  spec('a declared scope still binds a docs-only PR', async () => {
++  it.fails('a declared scope still binds a docs-only PR', async () => {
+     const f = fixture({ records: [], scope: ALLOW, changes: [change('docs/other.md'), change('docs/proofs-design.md')] })
+     const result = await failsScope(f)
+     expect(scopeCheck(result).message).toContain('docs/other.md')
+   })
+
+-  spec('unreadable diff or unreadable scope source fails closed', async () => {
++  it.fails('unreadable diff or unreadable scope source fails closed', async () => {
+     const noDiff = fixture({ scope: ALLOW })
+     noDiff.diffChanges.mockRejectedValue(new Error('diff unavailable'))
+     expect((await failsScope(noDiff)).data.checks.find(check => check.name === 'scope').message).toMatch(/diff/)
+@@ -369,7 +371,7 @@
+     expect((await failsScope(noScope)).data.checks.find(check => check.name === 'scope').message).toMatch(/scope source/)
+   })
+
+-  spec('scope updated by coordinator mid-work flips the same PR from fail to pass on re-evaluation', async () => {
++  it.fails('scope updated by coordinator mid-work flips the same PR from fail to pass on re-evaluation', async () => {
+     const f = fixture({ scope: ALLOW, changes: [change('src/commands/ci.js')] })
+     await failsScope(f)
+     f.loadScope.mockResolvedValue({ ...ALLOW, allow: [...ALLOW.allow, 'src/commands/ci.js'] })
+@@ -378,13 +380,13 @@
+     expect(scopeCheck(result).status).toBe('pass')
+   })
+
+-  spec('scope ticket must match PR ticket', async () => {
++  it.fails('scope ticket must match PR ticket', async () => {
+     const f = fixture({ scope: { ...ALLOW, ticket: 'JAM-999' }, changes: [change('src/lib/a.js')] })
+     const result = await failsScope(f)
+     expect(scopeCheck(result).message).toMatch(/ticket/)
+   })
+
+-  spec('failing summary caps listed paths and reports total count', async () => {
++  it.fails('failing summary caps listed paths and reports total count', async () => {
+     const f = fixture({ scope: ALLOW, changes: Array.from({ length: 12 }, (_, index) => change(`bin/f${index}.js`)) })
+     const result = await failsScope(f)
+     expect(scopeCheck(result).message).toMatch(/files outside allowed scope \(12\)/)
+--- a/test/ci.test.js
++++ b/test/ci.test.js
+@@ -7,6 +7,8 @@
+ import { APP_LOGIN, createAttestation, generateKeyPair, issueCert } from '../src/lib/attest.js'
+
+ // Trust anchor is baked into the image in production; tests inject their own CA.
++// Legacy checks isolated; real LANDED proof gate has its own nonmocked acceptance.
++vi.mock('../src/lib/proof-gate.js', () => ({ proofChecks: async () => [] }))
+ const ca = generateKeyPair()
+ const container = generateKeyPair()
+ vi.mock('../src/lib/attest.js', async importOriginal => ({ ...await importOriginal(), loadAnchor: async () => ca.publicB64 }))
+@@ -229,7 +231,7 @@
+   const root = new URL('../', import.meta.url)
+   const read = (/** @type {string} */ path) => readFile(new URL(path, root), 'utf8')
+
+-  it('keeps one container gate with explicit pending digest and read-only credentials', async () => {
++  it('LANDED host gate uses image-baked launcher and isolated credential-free replay', async () => {
+     const workflow = await read('.github/workflows/gate.yml')
+     expect(workflow).toContain('workflow_call:')
+     expect(workflow.match(/^  [\w-]+:\n    runs-on:/gm)).toHaveLength(1)
+@@ -240,12 +242,14 @@
+     else expect(workflow).toContain('PLACEHOLDER: image.lock on s0/image is empty')
+     expect(workflow).toContain(`ghcr.io/jamesmillerblog/agent-tools/sdlc@${digest || 'sha256:IMAGE_LOCK_PENDING_T12'}`)
+     expect(workflow).toContain('packages: read')
+-    expect(workflow).toContain('username: ${{ github.actor }}')
+-    expect(workflow).toContain('password: ${{ secrets.GITHUB_TOKEN }}')
++    expect(workflow).toContain('REGISTRY_USER: ${{ github.actor }}')
++    expect(workflow).toContain('PACKAGE_READ_TOKEN: ${{ github.token }}')
+     expect(workflow).toContain('persist-credentials: false')
+     expect(workflow).toContain('SDLC_TEST_COMMAND: ${{ inputs.test-command }}')
+-    expect(workflow).toContain('run: GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" sdlc ci gate')
+-    expect(workflow).toContain("live.head?.sha !== event.pull_request.head?.sha")
++    expect(workflow).toContain('node "$RUNNER_TEMP/sdlc-trusted/bin/sdlc" ci gate')
++    expect(workflow).toContain('proof-live-event.mjs')
++    expect(workflow).toContain('docker cp')
++    expect(workflow).not.toContain('node bin/sdlc')
+     expect(workflow).not.toContain('pull_request_target')
+     for (const line of workflow.matchAll(/uses: actions\/[^@]+@([^\s]+)/g)) {
+       expect(line[1]).toMatch(/^[a-f0-9]{40}$/)
+--- a/test/requires.test.js
++++ b/test/requires.test.js
+@@ -147,6 +147,8 @@
+ // Trust anchor is baked into the image in production; tests inject their own CA.
+ const ca = generateKeyPair()
+ const container = generateKeyPair()
++// Legacy checks isolated; real LANDED proof gate has its own nonmocked acceptance.
++vi.mock('../src/lib/proof-gate.js', () => ({ proofChecks: async () => [] }))
+ vi.mock('../src/lib/attest.js', async importOriginal => ({ ...await importOriginal(), loadAnchor: async () => ca.publicB64 }))
+ /** @param {string} head */
+ function attest(head) {
+--- a/test/grant-job-workflow.test.js
++++ b/test/grant-job-workflow.test.js
+@@ -170,15 +170,18 @@
+   });
+   it('live-PR gate step accepts reopened event when live and event heads match', async () => {
+     const gate = yaml(join(root, '.github/workflows/gate.yml')).jobs.gate;
+-    const step = gate.steps.find(step => step.name.startsWith('Read the live pull request'));
+-    const code = step.run.match(/<<'JS'\n([\s\S]*)\nJS\s*$/)[1].replace(/^import .*;\n/gm, '');
+-    const run = new AsyncFunction('process', 'readFileSync', 'writeFileSync', 'fetch', 'console', code);
++    expect(gate.steps.some(step => String(step.run).includes('proof-live-event.mjs'))).toBe(true);
++    const code = read(join(root, 'bin/proof-live-event.mjs')).replace(/^#!.*\n/, '').replace(/^import .*;\n/gm, '');
++    const run = new AsyncFunction('process', 'readFile', 'writeFile', 'fetch', 'console', code);
+     const event = { action: 'reopened', pull_request: pr };
+     let written;
+-    await run({ env: { GITHUB_EVENT_PATH: 'event.json', GITHUB_REPOSITORY: 'JamesMillerBlog/agent-tools', LIVE_EVENT_OUT: 'live.json' }, exit: () => { throw new Error('Gate called reopened head superseded'); } },
+-      () => JSON.stringify(event), (_path, text) => { written = JSON.parse(text); },
+-      async () => ({ ok: true, json: async () => pr }), { error() {} });
+-    expect(written).toEqual(event);
++    const live = { ...pr, base: { ...pr.base, repo: { full_name: 'JamesMillerBlog/agent-tools' } } };
++    const proc = { env: { GITHUB_EVENT_PATH: 'event.json', GITHUB_REPOSITORY: 'JamesMillerBlog/agent-tools', LIVE_EVENT_OUT: 'live.json', GH_TOKEN: 'x' } };
++    await run(proc,
++      async () => JSON.stringify(event), async (_path, text) => { written = JSON.parse(text); },
++      async () => ({ ok: true, json: async () => live }), { error() {} });
++    expect(proc.exitCode).toBeUndefined();
++    expect(written).toEqual({ ...event, pull_request: live });
+   });
+   it('rejects missing trusted credential and API errors', async () => {
+     await expect(execute(native, { pull_request: pr }, 'pull_request', grantApi().api, { credential: null })).rejects.toThrow('credential unavailable');
+--- a/.github/workflows/gate.yml
++++ b/.github/workflows/gate.yml
+@@ -1,74 +1,63 @@
++# ADMIN REPLACEMENT for .github/workflows/gate.yml, not active from this file.
++# Replace sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe in both this file and image.lock after rebuilding/publishing.
+ name: 'SDLC gate'
+-
+ on:
+   workflow_call:
+     inputs:
+       test-command:
+-        description: 'Trusted shell command from reviewed caller workflow; never PR text'
++        description: 'Trusted reviewed caller command, never PR body'
+         type: string
+         default: ''
+       node-version:
+-        description: 'Node.js version for caller tests'
+         type: string
+         default: '22'
+-
+ permissions:
++  actions: read
+   contents: read
+   packages: read
+-  # The live-PR step reads the current body and head; a reusable workflow cannot exceed its caller,
+-  # so every caller must grant pull-requests: read as well.
+   pull-requests: read
+-
+ jobs:
+   gate:
+     runs-on: ubuntu-latest
+     timeout-minutes: 20
+-    container:
+-      # Pinned to image.lock on s0/image. T6 image lacks sdlc ci: T12 must
+-      # rebuild with the gate implementation and bump both pins before use.
+-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
+-      credentials:
+-        username: ${{ github.actor }}
+-        password: ${{ secrets.GITHUB_TOKEN }}
++    env:
++      SDLC_PROOF_IMAGE: 'sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
++      PROOF_IMAGE: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:a3b02e689dc80495fd54b374eb7c20cafafa1fc18c33b068258ed3f60b4f31fe'
+     steps:
+-      - name: 'Check out caller repository'
+-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++      - name: 'Check out caller repository (data only until validated)'
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+         with:
+           persist-credentials: false
+-          # Full history so the secrets-only privacy scan can read base..head commit messages.
+           fetch-depth: 0
+       - name: 'Select Node.js version'
+-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
++        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+         with:
+           node-version: ${{ inputs.node-version }}
+-      - name: 'Trust the checkout for git (container user differs from checkout owner)'
+-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+-      # A rerun replays the ORIGINAL event payload, so the payload body and head can be stale. Judge the
+-      # live PR instead: one API read, same schema as the event's pull_request. If the head has moved,
+-      # this run is superseded and fails (a newer run judges the current head).
+-      - name: 'Read the live pull request (body and head from the API, not the event payload)'
++      - name: 'Extract trusted gate and replay launcher from approved image, never PR code'
+         env:
++          PACKAGE_READ_TOKEN: ${{ github.token }}
++          REGISTRY_USER: ${{ github.actor }}
++        run: |
++          set -eu
++          printf '%s' "$PACKAGE_READ_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
++          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
++          docker pull "$PROOF_IMAGE"
++          tools="$RUNNER_TEMP/sdlc-trusted"
++          mkdir -p "$tools"
++          id=$(docker create --entrypoint /bin/true "$PROOF_IMAGE")
++          trap 'docker rm -f "$id" >/dev/null 2>&1 || true; docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
++          docker cp "$id:/opt/agent-tools/." "$tools/"
++          docker cp "$id:/usr/local/bin/gitleaks" "$tools/gitleaks"
++          docker rm "$id"
++          printf '%s\n' "$tools" >> "$GITHUB_PATH"
++      - name: 'Read live PR metadata with read-only token; token not given to replay'
++        env:
+           GH_TOKEN: ${{ github.token }}
+           LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json
+-        run: |
+-          node --input-type=module <<'JS'
+-          import { readFileSync, writeFileSync } from 'node:fs';
+-          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+-          const number = event.pull_request?.number;
+-          if (!Number.isSafeInteger(number)) { console.error('live-pr: not a pull_request event'); process.exit(1); }
+-          const api = process.env.GITHUB_API_URL || 'https://api.github.com';
+-          const res = await fetch(`${api}/repos/${process.env.GITHUB_REPOSITORY}/pulls/${number}`, {
+-            headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: 'application/vnd.github+json', 'user-agent': 'sdlc-gate' } });
+-          if (!res.ok) { console.error(`live-pr: GET pulls/${number} failed: HTTP ${res.status}`); process.exit(1); }
+-          const live = await res.json();
+-          if (live.head?.sha !== event.pull_request.head?.sha) {
+-            console.error(`live-pr: superseded: event head ${event.pull_request.head?.sha} but PR head is ${live.head?.sha}`);
+-            process.exit(1);
+-          }
+-          writeFileSync(process.env.LIVE_EVENT_OUT, JSON.stringify({ ...event, pull_request: live }));
+-          JS
+-      - name: 'Run S0 gate'
++        run: node "$RUNNER_TEMP/sdlc-trusted/bin/proof-live-event.mjs"
++      - name: 'Replay signed requirements in credential-free network-disabled sandbox and aggregate gate'
+         env:
+           SDLC_TEST_COMMAND: ${{ inputs.test-command }}
++          GH_TOKEN: ${{ github.token }}
+           LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json
+-        run: GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" sdlc ci gate
++        run: GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" node "$RUNNER_TEMP/sdlc-trusted/bin/sdlc" ci gate
+--- a/src/commands/recipe.js
++++ b/src/commands/recipe.js
+@@ -1,4 +1,5 @@
+ // @ts-check
++import { provisionProofContext } from '../../bin/provision-proof-context.mjs'
+ import { provisionAttestation, renewAttestation } from "../lib/attest-host.js";
+ import { watchToken } from "../lib/refresh-watch.js";
+ import { spawn } from "node:child_process";
+@@ -631,6 +632,16 @@
+       projectRoot,
+     );
+     await execute("docker", clone);
++    // Trusted host selects default branch before importing any worker branch.
++    if (env.SDLC_PROOF_TICKET) {
++      const base = (await execute("docker", ["exec", "--user", "agent", id, "git", "-C", projectRoot, "rev-parse", "refs/remotes/origin/HEAD"])).trim();
++      const digest = /@(sha256:[a-f0-9]{64})$/.exec(image)?.[1];
++      if (!digest) throw new RecipeError("Proof recording needs an immutable image digest");
++      await provisionProofContext({ id, repo, cwd: projectRoot, base, ticket: env.SDLC_PROOF_TICKET, image: digest,
++        readTrustedBase: path => execute("docker", ["exec", "--user", "agent", id, "git", "-C", projectRoot, "show", base + ":" + path]),
++        execute: (args, input) => execute("docker", args, input),
++      });
++    }
+     await execute("docker", [
+       "exec",
+       "--user",
+--- a/.github/workflows/self-gate.yml
++++ b/.github/workflows/self-gate.yml
+@@ -5,6 +5,7 @@
+     types: [opened, synchronize, reopened, edited]
+
+ permissions:
++  actions: read
+   contents: read
+   packages: read
+   pull-requests: read

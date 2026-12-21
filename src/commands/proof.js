@@ -1,17 +1,233 @@
 // @ts-check
-import { failure, success } from '../lib/json.js'
-import { verifyContainment } from '../lib/proof.js'
+import { readFile, realpath } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { failure, success } from "../lib/json.js";
+import { verifyContainment } from "../lib/proof.js";
+import { loadAnchor } from "../lib/attest.js";
+import {
+  bounded,
+  canonical,
+  evaluateResult,
+  parseRecord,
+  recorderKey,
+  recordId,
+  RECORD_LIMIT,
+  REQ_ID,
+  signRecord,
+  validArgv,
+  verifyRecord,
+  writeImmutable,
+} from "../lib/proof-record.js";
+import {
+  loadContext,
+  privacyScanner,
+  runCommand,
+} from "../lib/proof-runtime.js";
+import { renderArtifacts } from "../lib/proof-summary.js";
 
-/**
- * `sdlc proof verify containment`: exit 0 when the containment proof is met,
- * 1 when not (data lists problems), 2 on usage.
- * @param {string[]} args
- * @param {import('../cli.js').CommandContext} _context
- */
-export async function run(args, _context) {
-  if (args.length !== 2 || args[0] !== 'verify' || args[1] !== 'containment') {
-    return failure('usage: sdlc proof verify containment [--json]', 2)
+const USAGE =
+  "usage: sdlc proof run --req REQ-ID [--claim text] [--expect-exit 0] [--expect-stdout text] -- command [args] | verify --record file | summary --record file";
+class UsageError extends Error {}
+/** @param {string[]} args */
+function parseRun(args) {
+  const split = args.indexOf("--");
+  if (split < 0) throw new UsageError(USAGE);
+  const flags = args.slice(1, split);
+  const argv = args.slice(split + 1);
+  const values = new Map();
+  for (let i = 0; i < flags.length; i += 2) {
+    const flag = flags[i];
+    if (
+      !["--req", "--claim", "--expect-exit", "--expect-stdout"].includes(
+        flag,
+      ) ||
+      values.has(flag) ||
+      flags[i + 1] === undefined
+    )
+      throw new UsageError(
+        flag === "--req" ? "exactly one requirement required" : USAGE,
+      );
+    values.set(flag, flags[i + 1]);
   }
-  const result = await verifyContainment()
-  return result.met ? success(result) : failure(result.problems, 1, result)
+  const req = values.get("--req") ?? "";
+  if (!REQ_ID.test(req))
+    throw new UsageError("exactly one requirement required");
+  if (!validArgv(argv))
+    throw new UsageError("proof requires safe shell-free command argv");
+  // Expected nonzero cannot launder negative tests into successful evidence.
+  if (values.has("--expect-exit") && values.get("--expect-exit") !== "0")
+    throw new UsageError(
+      "expected exit must be zero; wrap negative assertions in an exit-zero check",
+    );
+  const claim = values.get("--claim") ?? `${argv.join(" ")} exits 0`;
+  if (
+    !claim.trim() ||
+    Buffer.byteLength(claim) > 8192 ||
+    (values.has("--expect-stdout") &&
+      Buffer.byteLength(values.get("--expect-stdout")) > 65536)
+  )
+    throw new UsageError("claim or expectation invalid");
+  return { req, argv, claim, stdout: values.get("--expect-stdout") };
+}
+/** Dependency injection is for synthetic tests; production identity is fixed tmpfs metadata.
+ * @param {string[]} args @param {import('../cli.js').CommandContext} context
+ * @param {any} [dependencies] */
+export async function run(args, context, dependencies = {}) {
+  if (args.length === 2 && args[0] === "verify" && args[1] === "containment") {
+    const result = await verifyContainment();
+    return result.met ? success(result) : failure(result.problems, 1, result);
+  }
+  try {
+    const now = dependencies.now ?? Date.now;
+    const read = dependencies.readAttestFile ?? readFile;
+    const anchor = dependencies.loadAnchor ?? loadAnchor;
+    const repository = dependencies.repository ?? (() => loadContext(context));
+    if (args[0] === "verify" || args[0] === "summary") {
+      if (args.length !== 3 || args[1] !== "--record" || !args[2])
+        throw new UsageError(USAGE);
+      const record = dependencies.readRecord
+        ? await dependencies.readRecord(args[2])
+        : parseRecord(await readFile(args[2]));
+      const identity = await repository();
+      const verdict = verifyRecord(record, {
+        anchor: await anchor(),
+        at: now(),
+        repo: identity.repo,
+        head: identity.head,
+        image: identity.image,
+      });
+      if (!verdict.ok) return failure(verdict.message);
+      if (args[0] === "summary") {
+        const summary = renderArtifacts(
+          [record.requirement.id],
+          [{ ...record, url: "", signatureVerified: true }],
+        );
+        if (!context.json) context.stdout(summary);
+        return success({
+          summary,
+          demoOnly: identity.demoOnly === true,
+          replay: "PENDING",
+        });
+      }
+      return success({
+        ...verdict,
+        recordId: recordId(record),
+        status: record.result.status,
+        replay: "PENDING",
+        demoOnly: identity.demoOnly === true,
+      });
+    }
+    if (args[0] !== "run") throw new UsageError(USAGE);
+    const options = parseRun(args);
+    const identity = await repository();
+    const requirements = dependencies.requirements
+      ? await dependencies.requirements()
+      : identity.requirements;
+    if (!Object.hasOwn(requirements ?? {}, options.req))
+      throw new UsageError("undeclared requirement");
+    let cert;
+    let key;
+    const at = now();
+    try {
+      cert = JSON.parse(await read("/run/sdlc/attest.cert", "utf8"));
+      key = recorderKey(
+        await read("/run/sdlc/attest.key", "utf8"),
+        cert,
+        identity.repo,
+        await anchor(),
+        at,
+      );
+    } catch {
+      return failure(
+        "proof signing unavailable or invalid; use a fresh recipe container",
+      );
+    }
+    const privacy = dependencies.privacy ?? (await privacyScanner(context));
+    // Scan command and metadata before execution as well as all captured bytes and final record.
+    const metadata = {
+      requirement: { id: options.req, text: requirements[options.req] },
+      claim: options.claim,
+      repo: identity.repo,
+      head: identity.head,
+      image: identity.image,
+    };
+    await privacy(
+      canonical({
+        ...metadata,
+        argv: options.argv,
+        expected: options.stdout ?? "",
+      }),
+    );
+    const actual = await (dependencies.runCommand ?? runCommand)(options.argv, {
+      cwd: context.cwd,
+      env: context.env,
+      maxOutputBytes: 65536,
+      timeoutMs: 120000,
+      privacy,
+    });
+    await privacy(String(actual.stdout ?? ""));
+    await privacy(String(actual.stderr ?? ""));
+    let result = evaluateResult(actual, { stdout: options.stdout });
+    const enrollment =
+      typeof identity.demoOnly === "boolean"
+        ? {
+            base: identity.base,
+            ticket: identity.ticket,
+            snapshotDigest: identity.snapshotDigest,
+            demoOnly: identity.demoOnly,
+          }
+        : null;
+    const payload = {
+      v: 1,
+      ...metadata,
+      ...(enrollment ? { enrollment } : {}),
+      createdAt: at,
+      command: { argv: options.argv, cwd: "." },
+      result,
+      cert,
+    };
+    // Assertions repeat actual output; respect the total signed-record budget too.
+    while (
+      Buffer.byteLength(canonical({ ...payload, sig: "x".repeat(88) })) >
+      RECORD_LIMIT
+    ) {
+      const size =
+        Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr);
+      if (!size) throw new Error("proof metadata exceeds record budget");
+      const stdout = bounded(
+        result.stdout,
+        Math.floor(Buffer.byteLength(result.stdout) / 2),
+      );
+      const stderr = bounded(
+        result.stderr,
+        Math.floor(Buffer.byteLength(result.stderr) / 2),
+      );
+      result = evaluateResult(
+        { ...actual, stdout, stderr, truncated: true },
+        { stdout: options.stdout },
+      );
+      payload.result = result;
+    }
+    const record = signRecord(payload, key);
+    await privacy(canonical(record));
+    const root = join(await realpath(tmpdir()), "sdlc-proofs");
+    let path = join(root, record.requirement.id, `${recordId(record)}.json`);
+    if (dependencies.writeRecord) await dependencies.writeRecord(path, record);
+    else path = await writeImmutable(root, record);
+    const data = {
+      path,
+      record,
+      demoOnly: identity.demoOnly === true,
+      replay: "PENDING",
+    };
+    return result.status === "PASS"
+      ? success(data)
+      : failure("proof check failed", 1, data);
+  } catch (error) {
+    if (error instanceof UsageError) return failure(error.message, 2);
+    return failure(
+      "proof execution, privacy or verification refused; no captured output disclosed",
+    );
+  }
 }

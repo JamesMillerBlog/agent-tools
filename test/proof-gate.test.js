@@ -394,8 +394,8 @@ describe('SPEC RED REQ-PROOF-7: trusted pre-declared change scope', () => {
   })
 })
 
-describe('SPEC RED REQ-PROOF-2: PR artifacts layout', () => {
-  spec('renders one entry per REQ, plain requirement, concrete PASS claim, exact how and table', () => {
+describe('REQ-PROOF-2: PR artifacts layout', () => {
+  it('renders one entry per REQ, plain requirement, concrete PASS claim, exact how and table', () => {
     const proofs = [record(), record('REQ-PROOF-2')].map((proof, index) => ({ ...proof, url: `https://example.test/proofs/${index}.json` }))
     const body = renderBody('', 'JAM-359', ['REQ-PROOF-1', 'REQ-PROOF-2'], proofs.map(proof => proof.url), '', sections, { records: proofs })
     expect(body).toContain('### PR Artifacts')

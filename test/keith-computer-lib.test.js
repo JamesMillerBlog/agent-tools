@@ -91,7 +91,7 @@ describe("recipe bind mounts are keith-only and opt-in", () => {
   it("builds a recursive read-only vault bind and one writable bot-home bind", () => {
     const mounts = keithMounts({ ORCA_VM_INSTANCE_ID: "keith-computer", SDLC_KEITH_BOT_HOME: "/b/bot", SDLC_KEITH_VAULT_ROOT: "/v/Vault" });
     const args = dockerRunArgs({ name: "n", instance: "keith-computer", repo: REPO, image: "img", publicKey: "k", mounts });
-    expect(args).toContain("type=bind,source=/v/Vault/Projects/agentic-sdlc,target=/vault/agentic-sdlc,readonly,bind-recursive=readonly");
+    expect(args).toContain("type=bind,source=/v/Vault/Projects/agentic-sdlc,target=/vault/agentic-sdlc,readonly,bind-recursive=readonly,bind-propagation=rprivate");
     expect(args).toContain("type=bind,source=/b/bot,target=/home/agent/bot-home");
     expect(args.filter((a) => a === "--mount")).toHaveLength(2);
   });

@@ -156,7 +156,7 @@ export function dockerRunArgs({ name, instance, repo, image, publicKey, mounts =
     "/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700",
     ...mounts.flatMap((m) => [
       "--mount",
-      `type=bind,source=${m.source},target=${m.target}${m.readonly ? ",readonly,bind-recursive=readonly" : ""}`,
+      `type=bind,source=${m.source},target=${m.target}${m.readonly ? ",readonly,bind-recursive=readonly,bind-propagation=rprivate" : ""}`,
     ]),
     "-e",
     `ORCA_SSH_PUBLIC_KEY=${publicKey}`,

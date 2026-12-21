@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Human/admin verifier. Every protected write occurs ONLY in disposable main clone.
+import { existsSync } from 'node:fs'
 import { mkdtemp, cp, symlink, rm, realpath } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -44,12 +45,20 @@ export async function verifyBundle({ digest, dryRun = false, base = 'main', keep
     } else await fillDigest(selected, copied)
     run('git', ['apply', '--check', join(copied, 'gate.patch')])
     run('git', ['apply', join(copied, 'gate.patch')])
+    // REQ-PROOF-8 wiring and its same-push test updates stack on the proofs wiring, in the same push.
+    run('git', ['apply', '--check', join(copied, 'layout.patch')])
+    run('git', ['apply', join(copied, 'layout.patch')])
+    // After PR 93 merges, patches/proofs-scope/gate.patch must also apply on top; verify when present.
+    if (existsSync(join(checkout, 'patches/proofs-scope/gate.patch'))) {
+      run('git', ['apply', '--check', 'patches/proofs-scope/gate.patch'])
+      run('git', ['apply', 'patches/proofs-scope/gate.patch'])
+    }
     if (!applyOnly) {
       await symlink(await realpath(join(root, 'node_modules')), join(checkout, 'node_modules'), 'dir')
       run('npx', ['vitest', 'run'])
     }
     if (!quiet) console.log(`PASS: bundle applied${applyOnly ? '; full suite not requested' : '; npx vitest run exit=0'}; ${dryRun ? 'DRY-RUN ONLY' : 'supplied real digest'}`)
-    return { base: sha, image: selected, exitCode: 0 }
+    return { base: sha, image: selected, exitCode: 0, checkout }
   } finally {
     if (keep) { if (!quiet) console.log(`Preserved scratch: ${checkout}`) }
     else await rm(directory, { recursive: true, force: true })

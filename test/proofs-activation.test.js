@@ -93,4 +93,24 @@ describe('proof activation bundle', () => {
       await expect(loadEnrollment({ cwd: ROOT, env: {} }, BASE, ticket, 'JamesMillerBlog/agent-tools', DIGEST, async () => JSON.stringify(changed))).rejects.toThrow(/digest/)
     }
   })
+  it('layout.patch carries only layout wiring, same-push test updates and no digest token', async () => {
+    const text = await readFile(join(BUNDLE, 'layout.patch'), 'utf8')
+    const files = [...text.matchAll(/^diff --git a\/(\S+) b\//gm)].map(match => match[1]).sort()
+    expect(files).toEqual(['.github/workflows/pr-artifacts.yml', 'src/commands/ci.js', 'test/ci.test.js', 'test/proof-gate.test.js', 'test/proof-layout-landed.test.js'])
+    expect(text).not.toMatch(/sha256:|PROOFS_ACTIVATION_DIGEST/)
+    expect(text).toContain("+  checks.push(await proofLayoutCheck(context, /** @type {any} */ (dependencies.layout)))")
+    expect(text).toContain('+            printf \'SDLC_PROOFS_COMMIT=%s\\n\' "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"')
+  })
+
+  it('verifier applies gate.patch then layout.patch on a scratch checkout (dummy digest, DRY-RUN ONLY)', async () => {
+    const { verifyBundle } = await import('../patches/proofs-activation/verify-bundle.mjs')
+    const result = await verifyBundle({ dryRun: true, applyOnly: true, quiet: true, base: 'HEAD', keep: true })
+    try {
+      const ci = await readFile(join(result.checkout, 'src/commands/ci.js'), 'utf8')
+      expect(ci).toContain('proofLayoutCheck(context')
+      expect(ci).toContain('proofChecks(context, dependencies)')
+      expect(await readFile(join(result.checkout, 'test/proof-layout-landed.test.js'), 'utf8')).toContain('proof layout gate is activated')
+      expect(await readFile(join(result.checkout, '.sdlc/proof-enrollment.json'), 'utf8')).toContain('"JAM-359"')
+    } finally { await rm(join(result.checkout, '..'), { recursive: true, force: true }) }
+  }, 60000)
 })

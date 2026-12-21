@@ -53,6 +53,15 @@ runtime digest and trusted-base image.lock are compared by the runtime loader.
   remain aligned rather than weakening grant workflow assertions. Prints per-file pin changes,
   supports idempotent fill/re-pin, rejects malformed and repeated-character placeholder
   digests before writing. It does not prove a digest exists or contains approved code.
+- `layout.patch`: REQ-PROOF-8 wiring, applied AFTER `gate.patch` (same push). Equivalent to PR 93's
+  `patches/proofs-scope/layout-on-proofs.patch` (import and `proofLayoutCheck` push in `ci.js`, the
+  `test/ci.test.js` extra `skip` and the `test/proof-gate.test.js` layout mock) PLUS the admin
+  `pr-artifacts.yml` step that exports `SDLC_PROOFS_COMMIT` (`git rev-parse FETCH_HEAD` of the fetched
+  `sdlc-proofs` commit; the renderer refuses to publish without it) and `test/proof-layout-landed.test.js`.
+  It contains no digest. `patches/proof-layout/gate.patch` does not apply after `gate.patch` (both edit `run(...)`),
+  so use this file instead; do NOT also apply `layout-on-proofs.patch`.
+  `SDLC_REPLAY_URL` is deliberately NOT set: the trusted replay job lives in the reusable gate workflow, so the
+  artifact keeps saying replay PENDING until admin supplies a real job-step URL. Nothing is invented.
 - `landed.test.js.txt`: source of new `test/proofs-activation-landed.test.js` installed
   by the patch. It asserts installed policy, not the ability to apply an already landed patch.
 - `verify-bundle.mjs`: explicit admin verifier, clones local `main` into a fresh temporary
@@ -72,10 +81,26 @@ node patches/proofs-activation/verify-bundle.mjs --base main --digest sha256:483
 node patches/proofs-activation/fill-digest.mjs sha256:483ffb2ebe23d5a09dac74db8efd7a61ff747d25042e4826bb3f947fc91697da
 git apply --check patches/proofs-activation/gate.patch
 git apply patches/proofs-activation/gate.patch
+git apply --check patches/proofs-activation/layout.patch
+git apply patches/proofs-activation/layout.patch
+# only once PR 93 (REQ-PROOF-7 scope) has merged and patches/proofs-scope/ exists on main:
+#   git apply --check patches/proofs-scope/gate.patch && git apply patches/proofs-scope/gate.patch
 npx vitest run
 git diff --check
 git diff --stat
 ```
+
+Stack order, superseding the individual patch READMEs: `gate.patch` of this bundle REPLACES `patches/proofs/gate.patch`
+(it contains that wiring plus pins, enrollment and landed tests); `layout.patch` REPLACES `patches/proof-layout/gate.patch`
+and `patches/proofs-scope/layout-on-proofs.patch`; `patches/proofs-scope/gate.patch` (REQ-PROOF-7, PR 93) applies after
+`layout.patch` (verified with the PR 93 head ccc5d76 patch; `verify-bundle.mjs` also applies it automatically when present).
+Landing the scope patch is a separate admin decision after the REQ-PROOF-7 enrollment text is reviewed.
+
+**Image caveat:** the image digest above was built from `eca277c`. `Dockerfile` copies `bin/` and `src/`, and
+PR 91/92/94 changed both (`src/lib/proof-layout-gate.js` and `proof-layout.js` are new). The gate from that image cannot import
+`proof-layout-gate.js`, so `layout.patch` needs an image rebuilt from the main you land on. Rebuilding changes only the
+digest parameter: rerun `fill-digest.mjs` with the new digest. Do not land `layout.patch` against the `eca277c` image.
+REQ-PROOF-8 is not enrolled (its text postdates the reviewed enrollment source `eca277c`); enrolling it needs a new reviewed source commit.
 
 Only after **every** command exits zero: review the complete diff, commit and push all
 activated files atomically using Patricia's separately authorized admin procedure. Do not

@@ -11,23 +11,21 @@ const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' }).
 const SHA = 'a'.repeat(40);
 const NOW = Date.parse('2026-12-20T12:00:00Z');
 
-// Scratch copies of the protected file; patch applied unless it already landed (reverse check).
+// The blog verifier is still reconstructed from its fixture plus the patch; the agent-tools patch has landed (see the tools branch).
 async function load(kind) {
+  if (kind === 'tools') {
+    // The completed-only patch landed on main in 59904e4 (PR 56 patch, JAM-358), and 24f9422
+    // (one source per required context) then changed the same publish hunk inline with no patch
+    // twin, so git apply can no longer reconstruct the tree in either direction. Assert the
+    // landed state instead: the live verifier IS the patched verifier.
+    return import(pathToFileURL(join(repoDir, 'bin/grant-valid.mjs')).href);
+  }
   const dir = mkdtempSync(join(tmpdir(), `mergefix-${kind}-`));
   mkdirSync(join(dir, 'bin/lib'), { recursive: true });
-  const patch = join(repoDir, kind === 'tools' ? 'patches/mergefix/grant-valid-completed-only.patch' : 'patches/mergefix/blog.grant-valid-completed-only.patch');
-  if (kind === 'tools') {
-    mkdirSync(join(dir, 'src/lib'), { recursive: true });
-    copyFileSync(join(repoDir, 'src/lib/grant.js'), join(dir, 'src/lib/grant.js'));
-    copyFileSync(join(repoDir, 'src/lib/grant-comment.js'), join(dir, 'src/lib/grant-comment.js'));
-    copyFileSync(join(repoDir, 'bin/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
-  } else {
-    copyFileSync(join(repoDir, 'test/fixtures/blog-main/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
-    copyFileSync(join(repoDir, 'src/lib/grant.js'), join(dir, 'bin/lib/grant.mjs'));
-  }
-  let landed = false;
-  try { git(dir, 'apply', '--check', '--reverse', patch); landed = true; } catch { /* not landed */ }
-  if (!landed) git(dir, 'apply', patch);
+  const patch = join(repoDir, 'patches/mergefix/blog.grant-valid-completed-only.patch');
+  copyFileSync(join(repoDir, 'test/fixtures/blog-main/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
+  copyFileSync(join(repoDir, 'src/lib/grant.js'), join(dir, 'bin/lib/grant.mjs'));
+  git(dir, 'apply', patch);
   return import(pathToFileURL(join(dir, 'bin/grant-valid.mjs')).href);
 }
 

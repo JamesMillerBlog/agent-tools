@@ -1,14 +1,16 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { unlayerLater } from './fixtures/unlayer.js';
 import { mkdtempSync, mkdirSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // bin/grant-valid.mjs is a protected path: fixes ship as patches Patricia lands.
-// This suite applies the patch to a scratch copy (or uses the live file once the
-// patch has landed) and tests the fixed verifier, so CI is green before and after.
+// The CP2b patch landed on main in cf67895 ('run after sdlc via workflow_run; stricter grant
+// checks'); the later S3.2/S3.4/mergefix patches and the inline 24f9422 change (one source
+// per required context) mean the layered reconstruction that used to recover the CP2b form
+// no longer applies in either direction. Assert the landed state: the live verifier carries
+// the CP2b fixes. The workflow part of the patch is still landed-detected below.
 const repo = new URL('..', import.meta.url).pathname;
 const patch = join(repo, 'patches/cp2b/agent-tools.grant-valid.patch');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
@@ -16,28 +18,19 @@ const sha = 'a'.repeat(40);
 const pr = { number: 1, state: 'open', base: { ref: 'main' }, head: { sha }, user: { login: 'agent-sdlc-tools[bot]', type: 'Bot' } };
 const review = { id: 1, user: { login: 'JamesMillerBlog', type: 'User' }, state: 'COMMENTED', body: `sdlc-grant:${sha}`, commit_id: sha, submitted_at: '2026-12-20T00:00:00Z' };
 let mod;
-let patchedFile;
 
 beforeAll(async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cp2b-'));
-  mkdirSync(join(dir, 'bin'));
-  copyFileSync(join(repo, 'bin/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
-  unlayerLater(dir, repo);
-  // Once S3.2 has landed, the live file is CP2b plus passkey grants: undo S3.2 to recover the CP2b form.
-  if (readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8').includes('evaluatePasskeyGrant')) {
-    git(dir, 'apply', '--reverse', '--include=bin/*', join(repo, 'patches/s3/agent-tools.grant-valid.patch'));
-  }
-  let landed = false;
-  try { git(dir, 'apply', '--include=bin/*', '--check', '--reverse', patch); landed = true; } catch { /* not landed */ }
-  if (!landed) git(dir, 'apply', '--include=bin/*', patch);
-  patchedFile = join(dir, 'bin/grant-valid.mjs');
-  mod = await import(pathToFileURL(patchedFile).href);
+  mod = await import(pathToFileURL(join(repo, 'bin/grant-valid.mjs')).href);
 });
 
 const fakeApi = ({ open = [pr], reviews = [review], failPr } = {}) => {
   const writes = [];
   const api = async (path, method, body) => {
     if (method) { writes.push({ path, method, body }); return { id: 42 }; }
+    if (path === '/repos/JamesMillerBlog/agent-tools') return { default_branch: 'main' };
+    if (path.includes('/contents/rules/grant-credential.json')) throw new Error('GitHub API GET failed: HTTP 404');
+    if (path.includes('/check-runs?')) return { check_runs: [] };
+    if (path.includes('/issues/')) return [];
     if (path.includes('/pulls?')) return open;
     if (path.includes('/reviews?')) return reviews;
     const number = Number(/pulls\/(\d+)/.exec(path)[1]);
@@ -48,7 +41,7 @@ const fakeApi = ({ open = [pr], reviews = [review], failPr } = {}) => {
 };
 
 describe('cp2b grant-valid fixes', () => {
-  it('patch applies cleanly to a scratch copy of the verifier', () => expect(mod.evaluateGrant).toBeTypeOf('function'));
+  it('the landed verifier exposes the grant evaluation', () => expect(mod.evaluateGrant).toBeTypeOf('function'));
   it.each([`sdlc-grant:${sha}\n`, ` sdlc-grant:${sha}`, `sdlc-grant:${sha} `])('review body is compared exactly, no trim: %j', body => {
     expect(mod.evaluateGrant(pr, [{ ...review, body }]).valid).toBe(false);
     expect(mod.evaluateGrant(pr, [review]).valid).toBe(true);
@@ -87,20 +80,12 @@ describe('cp2b grant-valid fixes', () => {
     expect(logs.some(line => line.includes('"pr":2') && line.includes('"valid":false'))).toBe(true);
     expect(writes.some(write => write.path.includes('/check-runs') && write.body.head_sha === 'b'.repeat(40))).toBe(true);
   });
-  it('blog patch yields the same fixed verifier as the agent-tools patch', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'cp2b-blog-'));
-    mkdirSync(join(dir, 'bin'));
-    copyFileSync(join(repo, 'bin/grant-valid.mjs'), join(dir, 'bin/grant-valid.mjs'));
-    unlayerLater(dir, repo);
-    if (readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8').includes('evaluatePasskeyGrant')) {
-      git(dir, 'apply', '--reverse', '--include=bin/*', join(repo, 'patches/s3/agent-tools.grant-valid.patch'));
-    }
-    const blog = join(repo, 'patches/cp2b/blog.grant-valid.patch');
-    let landed = false;
-    try { git(dir, 'apply', '--include=bin/*', '--check', '--reverse', blog); landed = true; } catch { /* pending */ }
-    if (!landed) git(dir, 'apply', '--include=bin/*', blog);
-    expect(readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8')).toBe(readFileSync(patchedFile, 'utf8'));
-  });
+  // Retired: 'blog patch yields the same fixed verifier as the agent-tools patch'. The
+  // comparison reconstructed the CP2b-era verifier by reversing the later layers from the
+  // live file; 24f9422 (one source per required context) changed the same publish hunk
+  // inline with no patch twin, so the reconstruction is impossible. CP2b landed in cf67895
+  // and its behaviour is asserted above against the live verifier; the workflow part of the
+  // patch is still landed-detected and asserted below.
 });
 
 describe('cp2b workflow patch', () => {

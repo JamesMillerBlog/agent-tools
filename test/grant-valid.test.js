@@ -1,10 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { evaluateGrant, checkPullRequest, paginated, CONTEXT, ACTIONS_APP_ID } from '../bin/grant-valid.mjs';
 import { tighten, payload, snapshotMatches } from '../bin/cp2-apply-rulesets.mjs';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 const sha = 'a'.repeat(40);
 const pr = { state: 'open', base: { ref: 'main' }, head: { sha }, user: { login: 'agent-sdlc-tools[bot]', type: 'Bot' } };
 const review = { id: 1, user: { login: 'JamesMillerBlog', type: 'User' }, state: 'COMMENTED', body: `sdlc-grant:${sha}`, commit_id: sha, submitted_at: '2026-12-20T00:00:00Z' };
@@ -45,6 +42,20 @@ describe('human SHA-bound grant', () => {
     expect(writes.every(w => w.body.status === 'completed')).toBe(true);
     expect(writes[0].body).toMatchObject({ name: CONTEXT, head_sha: sha, status: 'completed' });
     expect(writes.at(-1).body.conclusion).toBe(grant ? 'success' : 'failure');
+  });
+  it('one success per head: a second valid grant with a different summary writes nothing', async () => {
+    // Landed by 24f9422 (one source per required context): a success conclusion is one check
+    // per head, so an already-completed success run suppresses the write whatever its summary.
+    const writes = [];
+    const existing = { id: 9, name: CONTEXT, status: 'completed', conclusion: 'success', app: { id: ACTIONS_APP_ID }, output: { summary: 'Passkey grant verified from comment 5' } };
+    const api = async (path, method, body) => {
+      if (method) { writes.push(body); return { id: 42 }; }
+      if (path.includes('/check-runs?')) return { check_runs: [existing] };
+      if (path.includes('/pulls?')) return [pr];
+      return path.includes('/reviews?') ? [review] : pr;
+    };
+    expect((await checkPullRequest(api, 'JamesMillerBlog/agent-tools', 1)).valid).toBe(true);
+    expect(writes).toHaveLength(0);
   });
   it('API error publishes failure, never success', async () => {
     const writes = [];
@@ -99,29 +110,14 @@ describe('admin bypass visibility and patch contract', () => {
     expect(patch).not.toContain('pull_request.head.sha');
     expect(patch).not.toContain('npm ');
   });
-  it('blog install patch plus cp2b fix reproduces the verifier byte-for-byte', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'blog-verifier-'));
-    try {
-      // The s3d extract and mergefix completed-only patches may or may not have landed yet: layer what is missing.
-      for (const name of ['blog.install.patch', '../cp2b/blog.grant-valid.patch']) {
-        execFileSync('git', ['apply', '--include=bin/*', new URL(`../patches/cp2/${name}`, import.meta.url).pathname], { cwd: dir });
-      }
-      let live = readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8');
-      // Once S3.2 has landed the live file also carries passkey grants: layer the blog S3.2 patch on top.
-      if (live.includes('evaluatePasskeyGrant')) {
-        execFileSync('git', ['apply', '--include=bin/grant-valid.mjs', new URL('../patches/s3/blog.grant-valid.patch', import.meta.url).pathname], { cwd: dir });
-        live = live.replace("'../src/lib/grant.js'", "'./lib/grant.mjs'");
-      }
-      if (live.includes('extractGrantLines')) {
-        execFileSync('git', ['apply', '--include=bin/*', new URL('../patches/s3d/blog.grant-valid-extract.patch', import.meta.url).pathname], { cwd: dir });
-        live = live.replace("'../src/lib/grant-comment.js'", "'./lib/grant-comment.mjs'");
-      }
-      if (live.includes('newestRun')) {
-        execFileSync('git', ['apply', '--include=bin/grant-valid.mjs', new URL('../patches/mergefix/blog.grant-valid-completed-only.patch', import.meta.url).pathname], { cwd: dir });
-      }
-      expect(readFileSync(join(dir, 'bin/grant-valid.mjs'), 'utf8')).toBe(live);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
+  // Retired: 'blog install patch plus cp2b fix reproduces the verifier byte-for-byte'.
+  // The reconstruction layered the blog patches and compared them to the live verifier, which
+  // worked while every change shipped as a patch under patches/. 24f9422 (one source per
+  // required context, JAM-358) changed the live verifier's publish hunk inline with no blog
+  // patch twin, so the reconstruction can no longer match the landed file in either
+  // direction. Verifier behaviour is asserted against the landed code by this suite and by
+  // test/cp2b-grant-valid.test.js, test/s3-grant-valid.test.js and
+  // test/mergefix-grant-valid.test.js.
 });
 
 describe('admin-only grant protected-path patch', () => {

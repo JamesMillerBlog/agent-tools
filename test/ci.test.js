@@ -238,7 +238,14 @@ describe('REQ-CI-05, REQ-CONT-03 workflow contract', () => {
     expect(workflow).toContain('password: ${{ secrets.GITHUB_TOKEN }}')
     expect(workflow).toContain('persist-credentials: false')
     expect(workflow).toContain('SDLC_TEST_COMMAND: ${{ inputs.test-command }}')
-    expect(workflow).toContain('run: sdlc ci gate')
+    // 24f9422 (one source per required context) replaced the bare `run: sdlc ci gate` with a
+    // live-PR read: the gate judges the live PR body and head (not the stale event payload of
+    // a rerun), fails when superseded, and needs pull-requests: read from every caller.
+    expect(workflow).toContain('pull-requests: read')
+    expect(workflow).toContain('Read the live pull request')
+    expect(workflow).toContain('LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json')
+    expect(workflow).toContain('superseded')
+    expect(workflow).toContain('GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" sdlc ci gate')
     expect(workflow).not.toContain('pull_request_target')
     for (const line of workflow.matchAll(/uses: actions\/[^@]+@([^\s]+)/g)) {
       expect(line[1]).toMatch(/^[a-f0-9]{40}$/)

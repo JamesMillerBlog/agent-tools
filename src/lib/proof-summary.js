@@ -62,7 +62,7 @@ export function renderArtifacts(reqs, records, options = {}) {
         : "CI replay PENDING; recording status only, not gate PASS";
     rows.push(`| ${id} | ${proof} | ${status} | ${how}; ${replay} |`);
     details.push(
-      `#### ${id}\n${record ? escapeProof(record.requirement.text) : "Missing requirement proof."}\n${status}: ${record ? escapeProof(record.claim) : "missing proof or duplicate records"}\nHow: ${how}\n${record ? record.result.assertions.map((/** @type {any} */ assertion) => `${escapeProof(assertion.field)} expected: ${escapeProof(assertion.expected)}; actual: ${escapeProof(assertion.actual)}`).join("\n") : ""}\nRecord: ${proof}; ${replay}.`,
+      `#### ${id}\n${contractLabel(record) ? `${escapeProof(contractLabel(record))}\n` : ""}${record ? escapeProof(record.requirement.text) : "Missing requirement proof."}\n${status}: ${record ? escapeProof(record.claim) : "missing proof or duplicate records"}\nHow: ${how}\n${record ? record.result.assertions.map((/** @type {any} */ assertion) => `${escapeProof(assertion.field)} expected: ${escapeProof(assertion.expected)}; actual: ${escapeProof(assertion.actual)}`).join("\n") : ""}\nRecord: ${proof}; ${replay}.`,
     );
   }
   const demo =
@@ -70,9 +70,26 @@ export function renderArtifacts(reqs, records, options = {}) {
     records.some((record) => record?.enrollment?.demoOnly === true)
       ? "\nDEMO-ONLY: trusted context provisioned by the coordinator-approved demo step; production enrollment activates only via the admin patch.\n"
       : "";
-  return `### PR Artifacts\n${demo}\n| Requirement | Proof | PASS/FAIL | How verified |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\n${details.join("\n\n")}\n`;
+  return `### PR Artifacts\n${demo}\n${contractIndex(records)}| Requirement | Proof | PASS/FAIL | How verified |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\n${details.join("\n\n")}\n`;
 }
 
+/** Signed display metadata; the gate independently verifies the passkey ledger.
+ * @param {any} record */
+function contractLabel(record) {
+  const value = record?.contract ?? record?.record?.contract;
+  if (
+    !value ||
+    !/^[a-f0-9]{64}$/.test(value.hash ?? "") ||
+    !/^\d{4}-\d\d-\d\dT[0-9:.]+Z$/.test(value.approvedAt ?? "")
+  )
+    return "";
+  return `contract ${value.hash.slice(0, 8)}, approved by James at ${value.approvedAt}`;
+}
+/** @param {any[]} records */
+function contractIndex(records) {
+  const labels = [...new Set(records.map(contractLabel).filter(Boolean))];
+  return labels.length ? `${labels.map(escapeProof).join("\n")}\n\n` : "";
+}
 const WIDTH = 90;
 /** Hard-wrap display text so nothing is cut off in the artifact viewer.
  * @param {string} text @param {number} [width] */
@@ -95,7 +112,10 @@ const plain = (text) =>
 /** Fenced display block: terminal colours removed, fence runs defused, long lines wrapped.
  * @param {string} text @param {string} [lang] */
 function fenced(text, lang = "text") {
-  const clean = plain(text).replace(/\r/g, "").replace(/`{4,}/g, "'''").trimEnd();
+  const clean = plain(text)
+    .replace(/\r/g, "")
+    .replace(/`{4,}/g, "'''")
+    .trimEnd();
   return `\`\`\`\`${lang}\n${wrapLines(clean)}\n\`\`\`\``;
 }
 /** One short line (<= 100 chars) saying what was shown. @param {any} record */
@@ -120,7 +140,11 @@ function howVerified(record) {
  * records. Recording PASS is not trusted CI replay. `scopeLine` is the REQ-PROOF-7 line from
  * scopeSummaryLine(); the gate recomputes it from the trusted base diff, this is evidence only.
  * @param {string[]} reqs @param {any[]} records @param {string} [scopeLine] */
-export function renderSummaryReport(reqs, records, scopeLine = "files changed: not evaluated at PR open (gate checks scope from trusted base)") {
+export function renderSummaryReport(
+  reqs,
+  records,
+  scopeLine = "files changed: not evaluated at PR open (gate checks scope from trusted base)",
+) {
   const rows = [];
   const details = [];
   for (const id of [...new Set(reqs)].sort()) {
@@ -153,8 +177,8 @@ export function renderSummaryReport(reqs, records, scopeLine = "files changed: n
         ].join("\n\n")
       : "No proof recorded for this requirement.";
     details.push(
-      `<details>\n<summary>${id}: command and output</summary>\n\n${record ? `Requirement: ${escapeProof(words)}\n\n` : ""}${raw}\n\n</details>`,
+      `<details>\n<summary>${id}: command and output</summary>\n\n${contractLabel(record) ? `${escapeProof(contractLabel(record))}\n\n` : ""}${record ? `Requirement: ${escapeProof(words)}\n\n` : ""}${raw}\n\n</details>`,
     );
   }
-  return `| Requirement | PASS/FAIL | How verified | Signed record |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\n${escapeProof(String(scopeLine).replace(/\s+/g, " ").slice(0, 300))}\n\n${details.join("\n\n")}\n`;
+  return `${contractIndex(records)}| Requirement | PASS/FAIL | How verified | Signed record |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\n${escapeProof(String(scopeLine).replace(/\s+/g, " ").slice(0, 300))}\n\n${details.join("\n\n")}\n`;
 }

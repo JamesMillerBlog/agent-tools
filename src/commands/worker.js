@@ -1,5 +1,7 @@
 // @ts-check
 import { spawn } from "node:child_process";
+import { requireApprovedContract } from "../lib/contract-authority.js";
+import { TICKET, preworkMessage } from "../lib/proof-contract.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
   mkdir,
@@ -21,7 +23,7 @@ import {
 } from "./recipe.js";
 
 /**
- * @typedef {{operation:'start', repo:string, 'task-file':string, model:string,
+ * @typedef {{operation:'start', repo:string, ticket:string, 'task-file':string, model:string,
  *   effort?:string, 'container-image-override'?:string, 'output-dir'?:string,
  *   notify?:string, 'test-agent-cmd'?:string}} StartOptions
  * @typedef {{id:string, instanceId:string, repo:string, taskFile:string,
@@ -30,13 +32,13 @@ import {
  *   resultFile:string, status:string, notification:string, notificationExitCode:number|null,
  *   notificationTarget:string|null, notificationMessageId:string|null, cleanup?:string}} WorkerRecord
  * @typedef {Partial<import('../cli.js').CommandContext>} WorkerContext
- * @typedef {{recipe?:typeof recipe, processRunner?:typeof runProcess,
+ * @typedef {{approveContract?:typeof requireApprovedContract, recipe?:typeof recipe, processRunner?:typeof runProcess,
  *   streamRunner?:typeof streamDocker,
  *   recipeDependencies?:Parameters<typeof recipe>[2]}} WorkerDependencies
  */
 
 const USAGE =
-  "Usage: sdlc worker start --repo <owner/repo> --task-file <path> [--model opencode/id] [--effort level] [--container-image-override ref] [--output-dir path] [--notify bot] | stop <worker-id>";
+  "Usage: sdlc worker start --repo <owner/repo> --ticket JAM-xxx --task-file <path> [--model opencode/id] [--effort level] [--container-image-override ref] [--output-dir path] [--notify bot] | stop <worker-id>";
 const ID = /^worker-[a-f0-9]{32}$/;
 class WorkerError extends Error {
   /** @param {string} message @param {number} [exitCode] */
@@ -55,6 +57,7 @@ function parse(args) {
   const values = {};
   const flags = [
     "repo",
+    "ticket",
     "task-file",
     "model",
     "effort",
@@ -86,7 +89,8 @@ function parse(args) {
       2,
     );
   }
-  if (!values["task-file"]) throw new WorkerError(USAGE, 2);
+  if (!values["task-file"] || !TICKET.test(values.ticket ?? ""))
+    throw new WorkerError(USAGE, 2);
   if (values["test-agent-cmd"] && (values.model || values.effort))
     throw new WorkerError("Test command cannot select a model or effort", 2);
   const model = values.model || "opencode/big-pickle";
@@ -111,6 +115,7 @@ function parse(args) {
     ...values,
     repo,
     model,
+    ticket: values.ticket,
     "task-file": values["task-file"],
   };
 }
@@ -269,6 +274,15 @@ async function start(options, context, dependencies) {
       "--test-agent-cmd requires SDLC_WORKER_TEST_MODE=1; test proof only, not production",
       2,
     );
+  try {
+    await (dependencies.approveContract || requireApprovedContract)({
+      repo: options.repo,
+      ticket: options.ticket,
+      env,
+    });
+  } catch {
+    throw new WorkerError(preworkMessage(options.ticket));
+  }
   const execute = dependencies.processRunner || runProcess;
   const provision = dependencies.recipe || recipe;
   const p = paths(env);

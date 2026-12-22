@@ -2,6 +2,7 @@
 // All PR-provided strings go through textContent only. No HTML parsing APIs.
 import config from './config.js';
 import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './challenge.js';
+import { createContractApp } from '../relay/contract-page.js';
 
 export const MAX_ENTRIES = 10;
 // Less than the verifier's 24h cap so a few minutes of clock skew cannot trip exp_too_far.
@@ -278,6 +279,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
   }
 
   function start() {
+    if (new URLSearchParams(location.search).get('kind') === 'contract') {
+      return createContractApp({ document, credentials, fetch, config: cfg, location, now }).start();
+    }
     $('sign').addEventListener('click', sign);
     $('copy').addEventListener('click', copy);
     return load();

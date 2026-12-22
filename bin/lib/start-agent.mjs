@@ -1,5 +1,8 @@
 // Single deterministic worker launcher. Placement selects model; callers cannot.
 import { spawn } from "node:child_process";
+import { requireApprovedContract } from "../../src/lib/contract-authority.js";
+import { TICKET, preworkMessage } from "../../src/lib/proof-contract.js";
+import { ALLOWED_REPOS } from "../../src/lib/grant.js";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +13,7 @@ export function parseOptions(args) {
   const names = {
     "--target": "target",
     "--repo": "repo",
+    "--ticket": "ticket",
     "--spec-file": "spec",
     "--item": "item",
     "--name": "name",
@@ -157,10 +161,24 @@ async function capture(command, args) {
     });
   });
 }
-export async function main(args) {
+export async function main(args, dependencies = {}) {
   const options = parseOptions(args);
+  if (!TICKET.test(options.ticket ?? ""))
+    throw new Error("--ticket JAM-xxx required before worker start");
   if (!(await stat(options.spec)).isFile())
     throw new Error("Spec must be a regular file");
+  const repo = ALLOWED_REPOS.find(
+    (value) => value === options.repo || value.split("/")[1] === options.repo,
+  );
+  try {
+    if (!repo) throw new Error("unsupported contract repository");
+    await (dependencies.approveContract || requireApprovedContract)({
+      repo,
+      ticket: options.ticket,
+    });
+  } catch {
+    throw new Error(preworkMessage(options.ticket));
+  }
   const cli =
     process.env.ORCA_CLI_COMMAND ||
     "/Applications/Orca.app/Contents/Resources/bin/orca";

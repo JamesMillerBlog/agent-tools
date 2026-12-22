@@ -10,7 +10,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PI_WRAPPER, appendRun, run, streamDocker } from "../src/commands/worker.js";
+import {
+  PI_WRAPPER,
+  appendRun,
+  run,
+  streamDocker,
+} from "../src/commands/worker.js";
 import { runCli } from "../src/cli.js";
 
 const homes = [];
@@ -52,8 +57,22 @@ async function fixture() {
     processRunner,
     streamRunner,
     context: { env: { HOME: home }, json: true, stderr: vi.fn() },
-    deps: { recipe, processRunner, streamRunner },
-    args: ["start", "--repo", "JamesMillerBlog/blog", "--task-file", task],
+    // Contract authority has its own live-read/signature tests; keep mechanics isolated.
+    deps: {
+      recipe,
+      processRunner,
+      streamRunner,
+      approveContract: async () => ({}),
+    },
+    args: [
+      "start",
+      "--repo",
+      "JamesMillerBlog/blog",
+      "--ticket",
+      "JAM-362",
+      "--task-file",
+      task,
+    ],
   };
 }
 
@@ -204,7 +223,11 @@ it("records real exit zero and message receipt from a stub Orca executable for K
   const result = await run(
     [...f.args, "--test-agent-cmd", "true", "--notify", "Keith"],
     f.context,
-    { recipe: f.recipe, streamRunner: f.streamRunner },
+    {
+      recipe: f.recipe,
+      streamRunner: f.streamRunner,
+      approveContract: f.deps.approveContract,
+    },
   );
   expect(result.exitCode).toBe(0);
   expect(result.data).toMatchObject({

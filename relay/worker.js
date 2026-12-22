@@ -17,6 +17,9 @@ import {
 } from '../src/lib/grant.js';
 import { formatGrantComment, extractGrantLine } from '../src/lib/grant-comment.js';
 import { serveRequest } from './private-page.mjs';
+import { CONTRACT_GRANT_PREFIX } from '../src/lib/contract-grant.js';
+import { relayContractGrant } from './contract-grants.js';
+import { contractGrantStore } from './contract-store.js';
 
 export const ALLOWED_PATH = '/grant';
 export const MAX_BODY_BYTES = 16 * 1024;
@@ -303,7 +306,7 @@ export async function handleRequest(request, env, deps = {}) {
   const line = payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.line === 'string'
     ? payload.line
     : null;
-  if (!line || !line.startsWith(`${GRANT_PREFIX} `)) {
+  if (!line || (!line.startsWith(`${GRANT_PREFIX} `) && !line.startsWith(`${CONTRACT_GRANT_PREFIX} `))) {
     return jsonResponse(400, { ok: false, error: 'expected_grant_line' }, cors);
   }
 
@@ -312,6 +315,47 @@ export async function handleRequest(request, env, deps = {}) {
     credential = JSON.parse(env.CREDENTIAL_JSON);
   } catch {
     return jsonResponse(500, { ok: false, error: 'relay_misconfigured' }, cors);
+  }
+
+  if (line.startsWith(`${CONTRACT_GRANT_PREFIX} `)) {
+    let token;
+    let activeRepo;
+    const api = async (repo, path, method = 'GET', body) => {
+      if (activeRepo && activeRepo !== repo) throw new Error('contract repo changed');
+      if (!path.startsWith(`/repos/${repo}`)) throw new Error('invalid contract ledger path');
+      if (!token) {
+        let installations;
+        try { installations = JSON.parse(env.INSTALLATIONS_JSON); } catch { throw new Error('relay configuration unavailable'); }
+        const id = installations[repo];
+        if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new Error('installation unavailable');
+        const result = await installationToken(gh, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, id, nowMs);
+        if (!result.token) throw new Error('installation unavailable');
+        token = result.token;
+        activeRepo = repo;
+      }
+      const result = await gh(`https://api.github.com${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      if (result.fail || !result.res.ok) throw new Error('contract ledger unavailable');
+      try { return await result.res.json(); } catch { throw new Error('contract ledger metadata invalid'); }
+    };
+    const result = await relayContractGrant(
+      line,
+      credential,
+      deps.contractStore || contractGrantStore(api),
+      nowMs,
+    );
+    const ok = ['posted', 'skipped'].includes(result.status);
+    return jsonResponse(
+      ok ? 200 : result.status === 'refused' ? 422 : 502,
+      { ok, results: [result] },
+      cors,
+    );
   }
 
   // Same verifier as `sdlc / grant-valid`. Parsing first gives the first entry as the

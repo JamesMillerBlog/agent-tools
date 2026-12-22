@@ -37,6 +37,30 @@ import { localScopeCheck, scopeSummaryLine } from "../lib/proof-scope.js";
 const exec = promisify(execFile);
 const MARKER = "<!-- sdlc:pr v1 -->";
 const END = "<!-- /sdlc:pr -->";
+/** Canonical branch prefix for commit-trailer ticket resolution (NICE-6).
+ * @param {string} ticket */
+export function ticketBranchPrefix(ticket) {
+  return `sdlc/${ticket}/`;
+}
+/** Canonical git commit trailer line for ticket resolution (NICE-6).
+ * @param {string} ticket */
+export function formatTicketTrailer(ticket) {
+  return `Ticket: ${ticket}`;
+}
+/** Validate that a PR branch and commit message follow the ticket conventions (NICE-2).
+ * @param {string} ticket @param {string} branch @param {string} commitMessage */
+export function validateTicketConventions(ticket, branch, commitMessage) {
+  const prefix = ticketBranchPrefix(ticket);
+  if (typeof branch !== "string" || !branch.startsWith(prefix)) {
+    return { ok: false, reason: `branch must start with ${prefix}` };
+  }
+  const trailer = formatTicketTrailer(ticket);
+  const lines = String(commitMessage ?? "").replace(/(?:\r?\n)+$/, "").split(/\r?\n/);
+  if (!lines.some((line) => line.trim() === trailer)) {
+    return { ok: false, reason: `commit message must include '${trailer}' trailer` };
+  }
+  return { ok: true };
+}
 class UsageError extends Error {}
 class PrivacyRefusal extends Error {
   /** @param {import('../lib/privacy.js').Finding[]} findings */

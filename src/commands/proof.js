@@ -187,9 +187,21 @@ export async function run(args, context, dependencies = {}) {
       head: identity.head,
       image: identity.image,
     };
+    const contract = dependencies.contract ?? identity.contract ?? null;
+    if (contract) {
+      if (
+        !/^[A-Z][A-Z0-9]*-\d+$/.test(contract.ticket ?? "") ||
+        !/^[a-f0-9]{64}$/.test(contract.hash ?? "") ||
+        typeof contract.approvedAt !== "string" ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(contract.approvedAt) ||
+        new Date(contract.approvedAt).toISOString() !== contract.approvedAt
+      )
+        throw new UsageError("contract identity invalid");
+    }
     await privacy(
       canonical({
         ...metadata,
+        ...(contract ? { contract: { ticket: contract.ticket, hash: contract.hash, approvedAt: contract.approvedAt } } : {}),
         argv: options.argv,
         presentation: options.presentation,
         expected: options.stdout ?? "",
@@ -218,6 +230,7 @@ export async function run(args, context, dependencies = {}) {
       v: 1,
       ...metadata,
       ...(enrollment ? { enrollment } : {}),
+      ...(contract ? { contract: { ticket: contract.ticket, hash: contract.hash, approvedAt: contract.approvedAt } } : {}),
       presentation: options.presentation,
       createdAt: at,
       command: { argv: options.argv, cwd: "." },

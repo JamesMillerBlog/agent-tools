@@ -51,7 +51,9 @@ const git = vi.fn(
     /** @type {import('../src/cli.js').CommandContext} */ _context,
   ) => {
     if (args[0] === "remote") return "git@github.com:owner/repo.git";
-    if (args[0] === "symbolic-ref") return "feature/demo";
+    if (args[0] === "symbolic-ref") return "sdlc/JAM-335/demo";
+    if (args[0] === "log" && args[2] === "--format=%B")
+      return "feat: example\n\nTicket: JAM-335";
     if (args[0] === "log") return "feat: example";
     if (args[0] === "push") return "";
     if (args[0] === "rev-parse" && args[1] === "HEAD") return head;
@@ -235,7 +237,7 @@ describe("REQ-TOOLS-02 AC-1 PR open and proofs", () => {
     );
     expect(created.body).toMatchObject({
       title: "feat: example",
-      head: "feature/demo",
+      head: "sdlc/JAM-335/demo",
       base: "s0/token",
     });
     const filled = required(requests.find((req) => req.method === "PATCH")).body
@@ -253,7 +255,7 @@ describe("REQ-TOOLS-02 AC-1 PR open and proofs", () => {
       `https://github.com/owner/repo/blob/${other}/7/pull_request_template.md`,
     );
     expect(git).toHaveBeenCalledWith(
-      ["push", "--", "origin", "HEAD:refs/heads/feature/demo"],
+      ["push", "--", "origin", "HEAD:refs/heads/sdlc/JAM-335/demo"],
       ctx,
     );
     expect(
@@ -311,10 +313,10 @@ describe("REQ-TOOLS-02 AC-1 PR open and proofs", () => {
     expect(git).toHaveBeenCalledWith(
       [
         "push",
-        `--force-with-lease=refs/heads/feature/demo:${other}`,
+        `--force-with-lease=refs/heads/sdlc/JAM-335/demo:${other}`,
         "--",
         "origin",
-        "HEAD:refs/heads/feature/demo",
+        "HEAD:refs/heads/sdlc/JAM-335/demo",
       ],
       ctx,
     );
@@ -1335,7 +1337,7 @@ describe("JAM-355 container attestation in sdlc pr", () => {
       .find(
         (options) =>
           options.method === "POST" &&
-          options.body.includes('"head":"feature/demo"'),
+          options.body.includes('"head":"sdlc/JAM-335/demo"'),
       );
     const body = JSON.parse(created.body).body;
     expect(verify(body)).toMatchObject({ ok: true });

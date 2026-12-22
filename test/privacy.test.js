@@ -288,7 +288,9 @@ describe.skipIf(!hasGitleaks)('sdlc pr refuses before anything is pushed or sent
     const gitStub = vi.fn(async (/** @type {string[]} */ args) => {
       calls.push(args[0])
       if (args[0] === 'remote') return 'git@github.com:owner/repo.git'
-      if (args[0] === 'symbolic-ref') return 'feature/x'
+      if (args[0] === 'symbolic-ref') return 'sdlc/JAM-335/x'
+      if (args[0] === 'log' && args[2] === '--format=%B')
+        return `${input.title ?? 'feat: safe title'}\n\nTicket: JAM-335`
       if (args[0] === 'log') return input.title ?? 'feat: safe title'
       if (args[0] === 'rev-parse' && args[1] === 'HEAD') return 'a'.repeat(40)
       if (args[0] === 'rev-parse') throw new Error('no remote ref') // forces whole-HEAD scan
@@ -325,7 +327,7 @@ describe.skipIf(!hasGitleaks)('sdlc pr refuses before anything is pushed or sent
     await commit({ 's.txt': `k=${secret}\n` }, 'feat: more')
     const again = await runPr(['open', '--ticket', 'JAM-335', '--reqs', 'REQ-TOOLS-05', ...sectionArgs, '--title', 'feat: clean'],
       { cwd: repo, env: { ...env, GH_TOKEN: 'stub-token' }, json: true, stdout: () => {}, stderr: () => {} },
-      { git: async args => args[0] === 'remote' ? 'git@github.com:owner/repo.git' : args[0] === 'symbolic-ref' ? 'feature/x' : args[0] === 'rev-parse' ? (args[1] === 'HEAD' ? 'a'.repeat(40) : (() => { throw new Error('x') })()) : '',
+      { git: async args => args[0] === 'remote' ? 'git@github.com:owner/repo.git' : args[0] === 'symbolic-ref' ? 'sdlc/JAM-335/x' : args[0] === 'log' && args[2] === '--format=%B' ? 'feat: clean\n\nTicket: JAM-335' : args[0] === 'rev-parse' ? (args[1] === 'HEAD' ? 'a'.repeat(40) : (() => { throw new Error('x') })()) : '',
         fetchImpl: async () => new Response(JSON.stringify({ default_branch: 'main' })) })
     expect(again.exitCode).toBe(1)
     expect(JSON.stringify(again)).not.toContain(secret)

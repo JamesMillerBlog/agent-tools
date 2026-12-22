@@ -61,7 +61,7 @@ const CONTRACT_GATE_LANDED = join(root, '.github/workflows/contract-gate.yml');
 // (patches/proofs-activation-v3/contract-gate.yml.txt). Any byte change to
 // the template or to a landed .github/workflows/contract-gate.yml fails until
 // a newly reviewed hash is pinned here.
-const CONTRACT_GATE_TEMPLATE_SHA256 = 'a9c6b707acdbe5fd007e5a9febf2ce1f22a483632ad589a0a22852a7e420ada6';
+const CONTRACT_GATE_TEMPLATE_SHA256 = '156cce11c16fa8a1798fae3414dde044ca045a9e16e2245cbed032188fab4fac';
 const CONTRACT_GATE_PERMISSIONS = {
   actions: 'read',
   contents: 'read',

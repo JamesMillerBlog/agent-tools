@@ -1,17 +1,22 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-// JAM-354: host git push guard. Failing-first: every case below exercises
-// scripts/guard-git-push.sh, which does not exist yet on main.
+// JAM-354: host git push guard. The suite exercises scripts/guard-git-push.sh
+// end to end: contract behavior (REQ-GUARD-1..4), review fixes, and security
+// regressions (newline injection, symlinked write targets, URL-scoped and
+// worktree credential helpers, full foreign-hook skip, aliased self-chains,
+// tampered hooks, env-var poisoning, orphaned shims).
 const guard = fileURLToPath(new URL('../scripts/guard-git-push.sh', import.meta.url));
 
+// A hard timeout keeps a regression that turns into an exec loop (a
+// self-chained guard hook) from hanging the whole suite.
 const sh = (command, args, options = {}) =>
-  spawnSync(command, args, { encoding: 'utf8', ...options });
+  spawnSync(command, args, { encoding: 'utf8', timeout: 30000, ...options });
 const git = (cwd, args, options = {}) => sh('git', args, { cwd, ...options });
 const apply = (repo) => sh('bash', [guard, repo]);
 const check = (repos) => sh('bash', [guard, '--check', ...repos]);
@@ -270,5 +275,213 @@ describe('guard-git-push (JAM-354)', () => {
     const result = check([work]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('executable');
+  }, 30000);
+
+  // --- security review round 2 (MUST 1..7) ---------------------------------
+
+  it('rejects a core.hooksPath containing a newline instead of writing it into the guard hook', () => {
+    const { work } = makeRepo('newline-inject');
+    git(work, ['config', 'core.hooksPath', '.git/sdlc-guard-hooks\nexit 0']);
+
+    const result = apply(work);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('control');
+    expect(existsSync(join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-push'))).toBe(false);
+  }, 30000);
+
+  it('chains safely when the original hooks path contains spaces and shell metacharacters', async () => {
+    const { work } = makeRepo('metachar-orig');
+    const marker = join(scratch, 'metachar-marker');
+    await mkdir(join(work, 'my hooks$1'), { recursive: true });
+    await writeFile(join(work, 'my hooks$1', 'pre-push'), `#!/bin/sh\necho ran > "${marker}"\n`, {
+      mode: 0o755,
+    });
+    git(work, ['config', 'core.hooksPath', 'my hooks$1']);
+
+    expect(apply(work).status).toBe(0);
+
+    const host = push(work, hostEnv);
+    expect(host.status).not.toBe(0);
+    expect(host.stderr).toContain('REFUSED');
+    expect(existsSync(marker)).toBe(false);
+
+    const container = push(work, containerEnv);
+    expect(container.status).toBe(0);
+    expect(existsSync(marker)).toBe(true);
+    expect(check([work]).status).toBe(0);
+  }, 30000);
+
+  it('refuses to install when the hooks directory is a symlink out of the git dir', async () => {
+    const { work } = makeRepo('symlink-hooks');
+    const gitdir = GIT_DIR(work);
+    const outside = join(scratch, 'symlink-outside');
+    await mkdir(outside, { recursive: true });
+    await rm(join(gitdir, 'hooks'), { recursive: true });
+    await symlink(outside, join(gitdir, 'hooks'));
+
+    const result = apply(work);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('symlink');
+    expect(existsSync(join(outside, 'pre-push'))).toBe(false);
+  }, 30000);
+
+  it('refuses to write through a symlinked guard hooks dir or a symlinked pre-push hook', async () => {
+    const a = makeRepo('symlink-guarddir');
+    const outsideA = join(scratch, 'symlink-outside-a');
+    await mkdir(outsideA, { recursive: true });
+    await symlink(outsideA, join(GIT_DIR(a.work), 'sdlc-guard-hooks'));
+    await mkdir(join(a.work, '.husky/_'), { recursive: true });
+    git(a.work, ['config', 'core.hooksPath', '.husky/_']);
+    const ra = apply(a.work);
+    expect(ra.status).not.toBe(0);
+    expect(ra.stderr).toContain('symlink');
+    expect(existsSync(join(outsideA, 'pre-push'))).toBe(false);
+
+    const b = makeRepo('symlink-hook');
+    const outsideB = join(scratch, 'symlink-outside-b');
+    await writeFile(outsideB, '#!/bin/sh\n', { mode: 0o755 });
+    await symlink(outsideB, join(GIT_DIR(b.work), 'hooks', 'pre-push'));
+    const rb = apply(b.work);
+    expect(rb.status).not.toBe(0);
+    expect(rb.stderr).toContain('symlink');
+    expect(await readFile(outsideB, 'utf8')).toBe('#!/bin/sh\n');
+  }, 30000);
+
+  it('resets URL-scoped and worktree credential helpers, and --check fails while any non-empty helper remains', () => {
+    const { work } = makeRepo('url-creds');
+    git(work, ['config', '--local', 'credential.https://example.com.helper', 'store']);
+    git(work, ['config', 'extensions.worktreeConfig', 'true']);
+    git(work, ['config', '--worktree', 'credential.http://other.example.helper', 'cache']);
+
+    expect(apply(work).status).toBe(0);
+    expect(
+      git(work, ['config', '--local', '--get-all', 'credential.https://example.com.helper']).status,
+    ).not.toBe(0);
+    expect(
+      git(work, ['config', '--worktree', '--get-all', 'credential.http://other.example.helper'])
+        .status,
+    ).not.toBe(0);
+    expect(check([work]).status).toBe(0);
+
+    git(work, ['config', '--local', 'credential.https://example.com.helper', 'store']);
+    const result = check([work]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('credential');
+  }, 30000);
+
+  it('fully skips a repo with a foreign pre-push hook: its credential.helper is left untouched', async () => {
+    const { work } = makeRepo('foreign-full-skip');
+    git(work, ['config', '--local', 'credential.helper', 'store']);
+    await writeFile(join(GIT_DIR(work), 'hooks', 'pre-push'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+
+    const result = apply(work);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain('skip');
+    expect(git(work, ['config', '--local', '--get-all', 'credential.helper']).stdout.trim()).toBe(
+      'store',
+    );
+    expect(check([work]).status).not.toBe(0);
+  }, 30000);
+
+  it('canonicalises aliased core.hooksPath so a self-chain is refused instead of created', () => {
+    const { work } = makeRepo('alias-self');
+    git(work, ['config', 'core.hooksPath', './.git/sdlc-guard-hooks']);
+    const r1 = apply(work);
+    expect(r1.status).not.toBe(0);
+    expect(r1.stderr).toContain('recoverable');
+    expect(existsSync(join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-push'))).toBe(false);
+
+    const abs = makeRepo('alias-abs');
+    git(abs.work, ['config', 'core.hooksPath', join(abs.work, '.git', 'sdlc-guard-hooks')]);
+    const r2 = apply(abs.work);
+    expect(r2.status).not.toBe(0);
+    expect(existsSync(join(GIT_DIR(abs.work), 'sdlc-guard-hooks', 'pre-push'))).toBe(false);
+  }, 30000);
+
+  it('recovers the original hooks when core.hooksPath is a non-canonical alias of the guard dir', async () => {
+    const { work } = makeRepo('alias-recover');
+    const marker = join(scratch, 'alias-recover-marker');
+    await mkdir(join(work, '.husky/_'), { recursive: true });
+    await writeFile(join(work, '.husky/_', 'pre-push'), `#!/bin/sh\necho ran > "${marker}"\n`, {
+      mode: 0o755,
+    });
+    git(work, ['config', 'core.hooksPath', '.husky/_']);
+    expect(apply(work).status).toBe(0);
+
+    git(work, ['config', 'core.hooksPath', './.git/sdlc-guard-hooks']);
+    expect(apply(work).status).toBe(0);
+    expect(check([work]).status).toBe(0);
+
+    const container = push(work, containerEnv);
+    expect(container.status).toBe(0);
+    expect(existsSync(marker)).toBe(true);
+  }, 30000);
+
+  it('--check rejects a gutted guard hook that keeps only the marker line', async () => {
+    const { work } = makeRepo('gutted');
+    expect(apply(work).status).toBe(0);
+    const hookPath = join(GIT_DIR(work), 'hooks', 'pre-push');
+    const lines = (await readFile(hookPath, 'utf8')).split('\n');
+    await writeFile(hookPath, `${lines.slice(0, 2).join('\n')}\n`, { mode: 0o755 });
+
+    const result = check([work]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('modified');
+  }, 30000);
+
+  it('--check rejects a non-executable shim in the guard hooks dir', async () => {
+    const { work } = makeRepo('noexec-shim');
+    await mkdir(join(work, '.husky/_'), { recursive: true });
+    await writeFile(join(work, '.husky/_', 'pre-commit'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    git(work, ['config', 'core.hooksPath', '.husky/_']);
+    expect(apply(work).status).toBe(0);
+    sh('chmod', ['-x', join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-commit')]);
+
+    const result = check([work]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('executable');
+  }, 30000);
+  it('apply is immune to inherited GIT_COMMON_DIR and GIT_CONFIG_COUNT overrides', async () => {
+    const { work } = makeRepo('env-common-dir');
+    const other = join(scratch, 'other-common');
+    sh('git', ['init', '-q', other]);
+    await writeFile(join(other, '.git', 'config'), '[credential]\n\thelper = store\n');
+
+    const result = sh('bash', [guard, work], {
+      env: {
+        ...hostEnv,
+        GIT_COMMON_DIR: join(other, '.git'),
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'core.hooksPath',
+        GIT_CONFIG_VALUE_0: '.husky/_',
+      },
+    });
+
+    expect(result.status).toBe(0);
+    expect(check([work]).status).toBe(0);
+    expect(git(other, ['config', '--local', '--get-all', 'credential.helper']).stdout.trim()).toBe(
+      'store',
+    );
+  }, 30000);
+
+  it('prunes orphaned shims from the guard hooks dir on re-apply', async () => {
+    const { work } = makeRepo('prune-shims');
+    await mkdir(join(work, '.husky/_'), { recursive: true });
+    await writeFile(join(work, '.husky/_', 'pre-commit'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    git(work, ['config', 'core.hooksPath', '.husky/_']);
+    expect(apply(work).status).toBe(0);
+    expect(existsSync(join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-commit'))).toBe(true);
+
+    await rm(join(work, '.husky/_', 'pre-commit'));
+    expect(apply(work).status).toBe(0);
+
+    expect(existsSync(join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-commit'))).toBe(false);
+    expect(check([work]).status).toBe(0);
   }, 30000);
 });

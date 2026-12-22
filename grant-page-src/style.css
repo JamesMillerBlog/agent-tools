@@ -146,6 +146,36 @@ h2 {
   word-break: break-word;
 }
 .pr.refused { border-color: var(--error); }
+.pr.already-granted {
+  border-color: var(--primary);
+  background: var(--surface-low);
+}
+.pr.already-granted .checks li {
+  background: var(--surface);
+}
+.grant-badge {
+  display: inline-block;
+  margin: .25rem 0 0;
+  padding: .1875rem .5rem;
+  border-radius: 9999px;
+  font-size: .75rem;
+  font-weight: 750;
+  letter-spacing: .02em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.already-granted-badge {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.waiting-badge {
+  background: var(--surface-low);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+.grant-already-detail {
+  color: var(--primary);
+}
 
 /* Summary card (contract page) */
 .summary-card {

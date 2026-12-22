@@ -1086,3 +1086,283 @@ test("REQ-GRD-6 mobile friendly viewport meta, responsive media query, wrapping 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+// --- JAM-373: REQ-GVP-1 & REQ-GVP-2 grant page already-granted display & newest check run ---
+
+test("REQ-GVP-1 grant page shows Already granted for validly granted current heads and Waiting for others via Worker endpoint only", async () => {
+  const { createApp } = await import("../grant-page-src/grant.js");
+  const { buildChallenge, toBase64Url } = await import(
+    "../grant-page-src/challenge.js"
+  );
+  const repo = "JamesMillerBlog/agent-tools";
+  const sha20 = "1".repeat(40);
+  const sha21 = "2".repeat(40);
+  const sha22 = "3".repeat(40);
+  const oldSha22 = "9".repeat(40);
+  const nowMs = Date.parse("2026-12-22T15:00:00Z");
+  const grantedAt = "2026-12-22T14:30:00Z";
+  const validExp = "2026-12-23T13:30:00Z";
+  const requestedUrls = [];
+
+  const doc = makeFakeDoc();
+  let capturedChallenge = null;
+  const app = createApp({
+    document: doc,
+    now: () => nowMs,
+    config: {
+      origin,
+      rpId: "grant.jamesmiller.blog",
+      allowedRepos: [repo],
+      apiBase: "/api/github",
+      relayUrl: "",
+    },
+    location: {
+      origin,
+      search: `?pr=${encodeURIComponent(`${repo}#20`)}&pr=${encodeURIComponent(`${repo}#21`)}&pr=${encodeURIComponent(`${repo}#22`)}`,
+      hash: "",
+    },
+    credentials: {
+      get: async (opts) => {
+        capturedChallenge = toBase64Url(new Uint8Array(opts.publicKey.challenge));
+        throw Object.assign(new Error("cancelled"), { name: "NotAllowedError" });
+      },
+    },
+    fetch: async (url) => {
+      requestedUrls.push(String(url));
+      if (url.endsWith("/pulls/20")) {
+        return {
+          ok: true,
+          json: async () => ({ title: "Granted PR", state: "open", draft: false, head: { sha: sha20 } }),
+        };
+      }
+      if (url.endsWith("/pulls/21")) {
+        return {
+          ok: true,
+          json: async () => ({ title: "Waiting PR", state: "open", draft: false, head: { sha: sha21 } }),
+        };
+      }
+      if (url.endsWith("/pulls/22")) {
+        return {
+          ok: true,
+          json: async () => ({ title: "Stale Grant PR", state: "open", draft: false, head: { sha: sha22 } }),
+        };
+      }
+      if (url.endsWith("/pulls/20/grant-status")) {
+        return {
+          ok: true,
+          json: async () => ({
+            state: "already_granted",
+            headSha: sha20,
+            grantedAt,
+            exp: validExp,
+            author: "sdlc-grant-relay[bot]",
+          }),
+        };
+      }
+      if (url.endsWith("/pulls/21/grant-status")) {
+        return {
+          ok: true,
+          json: async () => ({ state: "not_granted", headSha: sha21 }),
+        };
+      }
+      if (url.endsWith("/pulls/22/grant-status")) {
+        return {
+          ok: true,
+          json: async () => ({
+            state: "stale_head",
+            headSha: sha22,
+            grantedHeadSha: oldSha22,
+          }),
+        };
+      }
+      if (url.includes("/check-runs")) {
+        return { ok: true, json: async () => ({ check_runs: [] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  await app.start();
+
+  // Browser never calls api.github.com directly
+  assert.ok(requestedUrls.length > 0);
+  for (const u of requestedUrls) {
+    assert.doesNotMatch(u, /api\.github\.com/i, `browser must not call GitHub directly: ${u}`);
+    assert.match(u, /^\/api\/github\//, `expected Worker endpoint URL: ${u}`);
+  }
+  assert.ok(requestedUrls.some((u) => u.endsWith("/pulls/20/grant-status")));
+  assert.ok(requestedUrls.some((u) => u.endsWith("/pulls/21/grant-status")));
+  assert.ok(requestedUrls.some((u) => u.endsWith("/pulls/22/grant-status")));
+
+  const cards = doc.byId.list.children;
+  assert.equal(cards.length, 3);
+
+  // Card 20: Already granted
+  assert.ok(cards[0].className.split(/\s+/).includes("already-granted"));
+  assert.match(cards[0].textContent, /Already granted/);
+  assert.ok(cards[0].textContent.includes(sha20.slice(0, 7)));
+  assert.ok(cards[0].textContent.includes("2026-12-22 14:30 UTC"));
+  assert.ok(cards[0].textContent.includes("2026-12-23 13:30 UTC"));
+
+  // Card 21: Waiting
+  assert.ok(!cards[1].className.split(/\s+/).includes("already-granted"));
+  assert.match(cards[1].textContent, /Waiting/);
+
+  // Card 22: Stale head warning, still signable
+  assert.ok(!cards[2].className.split(/\s+/).includes("already-granted"));
+  assert.ok(cards[2].textContent.includes(oldSha22.slice(0, 7)));
+  assert.match(cards[2].textContent, /is void/i);
+
+  // Mixed batch button text
+  assert.equal(doc.byId.sign.hidden, false);
+  assert.equal(doc.byId.sign.textContent, "Approve 2 ungranted PR(s)");
+
+  // Sign challenge excludes PR #20 (only #21 and #22)
+  await app.sign();
+  const expectedExp = "2026-12-23T14:00:00Z";
+  const expectedChallenge = await buildChallenge(
+    [
+      { repo, pr: 21, sha: sha21 },
+      { repo, pr: 22, sha: sha22 },
+    ],
+    expectedExp,
+  );
+  assert.equal(capturedChallenge, expectedChallenge);
+
+  // All-granted batch hides Sign button and never invokes credentials.get()
+  const allDoc = makeFakeDoc();
+  let signCalled = false;
+  const allApp = createApp({
+    document: allDoc,
+    now: () => nowMs,
+    config: {
+      origin,
+      rpId: "grant.jamesmiller.blog",
+      allowedRepos: [repo],
+      apiBase: "/api/github",
+      relayUrl: "",
+    },
+    location: { origin, search: `?pr=${encodeURIComponent(`${repo}#20`)}`, hash: "" },
+    credentials: {
+      get: async () => {
+        signCalled = true;
+        throw new Error("should not be called");
+      },
+    },
+    fetch: async (url) => {
+      if (url.endsWith("/pulls/20")) {
+        return {
+          ok: true,
+          json: async () => ({ title: "Granted PR", state: "open", draft: false, head: { sha: sha20 } }),
+        };
+      }
+      if (url.endsWith("/pulls/20/grant-status")) {
+        return {
+          ok: true,
+          json: async () => ({ state: "already_granted", headSha: sha20, grantedAt, exp: validExp }),
+        };
+      }
+      return { ok: true, json: async () => ({ check_runs: [] }) };
+    },
+  });
+  await allApp.start();
+  assert.equal(allDoc.byId.sign.hidden, true);
+  assert.match(allDoc.byId.status.textContent, /already have a valid grant/i);
+  await allApp.sign();
+  assert.equal(signCalled, false);
+
+  // Safe degradation when Worker endpoint is absent (404): never claims Already granted
+  const absentDoc = makeFakeDoc();
+  const absentApp = createApp({
+    document: absentDoc,
+    now: () => nowMs,
+    config: {
+      origin,
+      rpId: "grant.jamesmiller.blog",
+      allowedRepos: [repo],
+      apiBase: "/api/github",
+      relayUrl: "",
+    },
+    location: { origin, search: `?pr=${encodeURIComponent(`${repo}#21`)}`, hash: "" },
+    credentials: { get: async () => { throw new Error("unused"); } },
+    fetch: async (url) => {
+      if (url.endsWith("/pulls/21")) {
+        return {
+          ok: true,
+          json: async () => ({ title: "Waiting PR", state: "open", draft: false, head: { sha: sha21 } }),
+        };
+      }
+      if (url.endsWith("/grant-status")) {
+        return { ok: false, status: 404, json: async () => ({ error: "not_found" }) };
+      }
+      return { ok: true, json: async () => ({ check_runs: [] }) };
+    },
+  });
+  await absentApp.start();
+  assert.doesNotMatch(absentDoc.byId.list.textContent, /Already granted/i);
+  assert.match(absentDoc.byId.list.textContent, /Waiting/);
+  assert.equal(absentDoc.byId.sign.hidden, false);
+});
+
+test("REQ-GVP-2 merge grant page shows only the newest run per check name including failure and success on one head", async () => {
+  const { createApp } = await import("../grant-page-src/grant.js");
+  const repo = "JamesMillerBlog/agent-tools";
+  const sha = "c".repeat(40);
+  const doc = makeFakeDoc();
+  const app = createApp({
+    document: doc,
+    now: () => Date.parse("2026-12-22T15:00:00Z"),
+    config: {
+      origin,
+      rpId: "grant.jamesmiller.blog",
+      allowedRepos: [repo],
+      apiBase: "/api/github",
+      relayUrl: "",
+    },
+    location: { origin, search: `?pr=${encodeURIComponent(`${repo}#30`)}`, hash: "" },
+    credentials: { get: async () => { throw new Error("unused"); } },
+    fetch: async (url) => {
+      if (url.endsWith("/pulls/30")) {
+        return {
+          ok: true,
+          json: async () => ({ title: "Duplicate checks PR", state: "open", draft: false, head: { sha } }),
+        };
+      }
+      if (url.includes("/check-runs")) {
+        return {
+          ok: true,
+          json: async () => ({
+            check_runs: [
+              // Newer success appears BEFORE older failure to prove ordering is by time/id, not array order.
+              { id: 2, name: "sdlc / gate", status: "completed", conclusion: "success", completed_at: "2026-12-22T10:05:00Z" },
+              { id: 1, name: "sdlc / gate", status: "completed", conclusion: "failure", completed_at: "2026-12-22T10:00:00Z" },
+              // Older success followed by newer failure.
+              { id: 3, name: "test", status: "completed", conclusion: "success", completed_at: "2026-12-22T10:01:00Z" },
+              { id: 4, name: "test", status: "completed", conclusion: "failure", completed_at: "2026-12-22T10:06:00Z" },
+              // Tie timestamp: higher id wins; empty conclusion falls back to status.
+              { id: 5, name: "sdlc / grant-valid", status: "completed", conclusion: "failure", completed_at: "2026-12-22T10:07:00Z" },
+              { id: 6, name: "sdlc / grant-valid", status: "in_progress", conclusion: "", started_at: "2026-12-22T10:07:00Z" },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith("/grant-status")) {
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  await app.start();
+
+  const checkList = [...doc.byId.list.descendants()].find(
+    (d) => d.tag === "ul" && d.className.split(/\s+/).includes("checks"),
+  );
+  assert.ok(checkList, "checks list missing");
+  assert.deepEqual(
+    checkList.children.map((li) => li.textContent),
+    [
+      "sdlc / gate: success",
+      "test: failure",
+      "sdlc / grant-valid: in_progress",
+    ],
+  );
+});

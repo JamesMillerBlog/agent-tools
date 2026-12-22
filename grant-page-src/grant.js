@@ -101,7 +101,7 @@ export function latestCheckRuns(rawRuns) {
   const runs = Array.isArray(rawRuns) ? rawRuns : [];
   const hasOrdering = runs.some(r => checkRunTime(r) !== null || checkRunId(r) !== null);
   if (!hasOrdering) {
-    return runs.map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion ?? r?.status ?? 'unknown') }));
+    return runs.map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion || r?.status || 'unknown') }));
   }
   const byName = new Map();
   runs.forEach((r, idx) => {
@@ -110,10 +110,48 @@ export function latestCheckRuns(rawRuns) {
     const id = checkRunId(r) ?? -Infinity;
     const prev = byName.get(name);
     if (!prev || time > prev.time || (time === prev.time && id > prev.id) || (time === prev.time && id === prev.id && idx > prev.idx)) {
-      byName.set(name, { name, result: String(r?.conclusion ?? r?.status ?? 'unknown'), time, id, idx });
+      byName.set(name, { name, result: String(r?.conclusion || r?.status || 'unknown'), time, id, idx });
     }
   });
   return [...byName.values()].map(({ name, result }) => ({ name, result }));
+}
+
+function isWorkerApiBase(apiBase, pageOrigin) {
+  if (typeof apiBase !== 'string' || !apiBase) return false;
+  if (apiBase.startsWith('/')) return true;
+  try {
+    const u = new URL(apiBase);
+    return u.hostname !== 'api.github.com' && u.origin === pageOrigin;
+  } catch {
+    return false;
+  }
+}
+
+function formatUtc(iso) {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return String(iso ?? '');
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
+}
+
+function formatTimestamp(iso) {
+  const utc = formatUtc(iso);
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return utc;
+  try {
+    const local = new Intl.DateTimeFormat(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    }).format(new Date(ms));
+    return `${utc} (${local})`;
+  } catch {
+    return utc;
+  }
 }
 
 export function createApp({ document, fetch, credentials, config: cfg = config, now = () => Date.now(), location, win = {}, navigate = url => win.location.assign(url) }) {
@@ -138,8 +176,37 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     return pull;
   }
 
+  async function loadGrantStatus(ref, expectedSha) {
+    if (!isWorkerApiBase(cfg.apiBase, location?.origin)) return { state: 'not_granted' };
+    try {
+      const data = await getJson(`${cfg.apiBase}/repos/${ref.repo}/pulls/${ref.pr}/grant-status`);
+      if (data?.state === 'already_granted') {
+        const shaOk = typeof data.headSha === 'string' && SHA40.test(data.headSha) && data.headSha === expectedSha;
+        const expMs = data.exp ? Date.parse(data.exp) : null;
+        const expOk = expMs === null || (Number.isFinite(expMs) && expMs > now());
+        if (shaOk && expOk) {
+          return {
+            state: 'already_granted',
+            headSha: data.headSha,
+            grantedAt: typeof data.grantedAt === 'string' ? data.grantedAt : '',
+            exp: typeof data.exp === 'string' ? data.exp : '',
+            author: typeof data.author === 'string' ? data.author : '',
+          };
+        }
+        return { state: 'not_granted' };
+      }
+      if (data?.state === 'stale_head' && typeof data.grantedHeadSha === 'string' && SHA40.test(data.grantedHeadSha)) {
+        return { state: 'stale_head', grantedHeadSha: data.grantedHeadSha };
+      }
+      if (data?.state === 'expired' && typeof data.exp === 'string') {
+        return { state: 'expired', exp: data.exp };
+      }
+    } catch { /* degrade safely: never claim granted when endpoint is absent or fails */ }
+    return { state: 'not_granted' };
+  }
+
   async function loadItem(ref) {
-    const item = { ...ref, title: '', url: safePrUrl(ref.repo, ref.pr), sha: '', state: '', draft: false, checks: [], refused: null };
+    const item = { ...ref, title: '', url: safePrUrl(ref.repo, ref.pr), sha: '', state: '', draft: false, checks: [], refused: null, grantStatus: { state: 'not_granted' } };
     if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
     let pull;
     try { pull = await fetchHead(ref); } catch { item.refused = 'Could not load this pull request.'; return item; }
@@ -156,6 +223,7 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
         const runs = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${item.sha}/check-runs?per_page=100`);
         item.checks = latestCheckRuns(runs?.check_runs);
       } catch { item.checksError = true; }
+      if (!item.refused) item.grantStatus = await loadGrantStatus(ref, item.sha);
     }
     return item;
   }
@@ -164,7 +232,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     const list = $('list');
     list.textContent = '';
     for (const it of state.items) {
-      const card = el('section', undefined, it.refused ? 'pr refused' : 'pr');
+      const gs = it.grantStatus?.state ?? 'not_granted';
+      const isGranted = !it.refused && gs === 'already_granted';
+      const card = el('section', undefined, it.refused ? 'pr refused' : isGranted ? 'pr already-granted' : 'pr');
       card.append(el('h2', it.title || '(no title)'));
       const refLine = el('p', undefined, 'ref');
       const link = el('a', `${it.repo} #${it.pr}`, 'pr-link');
@@ -174,7 +244,26 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
       refLine.append(link);
       card.append(refLine);
       if (it.sha) card.append(el('p', it.sha, 'sha'));
-      card.append(el('p', it.refused ? `REFUSED: ${it.refused}` : `State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
+      if (it.refused) {
+        card.append(el('p', `REFUSED: ${it.refused}`, 'state'));
+      } else if (isGranted) {
+        card.append(el('span', 'Already granted', 'grant-badge already-granted-badge'));
+        const parts = [`Already granted for ${it.sha.slice(0, 7)}`];
+        if (it.grantStatus.grantedAt) parts.push(`granted ${formatTimestamp(it.grantStatus.grantedAt)}`);
+        if (it.grantStatus.exp) parts.push(`expires ${formatTimestamp(it.grantStatus.exp)}`);
+        let detail = parts.join(' — ');
+        if (it.grantStatus.author) detail += ` (posted by ${it.grantStatus.author}; signature is authority)`;
+        card.append(el('p', detail, 'state grant-already-detail'));
+      } else if (gs === 'stale_head') {
+        card.append(el('span', 'Waiting', 'grant-badge waiting-badge'));
+        card.append(el('p', `Grant for older head ${it.grantStatus.grantedHeadSha.slice(0, 7)} is void (current head is ${it.sha.slice(0, 7)}). Waiting for grant.`, 'state'));
+      } else if (gs === 'expired') {
+        card.append(el('span', 'Waiting', 'grant-badge waiting-badge'));
+        card.append(el('p', `Previous grant expired at ${formatTimestamp(it.grantStatus.exp)}. Waiting for grant.`, 'state'));
+      } else {
+        card.append(el('span', 'Waiting', 'grant-badge waiting-badge'));
+        card.append(el('p', `Waiting for grant. State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
+      }
       const ul = el('ul', undefined, 'checks');
       if (it.checksError) ul.append(el('li', 'Checks could not be loaded.'));
       else if (!it.checks.length && it.sha) ul.append(el('li', 'No checks reported.'));
@@ -188,10 +277,12 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
       card.append(ul);
       list.append(card);
     }
-    const grantable = state.items.filter(i => !i.refused);
+    const grantable = state.items.filter(i => !i.refused && i.grantStatus?.state !== 'already_granted');
+    const alreadyCount = state.items.filter(i => !i.refused && i.grantStatus?.state === 'already_granted').length;
     const btn = $('sign');
     btn.hidden = grantable.length === 0 || !!state.fatal;
     btn.disabled = state.busy;
+    btn.textContent = alreadyCount > 0 ? `Approve ${grantable.length} ungranted PR(s)` : 'Approve with passkey';
     if (state.request) $('exp').textContent = grantable.length ? `Grant expires ${state.request.exp} (at most 24 hours from now).${state.request.returnIgnored ? ' The return address was not a local receiver and is ignored; you will copy the grant line instead.' : ''}` : '';
     else $('exp').textContent = grantable.length ? `Grant expires ${isoSeconds(now() + EXP_MS)} (23 hours from now, at most 24 hours).` : '';
   }
@@ -217,25 +308,33 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
         if (!it.refused && it.sha !== it.expectedSha) it.refused = `Head commit is ${it.sha.slice(0, 7)}, not the requested ${it.expectedSha.slice(0, 7)}.`;
       }
       if (state.items.some(i => i.refused)) state.fatal = 'At least one pull request cannot be approved as requested. Nothing can be signed.';
+      else if (state.items.some(i => i.grantStatus?.state === 'already_granted')) state.fatal = 'At least one pull request already has a valid grant for its current head. Nothing can be signed.';
     }
     render();
     if (state.fatal) { status(state.fatal, 'error'); return; }
-    const n = state.items.filter(i => !i.refused).length;
-    status(n ? `${n} of ${state.items.length} pull request(s) can be approved.` : 'Nothing can be approved.', n ? '' : 'error');
+    const n = state.items.filter(i => !i.refused && i.grantStatus?.state !== 'already_granted').length;
+    const alreadyCount = state.items.filter(i => !i.refused && i.grantStatus?.state === 'already_granted').length;
+    if (n === 0 && alreadyCount > 0) status('All pull requests already have a valid grant for their current head.');
+    else status(n ? `${n} of ${state.items.length} pull request(s) can be approved.` : 'Nothing can be approved.', n ? '' : 'error');
   }
 
   async function sign() {
     if (state.busy || state.fatal) return;
     state.busy = true; render();
     try {
-      const grantable = state.items.filter(i => !i.refused);
+      const grantable = state.items.filter(i => !i.refused && i.grantStatus?.state !== 'already_granted');
       if (!grantable.length) return;
       // Re-fetch heads right before signing. Any change aborts: nothing is signed.
       let changed = false;
       for (const it of grantable) {
         let pull;
         try { pull = await fetchHead(it); } catch { changed = true; continue; }
-        if (pull?.head?.sha !== it.sha || pull?.state !== 'open' || pull?.draft === true || pull?.merged === true) changed = true;
+        if (pull?.head?.sha !== it.sha || pull?.state !== 'open' || pull?.draft === true || pull?.merged === true) {
+          changed = true;
+          continue;
+        }
+        const latestStatus = await loadGrantStatus(it, it.sha);
+        if (latestStatus.state === 'already_granted') changed = true;
       }
       if (changed) {
         state.busy = false;

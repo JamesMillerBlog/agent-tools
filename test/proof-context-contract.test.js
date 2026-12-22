@@ -573,6 +573,7 @@ describe("recipe create contract provisioning wiring", () => {
         Ports: { "22/tcp": [{ HostIp: "127.0.0.1", HostPort: "49152" }] },
       },
     };
+    let exists = false;
     const processRunner = vi.fn(async (command, args, input) => {
       if (command === "/usr/bin/security" && args.includes("sdlc-attest-ca"))
         return ca.privatePem;
@@ -589,9 +590,12 @@ describe("recipe create contract provisioning wiring", () => {
       if (args[0] === "image" && args.at(-1)?.includes("RepoDigests"))
         return JSON.stringify(repoDigests);
       if (args[0] === "image") return '["/usr/local/bin/sdlc-entrypoint"]';
-      if (args[0] === "run") return CONTAINER_ID;
+      if (args[0] === "run") {
+        exists = true;
+        return CONTAINER_ID;
+      }
       if (args[0] === "inspect") return JSON.stringify([info]);
-      if (args[0] === "ps") return CONTAINER_ID;
+      if (args[0] === "ps") return exists ? CONTAINER_ID : "";
       if (args[0] === "exec" && args.includes("cat"))
         return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIcont";
       return "28.1.1";
@@ -614,10 +618,11 @@ describe("recipe create contract provisioning wiring", () => {
     return {
       env,
       deps: {
+        platform: "darwin",
         processRunner,
+        spawnWatcher: vi.fn(),
         mint: async () => ({ token: "ghs_mock", expiresAt: EXP }),
         provisionContractProofContext,
-        watcher: () => {},
         delay: async () => {},
       },
       provisionContractProofContext,

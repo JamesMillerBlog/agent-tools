@@ -81,6 +81,84 @@ false`. `probe` verifies, by metadata only, that the credential appears nowhere
 but that tmpfs: not in image layers, outside tmpfs, any process env, `docker
 inspect`, or logs. Until James decides, no code path writes it.
 
+### Claude CLI installation and `orcad` availability (JAM-349, item 104)
+
+`keith-computer` stays on the shared pinned SDLC image (`image.lock` untouched;
+no new image layer; `sdlc-computer` and `authtest-computer` untouched). Because
+runtime egress forbids `registry.npmjs.org` and `downloads.claude.ai`, the host
+(`bin/container-computer.mjs` via `bin/lib/keith-claude.mjs`) installs a
+**version-pinned, SHA-256-verified** native Linux `claude` binary from a Mac
+host build cache into a root-owned, read-only path inside `keith-computer`:
+
+- **Pinned release:** Claude Code `2.1.355` (commit
+  `19164ba72eec79de40fc30ae8e6ecc23bb2584a9`, built `2026-12-22T02:55:04Z`,
+  `manifest.json` SHA-256
+  `88e9186ee342ce39770241ec698eaeaf13abe579e1c558c40babab834dbb7663`):
+  - `linux-arm64`: SHA-256 `9122e782be1afe2477fc686d38ef821670a92d5a9ae1b7a24835bf924b4d9947` (`350545480` bytes)
+  - `linux-x64`: SHA-256 `74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2` (`326361776` bytes)
+- **Provenance, host cache, and atomic install:** Artifacts originate from
+  Anthropic's official release CDN
+  (`https://downloads.claude.ai/claude-code-releases/{version}/{platform}/claude`)
+  alongside `{version}/manifest.json` and detached `{version}/manifest.json.sig`
+  (signing key fingerprint `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`).
+  Downloads run only on the Mac host with `--proto =https --tlsv1.2 --max-filesize <size>`
+  (no redirects), staged via `mkdtemp` inside the `0700` cache directory
+  `${XDG_CACHE_HOME:-~/.cache}/sdlc/claude/<version>/<platform>/`, verified via
+  `lstat` (regular file, no symlinks, exact byte size) and streaming SHA-256, and
+  stored with mode `0600` (never executable on the Mac). On install/restart, the
+  installer skips re-copying when the container already holds the matching
+  version and SHA-256. Otherwise it stages the file in a root-only `0700`
+  directory inside the container, re-verifies exact size and `sha256sum` inside
+  the container (eliminating host verify-to-copy TOCTOU), sets `root:root` /
+  `0755`, and atomically moves it into place. The container never fetches
+  binaries at runtime.
+- **Container layout (read-only for `agent`, uid 1001):**
+  - `/opt/keith-tools/` (`root:root`, `0755`)
+  - `/opt/keith-tools/libexec/claude` (`root:root`, `0755`) — native binary
+  - `/opt/keith-tools/version` (`root:root`, `0644`) — pinned version string
+  - `/opt/keith-tools/bin/claude` (`root:root`, `0755`) — POSIX launcher that sets
+    `CLAUDE_CONFIG_DIR=/run/sdlc/claude`, `DISABLE_AUTOUPDATER=1`,
+    `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`,
+    `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, reads
+    `/run/sdlc/claude/oauth-token` into `CLAUDE_CODE_OAUTH_TOKEN` **only** for
+    the exec'd `/opt/keith-tools/libexec/claude` child process, and execs it.
+  - `/opt/sdlc-orca/keith-tools-path` (`root:root`, `0644`) — keith-only flag.
+- **Setup-token auth boundary (supersedes `apiKeyHelper` and shared OAuth JSON):**
+  The container gets its **own** long-lived token from `claude setup-token`,
+  piped over stdin via `bin/keith-inject-credential.mjs` into tmpfs
+  `/run/sdlc/claude/oauth-token` (dir `0700`, file `0400`, uid `1001`, tmpfs
+  verified; old OAuth JSON blobs starting with `{` are refused). Nothing is
+  written to `/run/sdlc/claude-credential` or `.credentials.json`. No refresh
+  path exists, so the shared Mac OAuth credential is never touched or rotated.
+  `CLAUDE_CONFIG_DIR=/run/sdlc/claude` keeps sessions and transcripts on tmpfs.
+  `computer-supervisor.mjs` strips `CLAUDE_CODE_OAUTH_TOKEN` and
+  `ANTHROPIC_API_KEY` from `orcad`'s env; `keith-observe.mjs` skips
+  `CLAUDE_CODE_OAUTH_TOKEN` in `/proc/<pid>/environ` **only** when
+  `/proc/<pid>/exe` is `/opt/keith-tools/libexec/claude` (while still scanning
+  every process's `cmdline`, including Claude's).
+- **`orcad` PATH and env wiring (keith-only):** When
+  `/opt/sdlc-orca/keith-tools-path` exists, `computer-supervisor.mjs` creates
+  `/run/sdlc/claude` (`0700`), prepends `/opt/keith-tools/bin` to `orcad`'s
+  `PATH`, and sets `CLAUDE_CONFIG_DIR=/run/sdlc/claude`, `DISABLE_AUTOUPDATER=1`,
+  `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`, and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. `sdlc-computer` and
+  `authtest-computer` never receive `/opt/keith-tools/` or the flag file.
+- **Observability:** `plan` reports `claudeCli` metadata. `probe` and
+  `keith-observe.mjs` always emit `claudeCli`, check every directory and file
+  with `lstatSync` (no symlinks, `root:root`, no group/other write), require
+  `ro(/opt/sdlc-orca/keith-tools-path)` for `onOrcadPath`, enforce
+  `version === CLAUDE_VERSION`, and validate `/run/sdlc/claude` (exact `0700`
+  tmpfs dir, `oauth-token` `0400` regular file, allowlisted runtime entries,
+  no symlinks, no `.credentials.json`). `status` surfaces probe errors rather
+  than swallowing them.
+- **Egress unchanged:** Exact list remains `api.anthropic.com`,
+  `api.github.com`, `api.linear.app`, `github.com`, `login.onorca.dev`,
+  `www.onorca.dev` on TCP 443.
+- **Rollback caveat:** Running `bin/container-computer.mjs --name keith-computer restart`
+  re-installs `/opt/keith-tools` and `/opt/sdlc-orca/keith-tools-path`. To roll
+  back, remove both paths inside `keith-computer` and run `docker restart`
+  directly (or revert the commit first).
+
 ### Orca auth tmpfs guard (JAM-349)
 
 When `orcad` restarts inside `computer-supervisor.mjs`, Orca rewrites

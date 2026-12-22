@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // OPERATOR-RUN ONLY (JAM-358). Never called from create, restart, refresh or any lifecycle path.
-// Reads a Claude credential from STDIN (whatever command the operator pipes in) and writes it
-// to tmpfs /run/sdlc/claude-credential (mode 0400, uid 1001) in keith-computer over docker
-// exec stdin. This script does not read the Keychain, files, env or argv for the value, and
-// prints nothing about it.
+// Reads a Claude setup-token from STDIN (never an OAuth JSON blob) and writes it
+// to tmpfs /run/sdlc/claude/oauth-token (dir 0700, file 0400, uid 1001) in keith-computer
+// over docker exec stdin. This script does not read the Keychain, files, env or argv for
+// the value, and prints nothing about it.
 //   <operator command that prints the credential> | node bin/keith-inject-credential.mjs
 import { injectClaudeCredential } from "./lib/keith-host.mjs";
 

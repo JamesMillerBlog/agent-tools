@@ -4,13 +4,24 @@
 // are metadata only (names, paths, modes, fs types), never values.
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  CLAUDE_BIN_DIR,
+  CLAUDE_BIN_PATH,
+  CLAUDE_BINARY_PATH,
+  CLAUDE_INSTALL_DIR,
+  CLAUDE_LIBEXEC_DIR,
+  CLAUDE_VERSION,
+  CLAUDE_VERSION_PATH,
+  KEITH_TOOLS_PATH_FLAG,
+} from "./keith-claude.mjs";
 
 export const REPO = "JamesMillerBlog/agent-tools";
 export const SDLC_NAME = "sdlc-computer";
 export const KEITH_NAME = "keith-computer";
 export const AUTHTEST_NAME = "authtest-computer";
 export const APP_TOKEN_PATH = "/run/sdlc/token";
-export const CLAUDE_CREDENTIAL_PATH = "/run/sdlc/claude-credential";
+export const CLAUDE_CONFIG_DIR = "/run/sdlc/claude";
+export const CLAUDE_CREDENTIAL_PATH = "/run/sdlc/claude/oauth-token";
 export const VAULT_TARGET = "/vault/agentic-sdlc";
 export const BOT_HOME_TARGET = "/home/agent/bot-home";
 export const AGENT_UID = 1001;
@@ -21,7 +32,6 @@ export const RUN_SDLC_ALLOWED = [
   "repo",
   "git-credential",
   "private-terms",
-  "claude-credential",
   ".claude-credential.delivery",
   "computer-ready",
   ".computer-ready",
@@ -30,6 +40,29 @@ export const RUN_SDLC_ALLOWED = [
   "attest.key",
   "attest.pub",
 ];
+// Exact top-level entries allowed inside tmpfs /run/sdlc/claude (CLAUDE_CONFIG_DIR).
+// Old .credentials.json is intentionally excluded (setup-token design uses oauth-token).
+export const CLAUDE_CONFIG_DIR_ALLOWED = Object.freeze([
+  "oauth-token",
+  ".claude.json",
+  "settings.json",
+  "settings.local.json",
+  "projects",
+  "sessions",
+  "session-env",
+  "todos",
+  "plans",
+  "cache",
+  "statsig",
+  "shell-snapshots",
+  "debug",
+  "file-history",
+  "telemetry",
+  "plugins",
+  "ide",
+  "backups",
+  "history.jsonl",
+]);
 export const FORBIDDEN_ENV_NAMES = [
   "GH_TOKEN",
   "GITHUB_TOKEN",
@@ -253,6 +286,23 @@ export function planComputer(input) {
         uid: AGENT_UID,
         implemented: false,
       },
+      claudeCli: {
+        installedPath: CLAUDE_INSTALL_DIR,
+        binDir: CLAUDE_BIN_DIR,
+        libexecDir: CLAUDE_LIBEXEC_DIR,
+        binPath: CLAUDE_BIN_PATH,
+        binaryPath: CLAUDE_BINARY_PATH,
+        versionPath: CLAUDE_VERSION_PATH,
+        version: CLAUDE_VERSION,
+        configDir: CLAUDE_CONFIG_DIR,
+        credentialsPath: CLAUDE_CREDENTIAL_PATH,
+        readOnlyForAgent: true,
+        pinned: true,
+        checksumVerified: true,
+        cacheSource: "host-build-cache",
+        credentialMode: "setup-token-wrapper-env",
+        detected: true,
+      },
       autoStartBot: false,
     },
   };
@@ -290,6 +340,33 @@ function isValidRunSdlcAuth(auth) {
   );
 }
 
+function isValidRunSdlcClaude(dir) {
+  if (!dir || typeof dir !== "object") return false;
+  if (
+    dir.exists !== true ||
+    dir.error === true ||
+    dir.readError === true ||
+    dir.isSymbolicLink === true ||
+    dir.isDirectory !== true ||
+    dir.fsType !== "tmpfs" ||
+    dir.mode !== 0o700 ||
+    dir.uid !== AGENT_UID ||
+    !Array.isArray(dir.entries)
+  )
+    return false;
+  for (const entry of dir.entries) {
+    if (!entry || typeof entry !== "object" || entry.error === true) return false;
+    if (!CLAUDE_CONFIG_DIR_ALLOWED.includes(entry.name)) return false;
+    if (entry.isSymbolicLink === true || entry.uid !== AGENT_UID) return false;
+    if (entry.name === "oauth-token") {
+      if (entry.isFile !== true || entry.mode !== 0o400) return false;
+    } else if ((entry.mode & 0o022) !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function evaluateCredentials(o) {
   const bad = (why) => refuse("CREDENTIAL_BOUNDARY", `Credential boundary violated: ${why}`);
   const t = o.appToken || {};
@@ -307,12 +384,14 @@ function evaluateCredentials(o) {
     return bad("capability sets not empty");
   if (o.keyringAvailable !== false) return bad("keyring available");
   const extra = (o.runSdlcEntries ?? []).filter(
-    (n) => !RUN_SDLC_ALLOWED.includes(n) && n !== "auth",
+    (n) => !RUN_SDLC_ALLOWED.includes(n) && n !== "auth" && n !== "claude",
   );
   if (!Array.isArray(o.runSdlcEntries) || extra.length)
     return bad(`unapproved credential file in /run/sdlc: ${extra.join(",") || "unobserved"}`);
   if (o.runSdlcEntries.includes("auth") && !isValidRunSdlcAuth(o.runSdlcAuth))
     return bad("invalid /run/sdlc/auth directory or entry metadata");
+  if (o.runSdlcEntries.includes("claude") && !isValidRunSdlcClaude(o.runSdlcClaude))
+    return bad("invalid /run/sdlc/claude directory or entry metadata");
   const names = (o.envNames || []).filter((n) => FORBIDDEN_ENV_NAMES.includes(n));
   if (names.length || !Array.isArray(o.envNames)) return bad(`ambient env name ${names.join(",") || "unobserved"}`);
   if (!Array.isArray(o.forbiddenPaths) || o.forbiddenPaths.length)
@@ -376,6 +455,38 @@ function evaluateEgress(input, o) {
   return { status: "PASS", hosts: expected, ports: [443] };
 }
 
+function evaluateClaudeCli(o) {
+  const c = o.claudeCli;
+  if (c === undefined) return undefined;
+  const bad = (why) => refuse("CLAUDE_CLI_BOUNDARY", `Claude CLI boundary violated: ${why}`);
+  if (!c || typeof c !== "object") return bad("invalid claudeCli metadata");
+  if (
+    c.installed !== true ||
+    c.detected !== true ||
+    c.path !== CLAUDE_BIN_PATH ||
+    c.binDir !== CLAUDE_BIN_DIR ||
+    c.libexecDir !== CLAUDE_LIBEXEC_DIR ||
+    c.binaryPath !== CLAUDE_BINARY_PATH ||
+    c.installDir !== CLAUDE_INSTALL_DIR ||
+    c.versionPath !== CLAUDE_VERSION_PATH ||
+    c.flagPath !== KEITH_TOOLS_PATH_FLAG ||
+    c.ownerUid !== 0 ||
+    c.readOnlyForAgent !== true ||
+    c.onOrcadPath !== true ||
+    c.version !== CLAUDE_VERSION
+  ) {
+    return bad("missing, writable by agent, wrong path, stale version, or absent from orcad PATH");
+  }
+  return {
+    status: "PASS",
+    detected: true,
+    path: CLAUDE_BIN_PATH,
+    readOnlyForAgent: true,
+    onOrcadPath: true,
+    version: c.version,
+  };
+}
+
 /** REQ-KEITH-02/03. First failure wins; all three sections must PASS. */
 export function evaluateProbe(input, observations) {
   const badRelay = relayRefusal(input);
@@ -386,7 +497,15 @@ export function evaluateProbe(input, observations) {
   if (mounts.exitCode) return mounts;
   const egress = evaluateEgress(input, observations);
   if (egress.exitCode) return egress;
-  return { exitCode: 0, credentials, mounts, egress };
+  const claudeCli = evaluateClaudeCli(observations);
+  if (claudeCli?.exitCode) return claudeCli;
+  return {
+    exitCode: 0,
+    credentials,
+    mounts,
+    egress,
+    ...(claudeCli ? { claudeCli } : {}),
+  };
 }
 
 /** One structured command per check. Never a shell string, never a credential. */

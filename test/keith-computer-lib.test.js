@@ -134,7 +134,7 @@ describe("Claude credential injection helper (operator-run, stdin to tmpfs)", ()
     expect(CLAUDE_WRITE).toMatch(/stat -f -c %T \/run\/sdlc.*tmpfs/);
     expect(CLAUDE_WRITE).toContain("chmod 0400");
     expect(CLAUDE_WRITE).toContain("chown 1001:1001");
-    expect(result).toEqual({ injected: true, path: "/run/sdlc/claude-credential", mode: "0400", uid: 1001 });
+    expect(result).toEqual({ injected: true, path: "/run/sdlc/claude/oauth-token", mode: "0400", uid: 1001 });
   });
   it("refuses another container and empty or short input without running docker", async () => {
     const execute = vi.fn();

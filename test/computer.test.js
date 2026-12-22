@@ -534,9 +534,16 @@ describe("restart rewrites profile-specific egress allowlist (JAM-349)", () => {
     const profile = profileFor("keith-computer");
     const kin = { relayHost: "relay.example.test" };
     const events = [];
-    await restart(state, baseDeps(events, profile, { kin }));
+    const installKeithClaude = vi.fn(async () => {
+      events.push({ op: "installKeithClaude" });
+    });
+    await restart(state, baseDeps(events, profile, { kin, installKeithClaude }));
 
     const restartIdx = events.findIndex((e) => e.cmd === "docker" && e.args[0] === "restart");
+    const claudeIdx = events.findIndex((e) => e.op === "installKeithClaude");
+    expect(claudeIdx).toBeGreaterThan(-1);
+    expect(claudeIdx).toBeLessThan(restartIdx);
+    expect(installKeithClaude).toHaveBeenCalledTimes(1);
     const egressIdx = events.findIndex(
       (e) => e.cmd === "docker" && e.args[0] === "exec" && e.args.join(" ").includes("/etc/sdlc/egress-allow"),
     );

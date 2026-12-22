@@ -197,17 +197,22 @@ export function defaultExecute({
 }
 
 // Mirrors SECRET_WRITE in src/commands/recipe.js: tmpfs-checked, atomic, stdin only.
+// Setup-token design (JAM-349): writes to /run/sdlc/claude/oauth-token (dir 0700, file 0400,
+// uid 1001, tmpfs verified).
 export const CLAUDE_WRITE =
-  'set -eu; umask 277; test "$(stat -f -c %T /run/sdlc)" = tmpfs; t=$(mktemp /run/sdlc/.claude.XXXXXX); trap \'rm -f "$t"\' EXIT; cat >"$t"; test -s "$t"; chmod 0400 "$t"; chown 1001:1001 "$t"; mv -f "$t" /run/sdlc/claude-credential; printf stdin >/run/sdlc/.claude-credential.delivery; chmod 0444 /run/sdlc/.claude-credential.delivery';
+  'set -eu; umask 077; test "$(stat -f -c %T /run/sdlc)" = tmpfs; install -d -o 1001 -g 1001 -m 700 /run/sdlc/claude; test "$(stat -f -c %T /run/sdlc/claude)" = tmpfs; t=$(mktemp /run/sdlc/claude/.oauth.XXXXXX); trap \'rm -f "$t"\' EXIT; cat >"$t"; test -s "$t"; chmod 0400 "$t"; chown 1001:1001 "$t"; mv -f "$t" /run/sdlc/claude/oauth-token; printf stdin >/run/sdlc/.claude-credential.delivery; chmod 0444 /run/sdlc/.claude-credential.delivery';
 
 /** Operator-invoked only; never called from create, restart or any lifecycle path.
- * `credential` is whatever the operator piped on stdin. Nothing is logged or returned of it. */
+ * `credential` is a long-lived setup-token piped on stdin (old OAuth JSON blobs refused).
+ * Nothing is logged or returned of it. */
 export async function injectClaudeCredential(credential, { container = profileFor(KEITH_NAME).container, execute = run } = {}) {
   if (container !== profileFor(KEITH_NAME).container) throw new Error("Refusing to inject outside keith-computer");
   if (typeof credential !== "string" || credential.trim().length < 8)
     throw new Error("Credential on stdin is empty or too short; nothing written");
+  if (credential.trimStart().startsWith("{"))
+    throw new Error("Refusing OAuth JSON blob; pipe a setup-token from `claude setup-token` instead");
   await execute("docker", ["exec", "-i", container, "sh", "-c", CLAUDE_WRITE, "write-claude"], credential);
-  return { injected: true, path: "/run/sdlc/claude-credential", mode: "0400", uid: AGENT_UID };
+  return { injected: true, path: "/run/sdlc/claude/oauth-token", mode: "0400", uid: AGENT_UID };
 }
 
 export { VAULT_TARGET };

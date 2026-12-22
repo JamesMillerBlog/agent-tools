@@ -124,7 +124,7 @@ function fixture() {
     envNames: [],
     keyringAvailable: false,
     claudeCredential: {
-      path: "/run/sdlc/claude-credential",
+      path: "/run/sdlc/claude/oauth-token",
       fsType: "tmpfs",
       mode: 0o400,
       uid: 1001,
@@ -293,7 +293,7 @@ describe("REQ-KEITH-01: independent computer planning", () => {
         kind: "claude",
         status: "approved-design-only",
         injection: "stdin-to-tmpfs",
-        path: "/run/sdlc/claude-credential",
+        path: "/run/sdlc/claude/oauth-token",
         mode: 0o400,
         uid: 1001,
         implemented: false,

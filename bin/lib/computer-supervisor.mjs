@@ -28,6 +28,22 @@ if (authGuardEnabled) {
   const { startAuthGuard } = await import("./keith-auth-guard.mjs");
   await startAuthGuard({ userData: "/home/agent/.local/share/orca-computer" });
 }
+// JAM-349: keith-computer only — prepend read-only /opt/keith-tools/bin to orcad PATH
+// and set CLAUDE_CONFIG_DIR + telemetry/auto-update-off env vars when flag file exists.
+// Absent on sdlc-computer and authtest-computer. CLAUDE_CODE_OAUTH_TOKEN and
+// ANTHROPIC_API_KEY are never passed to orcad (only the claude wrapper sets the token
+// for its exec'd child process).
+let keithToolsEnabled = false;
+try {
+  await access(`${root}/keith-tools-path`);
+  keithToolsEnabled = true;
+} catch {}
+if (keithToolsEnabled) {
+  await mkdir("/run/sdlc/claude", { recursive: true, mode: 0o700 });
+}
+const orcadPath = keithToolsEnabled
+  ? `/opt/keith-tools/bin:${process.env.PATH || "/usr/local/bin:/usr/bin:/bin"}`
+  : process.env.PATH;
 // Host loopback port the pairing offer advertises. Absent file = sdlc-computer's 17678;
 // keith-computer's install writes its own so the two never advertise the same port.
 let transportPort = "17678";
@@ -42,6 +58,26 @@ for (;;) {
   } catch {
     /* Leave untouched if cleanup fails; server startup reports its own error. */
   }
+  const orcadEnv = {
+    ...process.env,
+    ...(orcadPath !== undefined ? { PATH: orcadPath } : {}),
+    ...(keithToolsEnabled
+      ? {
+          CLAUDE_CONFIG_DIR: "/run/sdlc/claude",
+          DISABLE_AUTOUPDATER: "1",
+          DISABLE_TELEMETRY: "1",
+          DISABLE_ERROR_REPORTING: "1",
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        }
+      : {}),
+    // Entrypoint runs as root: HOME would otherwise be /root, unreadable by agent.
+    HOME: "/home/agent",
+    USER: "agent",
+    LOGNAME: "agent",
+    ORCA_USER_DATA: "/home/agent/.local/share/orca-computer",
+  };
+  delete orcadEnv.CLAUDE_CODE_OAUTH_TOKEN;
+  delete orcadEnv.ANTHROPIC_API_KEY;
   const child = spawn(
     `${root}/bin/node`,
     [
@@ -56,14 +92,7 @@ for (;;) {
       "--json",
     ],
     {
-      env: {
-        ...process.env,
-        // Entrypoint runs as root: HOME would otherwise be /root, unreadable by agent.
-        HOME: "/home/agent",
-        USER: "agent",
-        LOGNAME: "agent",
-        ORCA_USER_DATA: "/home/agent/.local/share/orca-computer",
-      },
+      env: orcadEnv,
       stdio: ["ignore", "pipe", "pipe"],
     },
   );

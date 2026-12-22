@@ -79,10 +79,27 @@
         "kind": "claude",
         "status": "approved-design-only",
         "injection": "stdin-to-tmpfs",
-        "path": "/run/sdlc/claude-credential",
+        "path": "/run/sdlc/claude/oauth-token",
         "mode": 256,
         "uid": 1001,
         "implemented": false
+      },
+      "claudeCli": {
+        "installedPath": "/opt/keith-tools",
+        "binDir": "/opt/keith-tools/bin",
+        "libexecDir": "/opt/keith-tools/libexec",
+        "binPath": "/opt/keith-tools/bin/claude",
+        "binaryPath": "/opt/keith-tools/libexec/claude",
+        "versionPath": "/opt/keith-tools/version",
+        "version": "2.1.355",
+        "configDir": "/run/sdlc/claude",
+        "credentialsPath": "/run/sdlc/claude/oauth-token",
+        "readOnlyForAgent": true,
+        "pinned": true,
+        "checksumVerified": true,
+        "cacheSource": "host-build-cache",
+        "credentialMode": "setup-token-wrapper-env",
+        "detected": true
       },
       "autoStartBot": false
     }
@@ -145,10 +162,27 @@
         "kind": "claude",
         "status": "approved-design-only",
         "injection": "stdin-to-tmpfs",
-        "path": "/run/sdlc/claude-credential",
+        "path": "/run/sdlc/claude/oauth-token",
         "mode": 256,
         "uid": 1001,
         "implemented": false
+      },
+      "claudeCli": {
+        "installedPath": "/opt/keith-tools",
+        "binDir": "/opt/keith-tools/bin",
+        "libexecDir": "/opt/keith-tools/libexec",
+        "binPath": "/opt/keith-tools/bin/claude",
+        "binaryPath": "/opt/keith-tools/libexec/claude",
+        "versionPath": "/opt/keith-tools/version",
+        "version": "2.1.355",
+        "configDir": "/run/sdlc/claude",
+        "credentialsPath": "/run/sdlc/claude/oauth-token",
+        "readOnlyForAgent": true,
+        "pinned": true,
+        "checksumVerified": true,
+        "cacheSource": "host-build-cache",
+        "credentialMode": "setup-token-wrapper-env",
+        "detected": true
       },
       "autoStartBot": false
     }

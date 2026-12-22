@@ -248,7 +248,9 @@ jobs:
           PR_BASE_SHA: ${{ steps.target.outputs.base_sha }}
         run: |
           mkdir -p "$SDLC_REPLAY_OUT"
-          if node base-tools/patches/proof-replay/run-proof-replay.mjs.txt \
+          # Node refuses to run a .txt file as a module (ERR_UNKNOWN_FILE_EXTENSION).
+          cp base-tools/patches/proof-replay/run-proof-replay.mjs.txt base-tools/patches/proof-replay/run-proof-replay.mjs
+          if node base-tools/patches/proof-replay/run-proof-replay.mjs \
             --head-dir "$SDLC_HEAD_DIR" \
             --base-dir "$SDLC_BASE_DIR" \
             --records-dir "$SDLC_RECORDS_DIR" \
@@ -283,7 +285,8 @@ jobs:
           SDLC_REQS: ${{ steps.prepare.outputs.reqs }}
           SDLC_CONTRACT_HASH: ${{ steps.prepare.outputs.contract_hash }}
         run: |
-          node base-tools/patches/proof-replay/gate-replay-verify.mjs.txt \
+          cp base-tools/patches/proof-replay/gate-replay-verify.mjs.txt base-tools/patches/proof-replay/gate-replay-verify.mjs
+          node base-tools/patches/proof-replay/gate-replay-verify.mjs \
             --config base-tools/rules/proof-replay.json \
             --replay-dir "$SDLC_REPLAY_OUT" \
             --contract-hash "$SDLC_CONTRACT_HASH" \

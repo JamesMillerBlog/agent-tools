@@ -33,6 +33,13 @@ import { loadAnchor } from "../lib/attest.js";
 import { renderArtifacts, renderSummaryReport } from "../lib/proof-summary.js";
 import { renderIndex, verdictOf } from "../lib/proof-layout.js";
 import { localScopeCheck, scopeSummaryLine } from "../lib/proof-scope.js";
+import { TICKET } from "../lib/contract-format.js";
+import {
+  TICKET_BRANCH_RE,
+  TICKET_TRAILER_RE,
+  commitTrailerBlock,
+  resolveTrustedTicket,
+} from "../lib/contract-binding.js";
 
 const exec = promisify(execFile);
 const MARKER = "<!-- sdlc:pr v1 -->";
@@ -47,19 +54,95 @@ export function ticketBranchPrefix(ticket) {
 export function formatTicketTrailer(ticket) {
   return `Ticket: ${ticket}`;
 }
-/** Validate that a PR branch and commit message follow the ticket conventions (NICE-2).
+/** Validate that a PR branch and commit message follow strict ticket conventions.
+ * Matches resolveTrustedTicket: final trailer paragraph only, exact count 1, no duplicates.
  * @param {string} ticket @param {string} branch @param {string} commitMessage */
 export function validateTicketConventions(ticket, branch, commitMessage) {
-  const prefix = ticketBranchPrefix(ticket);
-  if (typeof branch !== "string" || !branch.startsWith(prefix)) {
-    return { ok: false, reason: `branch must start with ${prefix}` };
+  if (typeof ticket !== "string" || !TICKET.test(ticket)) {
+    return { ok: false, reason: "ticket must match JAM-123 format" };
   }
-  const trailer = formatTicketTrailer(ticket);
-  const lines = String(commitMessage ?? "").replace(/(?:\r?\n)+$/, "").split(/\r?\n/);
-  if (!lines.some((line) => line.trim() === trailer)) {
-    return { ok: false, reason: `commit message must include '${trailer}' trailer` };
+  const prefix = ticketBranchPrefix(ticket);
+  const branchMatch =
+    typeof branch === "string" ? TICKET_BRANCH_RE.exec(branch) : null;
+  if (
+    !branchMatch ||
+    branchMatch[1] !== ticket ||
+    branch.slice(prefix.length).length === 0
+  ) {
+    return { ok: false, reason: `branch must start with ${prefix}<slug>` };
+  }
+  if (typeof commitMessage !== "string" || !commitMessage.trim()) {
+    return {
+      ok: false,
+      reason: "commit message unavailable for Ticket trailer check",
+    };
+  }
+  const trailerBlock = commitTrailerBlock(commitMessage);
+  const trailers = [...trailerBlock.matchAll(TICKET_TRAILER_RE)];
+  if (trailers.length !== 1) {
+    return {
+      ok: false,
+      reason:
+        trailers.length === 0
+          ? `commit message final paragraph must include '${formatTicketTrailer(ticket)}' trailer`
+          : `commit message final paragraph contains ${trailers.length} Ticket: trailers; expected exactly one`,
+    };
+  }
+  if (trailers[0][1] !== ticket) {
+    return {
+      ok: false,
+      reason: `ticket mismatch: commit=${trailers[0][1]}, expected=${ticket}`,
+    };
   }
   return { ok: true };
+}
+/** Ensure the publish branch uses `sdlc/<TICKET>/<slug>`.
+ * Fails closed if the branch already names a different ticket.
+ * @param {string} ticket @param {string} currentBranch */
+function deriveTicketBranch(ticket, currentBranch) {
+  const prefix = ticketBranchPrefix(ticket);
+  const match = TICKET_BRANCH_RE.exec(currentBranch);
+  if (match) {
+    if (match[1] !== ticket) {
+      throw new UsageError(
+        `Branch '${currentBranch}' binds ticket ${match[1]}, which mismatches --ticket ${ticket}`,
+      );
+    }
+    if (currentBranch.slice(prefix.length).length > 0) return currentBranch;
+  }
+  const tail = currentBranch.split("/").filter(Boolean).pop() ?? "change";
+  const slug =
+    tail.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "change";
+  return `${prefix}${slug}`;
+}
+/** Ensure HEAD's final trailer paragraph has exactly one `Ticket: <ticket>` line.
+ * Amends the commit message only when missing; fails closed on duplicates or mismatches.
+ * @param {string} ticket
+ * @param {string} commitMessage
+ * @param {(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>} runGit
+ * @param {import('../cli.js').CommandContext} ctx */
+async function ensureCommitTicketTrailer(ticket, commitMessage, runGit, ctx) {
+  if (typeof commitMessage !== "string" || !commitMessage.trim()) {
+    throw new UsageError("HEAD commit message is required");
+  }
+  const trailerBlock = commitTrailerBlock(commitMessage);
+  const trailers = [...trailerBlock.matchAll(TICKET_TRAILER_RE)];
+  if (trailers.length > 1) {
+    throw new UsageError(
+      `HEAD commit message final paragraph contains ${trailers.length} Ticket: trailers; expected exactly one`,
+    );
+  }
+  if (trailers.length === 1) {
+    if (trailers[0][1] !== ticket) {
+      throw new UsageError(
+        `HEAD commit Ticket trailer (${trailers[0][1]}) mismatches --ticket ${ticket}`,
+      );
+    }
+    return commitMessage;
+  }
+  const amended = `${commitMessage.replace(/(?:\r?\n)+$/, "")}\n\n${formatTicketTrailer(ticket)}`;
+  await runGit(["commit", "--amend", "--only", "-m", amended], ctx);
+  return await runGit(["log", "-1", "--format=%B"], ctx);
 }
 class UsageError extends Error {}
 class PrivacyRefusal extends Error {
@@ -221,7 +304,7 @@ function parse(args) {
   }
   if (
     action === "open" &&
-    (!/^[A-Z][A-Z0-9]*-\d+$/.test(options.ticket) ||
+    (!TICKET.test(options.ticket) ||
       !options.reqs.length ||
       options.reqs.some((req) => !/^REQ-[A-Z0-9]+-\d+$/.test(req)))
   )
@@ -273,7 +356,12 @@ export function renderBody(
   artifacts = {},
 ) {
   const machineUrls = artifacts.records?.map((record) => record.url) ?? proofs;
-  let body = renderManaged(template, ticket, reqs, machineUrls, attestation);
+  const sectioned = /** @type {const} */ (["summary", "verification", "risks"]).reduce(
+    (text, key) =>
+      sections[key] ? setSection(text, key, sections[key]) : text,
+    template,
+  );
+  let body = renderManaged(sectioned, ticket, reqs, machineUrls, attestation);
   if (artifacts.records) {
     const supplementary = proofs.filter((url) => !machineUrls.includes(url));
     body = body.replace(
@@ -281,11 +369,7 @@ export function renderBody(
       `${layoutRecords(artifacts.records) ? renderLayoutIndex(reqs, artifacts.records) : renderArtifacts(reqs, artifacts.records)}\n${supplementary.length ? `Supplementary artifacts:\n${supplementary.map((url) => `- ${url}`).join("\n")}\n\n` : ""}${END}`,
     );
   }
-  return /** @type {const} */ (["summary", "verification", "risks"]).reduce(
-    (text, key) =>
-      sections[key] ? setSection(text, key, sections[key]) : text,
-    body,
-  );
+  return body;
 }
 
 /** @param {string} template @param {string} ticket @param {string[]} reqs @param {string[]} proofs @param {string} attestation */
@@ -796,7 +880,7 @@ export async function run(args, ctx, dependencies = {}) {
       return success({ number: options.number, head: local, attested: true });
     }
     if (options.action === "open") {
-      const branch = await runGit(
+      let branch = await runGit(
         ["symbolic-ref", "--quiet", "--short", "HEAD"],
         ctx,
       );
@@ -813,6 +897,9 @@ export async function run(args, ctx, dependencies = {}) {
         branch === metadata?.default_branch
       )
         throw new UsageError("PR needs distinct feature and base branches");
+      const targetBranch = deriveTicketBranch(options.ticket, branch);
+      if (targetBranch === base)
+        throw new UsageError("PR needs distinct feature and base branches");
       const title =
         options.title || (await runGit(["log", "-1", "--format=%s"], ctx));
       if (!title.trim()) throw new UsageError("PR title is required");
@@ -827,6 +914,24 @@ export async function run(args, ctx, dependencies = {}) {
           "Repository .github/pull_request_template.md is required",
         );
       }
+      let commitMessage = await runGit(["log", "-1", "--format=%B"], ctx);
+      commitMessage = await ensureCommitTicketTrailer(
+        options.ticket,
+        commitMessage,
+        runGit,
+        ctx,
+      );
+      if (targetBranch !== branch) {
+        await runGit(["branch", "-m", branch, targetBranch], ctx);
+        branch = targetBranch;
+      }
+      const conventionCheck = validateTicketConventions(
+        options.ticket,
+        branch,
+        commitMessage,
+      );
+      if (!conventionCheck.ok)
+        throw new UsageError(conventionCheck.reason ?? "Ticket convention check failed");
       const headSha = await runGit(["rev-parse", "HEAD"], ctx);
       const attestation = await attestationBlock(
         repo.repo,
@@ -841,6 +946,12 @@ export async function run(args, ctx, dependencies = {}) {
         attestation,
         sections,
       );
+      const initialTicketCheck = resolveTrustedTicket(
+        { body, head: { ref: branch } },
+        { headCommitMessage: commitMessage },
+      );
+      if (!initialTicketCheck.ok)
+        throw new UsageError(initialTicketCheck.reason);
       const proofs = [];
       const names = new Set();
       for (const path of options.proofs) {
@@ -978,6 +1089,12 @@ export async function run(args, ctx, dependencies = {}) {
         throw new UsageError(
           `PR body would fail the gate: ${verdict.problems.join("; ")}`,
         );
+      const finalTicketCheck = resolveTrustedTicket(
+        { body: filled, head: { ref: branch } },
+        { headCommitMessage: commitMessage },
+      );
+      if (!finalTicketCheck.ok)
+        throw new UsageError(finalTicketCheck.reason);
       if (filled !== pr.body) await gate(ctx, { body: filled });
       if (filled !== pr.body)
         await api.request("PATCH", `/repos/${repo.repo}/pulls/${pr.number}`, {

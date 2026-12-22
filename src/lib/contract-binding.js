@@ -31,6 +31,20 @@ export function isStrictIso(value) {
   );
 }
 
+export const TICKET_TRAILER_RE =
+  /^Ticket:[ \t]*([A-Z][A-Z0-9]*-\d+)[ \t]*\r?$/gm;
+export const TICKET_BODY_RE =
+  /^Ticket:[ \t]*\[([A-Z][A-Z0-9]*-\d+)\](?:\([^)\r\n]+\))?[ \t]*\r?$/gm;
+export const TICKET_BRANCH_RE = /^sdlc\/([A-Z][A-Z0-9]*-\d+)\//;
+
+/** Extract the final paragraph of a commit message (git trailer block).
+ * @param {string} commitMessage @returns {string} */
+export function commitTrailerBlock(commitMessage) {
+  const normalized = commitMessage.replace(/(?:\r?\n)+$/, "");
+  const paragraphs = normalized.split(/\r?\n[ \t]*\r?\n/);
+  return paragraphs.length >= 2 ? paragraphs[paragraphs.length - 1] : normalized;
+}
+
 /** 1. Single fail-closed ticket resolution (no silent fallbacks).
  * Ticket comes from the HEAD commit message (`Ticket: JAM-n` trailer, exact count 1).
  * Branch `sdlc/<TICKET>/...` and PR body `Ticket: [JAM-n]` (exact count 1) must ALL agree.
@@ -45,12 +59,8 @@ export function resolveTrustedTicket(pr, options = {}) {
       reason: "head commit message unavailable for Ticket trailer check",
     };
   }
-  const normalized = commitMessage.replace(/(?:\r?\n)+$/, "");
-  const paragraphs = normalized.split(/\r?\n[ \t]*\r?\n/);
-  const trailerBlock = paragraphs.length >= 2 ? paragraphs[paragraphs.length - 1] : normalized;
-  const trailers = [
-    ...trailerBlock.matchAll(/^Ticket:[ \t]*([A-Z][A-Z0-9]*-\d+)[ \t]*\r?$/gm),
-  ];
+  const trailerBlock = commitTrailerBlock(commitMessage);
+  const trailers = [...trailerBlock.matchAll(TICKET_TRAILER_RE)];
   if (trailers.length !== 1) {
     return {
       ok: false,
@@ -63,11 +73,7 @@ export function resolveTrustedTicket(pr, options = {}) {
   const trailerTicket = trailers[0][1];
 
   const body = typeof pr?.body === "string" ? pr.body : "";
-  const markers = [
-    ...body.matchAll(
-      /^Ticket:[ \t]*\[([A-Z][A-Z0-9]*-\d+)\](?:\([^)\r\n]+\))?[ \t]*\r?$/gm,
-    ),
-  ];
+  const markers = [...body.matchAll(TICKET_BODY_RE)];
   if (markers.length !== 1) {
     return {
       ok: false,
@@ -80,7 +86,7 @@ export function resolveTrustedTicket(pr, options = {}) {
   const bodyTicket = markers[0][1];
 
   const ref = typeof pr?.head?.ref === "string" ? pr.head.ref : "";
-  const branchMatch = /^sdlc\/([A-Z][A-Z0-9]*-\d+)\//.exec(ref);
+  const branchMatch = TICKET_BRANCH_RE.exec(ref);
   if (!branchMatch) {
     return {
       ok: false,

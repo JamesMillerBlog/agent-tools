@@ -100,7 +100,9 @@ describe("sdlc pr open wiring", () => {
   const head = "a".repeat(40);
   const git = async (/** @type {string[]} */ args) => {
     if (args[0] === "remote") return "git@github.com:owner/repo.git";
-    if (args[0] === "symbolic-ref") return "feature/demo";
+    if (args[0] === "symbolic-ref") return "sdlc/JAM-362/demo";
+    if (args[0] === "log" && args[2] === "--format=%B")
+      return "feat: example\n\nTicket: JAM-362";
     if (args[0] === "log") return "feat: example";
     if (args[0] === "push") return "";
     if (args[0] === "rev-parse" && args[1] === "HEAD") return head;

@@ -1,10 +1,10 @@
 # JAM-373 Design: Waiting (`in_progress`) State for `sdlc / grant-valid` & Already-Granted Display
 
-**Status:** Design revision 3 (expired grants now complete as `failure` with `code: 'expired'`; **no build step is blocked on a live experiment**; awaiting re-review)
+**Status:** Design revision 4 (addresses all 3 MUST and 4 NICE findings from PR #122 re-review round 2 at `f6681fe`; ready for final re-review before build)
 **Ticket:** JAM-373
 **Repositories:** `JamesMillerBlog/agent-tools` (`main`) and `JamesMillerBlog/blog` (`main`)
 **Required check name (MUST NOT CHANGE):** `sdlc / grant-valid` (GitHub Actions app `integration_id: 15368`)
-**Cross-PR dependency:** PR #123 (`docs/ticket-scope-lock-design.md`, JAM-374) must widen `GATE_GRANT_EXCEPTION_PATHS` to **all** of `.github/workflows/**` (and consider adding `bin/merge-pr.mjs`). See MUST-1 and NICE-3.
+**Cross-PR alignment:** PR #123 (`docs/ticket-scope-lock-design.md`, JAM-374, head `fd73d49`) has widened `GATE_GRANT_EXCEPTION_PATHS` to **all** of `.github/workflows/**` plus `bin/merge-pr.mjs`, and moved `contract-gate-enrolled` reruns into a separate pinned `.github/workflows/exception-grant-recheck.yml` (so `grant-valid.yml` stays `checks: write` only).
 
 ## Problem Statement
 
@@ -90,8 +90,8 @@ Evidence combines official GitHub Docs behavior and live read-only API observati
 - **Any same-repo `pull_request` workflow using `GITHUB_TOKEN`:** **FORGEABLE (app `15368`).** A PR that adds `.github/workflows/spoof.yml` (or edits `test.yml` / `pr-artifacts.yml`) with `permissions: { checks: write }` can emit a separate-suite `completed/success` check run named `sdlc / grant-valid` as app `15368`. Per PR #121 below, a newer separate-suite `success` turned `mergeStateStatus` to `CLEAN` even alongside an earlier `failure`.
 - **Defense (required together):**
   1. Keep `agent-sdlc-tools` without `workflows` or `checks: write` permission (`REQ-GV-10`).
-  2. Put **all** of `.github/workflows/**` — not just 7 named workflow files — in JAM-374's `GATE_GRANT_EXCEPTION_PATHS` (dependency on PR #123 / `docs/ticket-scope-lock-design.md`), so adding or editing *any* workflow requires the admin patch or James's second-signal approval.
-  3. Assert in `REQ-GV-8` that **no** workflow in `.github/workflows/*.yml` other than `grant-valid.yml` requests `checks: write` or emits a job/check named `sdlc / grant-valid`.
+  2. **All** of `.github/workflows/**` — not just 7 named workflow files — is in JAM-374's `GATE_GRANT_EXCEPTION_PATHS` (aligned with PR #123 / `docs/ticket-scope-lock-design.md`, head `fd73d49`), so adding or editing *any* workflow requires the admin patch or James's second-signal approval.
+  3. Assert in `REQ-GV-8` that **no** workflow in `.github/workflows/*.{yml,yaml}` other than `grant-valid.yml` requests `checks: write` or emits a job/check named `sdlc / grant-valid`, and fail closed on any competing same-name run.
 
 ### Live Repository Evidence (Observed 2026-12-22T11:47–11:48Z, Read-Only)
 
@@ -125,7 +125,7 @@ On `JamesMillerBlog/agent-tools` PR #121 (head `bcaaa706e6bc765521fba7c3ab7a5396
 - **Option A — Trusted default-branch workflow writes a Checks API run `sdlc / grant-valid` (`in_progress` while waiting, `completed/success` or `completed/failure` otherwise); PR job removed.**
   - Default-branch workflow `.github/workflows/grant-valid.yml` runs on:
     - `workflow_run: { workflows: ['sdlc'], types: [requested, completed] }` (**MUST-6:** `requested` avoids waiting until `sdlc` finishes to show "Waiting for grant"; target PRs are ALWAYS resolved by enumerating open `main`-targeting PRs by `head_sha`, **never** relying on `workflow_run.pull_requests`, which is often empty).
-    - `issue_comment: { types: [created, edited, deleted] }` — trigger filter matches `contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.changes.body.from, 'sdlc-grant-v2 ')` (**MUST-6:** catches edits that *remove* a grant line, not just edits that keep it).
+    - `issue_comment: { types: [created, edited, deleted] }` — **both** `concurrency.group` **and** `jobs.recheck.if` (**NICE-2**) match `contains(github.event.comment.body, 'sdlc-grant-v2 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))` so edits that *remove* a grant line route to the PR's concurrency slot (never `skip-<run_id>`) and re-evaluate immediately.
     - `schedule: [{ cron: '*/5 * * * *' }]` (recovers missed events, crashed runs stuck `in_progress`, and expired grants).
     - `workflow_dispatch`.
   - Permissions: `contents: read`, `packages: read`, `pull-requests: read`, `checks: write` (removes `actions: write`).
@@ -202,17 +202,26 @@ Today `evaluatePasskeyGrant()` returns `{ valid: false, reason: 'no current-head
    - **No `completed` → `in_progress` transition is ever used after success.** `in_progress` is strictly reserved for (a) no grant comment exists yet, and (b) only an older-head grant exists (Decision 1).
 5. **Real errors** (`bad_signature`, `malformed`, `credential_id_mismatch`, `origin_mismatch`, `challenge_mismatch`, `rpid_hash_mismatch`, `user_not_present`, `user_not_verified`, `repo_mismatch`, `pr_mismatch`, `exp_too_far`, `duplicate_entries`, `unsorted_entries`, `input_too_large`, `too_many_entries`, `ambiguous_head`, `credential_unavailable`, `api_error`, `verification_limit`) → `state: 'invalid'`, `conclusion: 'failure'` with exact structured reason code.
 
-### Junk-Comment DoS Protection (MUST-5)
+### Junk-Comment DoS Protection (`MAX_PER_AUTHOR_ATTEMPTS` — R2 MUST-3)
 
 In current `bin/grant-valid.mjs:33, 70-79`, comments are sorted newest-first and verified up to `MAX_VERIFY_ATTEMPTS = 500`. An attacker who posts 100 comments containing 5 junk `sdlc-grant-v2 ` lines each (500 attempts) *newer* than James's valid grant comment can exhaust `MAX_VERIFY_ATTEMPTS` and flip a validly granted PR to `failure` (`verification_limit`).
 
-**Fix:**
+**Exact rules:**
 1. **Priority ordering (hint only, never authority):** Partition candidate comments into two buckets before iterating:
-   - Bucket 1: comments authored by `sdlc-grant-relay[bot]` (App ID `6317207`, `performed_via_github_app?.id === 6317207`).
-   - Bucket 2: all other comments.
-   - Within each bucket, newest first. **Every** candidate still undergoes full WebAuthn signature verification — the app identity is strictly a verification-order hint so spam cannot starve a valid relayed grant.
-2. **Per-author/per-comment cap for Bucket 2:** Cap verification attempts at a bounded budget per non-relay author (e.g., `MAX_PER_AUTHOR_ATTEMPTS = 10` per PR evaluation) so a single spamming account cannot consume the global `MAX_VERIFY_ATTEMPTS = 500` budget.
-3. Valid grant still wins over unrelated junk comments anywhere within the buckets.
+   - Bucket 1: comments posted by `sdlc-grant-relay[bot]` (App ID `6317207`). Verify against a real relayed comment fixture whether GitHub REST returns `performed_via_github_app?.id === 6317207` or `user?.login === 'sdlc-grant-relay[bot]'` (`user?.type === 'Bot'`) (**R2 NICE-1**).
+   - Bucket 2: all other comments (including `bin/grant-post.mjs` / `agent-sdlc-tools` and human comments).
+   - Within each bucket, iterate newest-first. **Every** candidate undergoes full WebAuthn signature verification — the app identity is strictly a verification-order hint.
+2. **Per-author cap (`MAX_PER_AUTHOR_ATTEMPTS = 10`):** When an author in Bucket 2 hits `MAX_PER_AUTHOR_ATTEMPTS`, **skip all remaining comments from that author and continue scanning other authors** (incrementing a skipped counter for diagnostics). Hitting the per-author cap **never** aborts evaluation or turns a validly granted PR into `failure` / `verification_limit`.
+   - *Sybil note:* 50 distinct accounts × 10 junk lines = 500 attempts can still exhaust Bucket 2's global budget; Bucket 1 (relayed `6317207` grants) remains immune.
+3. **Selection rule:** Selection is strictly by cryptographic signature validity over the comment set (**newest-valid-wins**). A valid grant is always returned if found anywhere within the scanned set, even among > `MAX_PER_AUTHOR_ATTEMPTS` junk comments (before or after the grant, by owner or non-owner).
+4. **Bounded pagination (fail closed):** Comment fetching is bounded to `MAX_COMMENT_PAGES = 20`. If that pagination bound is hit **without** finding a valid grant, fail closed to `state: 'pending'` (`in_progress`, `"Waiting for grant: comment scan limit reached without a valid grant"`) — never `success`.
+
+**Required unit tests (flood matrix):**
+- **Flood before grant:** > `MAX_PER_AUTHOR_ATTEMPTS` junk comments older than a valid grant → `state: 'valid'`.
+- **Flood after grant:** > `MAX_PER_AUTHOR_ATTEMPTS` junk comments newer than a valid grant (both Bucket 1 relay grant and Bucket 2 `bin/grant-post.mjs` grant) → `state: 'valid'`.
+- **Flood by non-owner:** 11+ junk comments from an external user → skipped after cap, valid grant still found (`state: 'valid'`).
+- **Flood by owner:** 11+ junk comments from the PR/repo owner (including before/after a valid grant) → skipped after cap, valid grant still found (`state: 'valid'`).
+- **Pagination bound without valid grant:** > `MAX_COMMENT_PAGES` pages with no valid grant → fail closed to `state: 'pending'`.
 
 ### Check-Run Lifecycle & Concurrency Race Mitigation (MUST-3, MUST-4, NICE-2)
 
@@ -235,12 +244,17 @@ GitHub's Checks API treats `completed` check runs as **terminal**: you can `PATC
 | `completed/failure` | `invalid` (incl. `expired`) | `POST` only if summary changed; else no-op |
 | `completed/success` | `invalid` (incl. `expired`) | Re-read comments & `newestRun()` first; **`POST`** new `status: 'completed', conclusion: 'failure'` |
 
-**Concurrency (`pr-<n>` vs `sweep` — MUST-4):**
-Because `issue_comment` runs in slot `pr-<n>` while `schedule`/`workflow_run`/`workflow_dispatch` run in slot `sweep`, both can execute concurrently on the same PR:
-1. Immediately before **any** `POST` or `PATCH`, re-read `GET /pulls/{n}` (confirm `head.sha`, `state === 'open'`, `base.ref === 'main'`) and `newestRun(api, root, head)`.
-2. If a concurrent run already wrote a newer `completed/success` run since our read started, **abort the write** (re-verify comments first if `sweep` is checking expiry). Never let a stale `sweep` that saw "no grant" overwrite a fresh `pr-<n>` `completed/success` with `in_progress`.
-3. Prefer a single check-run mutation path keyed by `external_id: grant-valid:${number}:${sha}` so `bin/grant-valid.mjs` detects any unexpected competing run on the same SHA.
-4. **Crashed/cancelled workflow recovery (NICE-2):** If `grant-valid.yml` crashes or is cancelled after creating `in_progress`, the check remains `in_progress` (fail-closed, blocks merge) until the next 5-minute `schedule` sweep completes it.
+**Concurrency & Reverse-Race Serialization (R2 MUST-2, NICE-2):**
+1. **Single writer per PR+head:** Use a `concurrency.group` keyed per PR+head (`cancel-in-progress: false`) so `issue_comment` and targeted evaluations serialize rather than cancelling or interleaving. (Keep `sweep` for multi-PR cron/`workflow_run`/`workflow_dispatch`, and apply the re-evaluation guard below before every mutation.)
+   - **Check both `comment.body` and `changes.body.from` in `concurrency.group` (R2 NICE-2):** Guard with `github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 ')` in **both** `concurrency.group` and `jobs.recheck.if`, so grant-removing edits route to `pr-<n>`, never `skip-<run_id>`.
+2. **Monotonic evaluation ID/timestamp in check output:** Every run records `eval_id=<run_id>:<eval_started_iso>` in the check run `output.summary` so concurrent writers and auditors can order evaluations deterministically.
+3. **Pre-write re-evaluation (closes reverse race):** Immediately before **any** `POST` or `PATCH`:
+   - Re-read `GET /pulls/{n}` (confirm `head.sha`, `state === 'open'`, `base.ref === 'main'`) and `newestRun(api, root, head)`.
+   - If `newestRun()?.id` **changed at all** since evaluation started (whether `success`, `failure`/`expired`, or `in_progress`), **abort the write and re-evaluate once**.
+   - Before posting `completed/success`, **re-evaluate the grant state at post time** (`exp > Date.now()`, head SHA unchanged, comment set still contains the valid grant) and **refuse to post `success`** if a `failure`/`expired` run for that head was already recorded after `eval_started_iso`.
+4. **Final read-after-write verification:** After writing, call `newestRun(api, root, head)` once more to verify the latest run for that head matches the intended state. If a concurrent write clobbered it (GitHub Checks API has no `If-Match`/CAS), re-evaluate once and post a corrective run; the next 5-minute `schedule` sweep reconciles any remaining duplicates.
+5. **Crashed/cancelled workflow recovery (NICE-2):** If `grant-valid.yml` crashes or is cancelled after creating `in_progress`, the check remains `in_progress` (fail-closed, blocks merge) until the next 5-minute `schedule` sweep completes it.
+6. **Defense in depth at merge time:** `bin/merge-pr.mjs` `doMerge()` always re-verifies grant signature and `exp > now` right before `gh pr merge`, even when `mergeStateStatus === 'CLEAN'`.
 
 ### Decision Record (MUST-3): Why Expiry Uses `completed/failure` (`code: 'expired'`) Instead of Flipping Back to `in_progress`
 
@@ -255,11 +269,11 @@ Because `issue_comment` runs in slot `pr-<n>` while `schedule`/`workflow_run`/`w
 
 ### Files to Change (Locked / Grant Code per JAM-374 vs Normal)
 
-> **JAM-374 Note (Grant Code & Exception Set):** Under JAM-374, gate and grant-check code requires an **admin patch step** (under `patches/grant-waiting/`) or a **second signal** (James explicitly approving that PR). **Dependency with PR #123 (`docs/ticket-scope-lock-design.md`):** PR #123 must place **all of `.github/workflows/**`** (not just 7 named workflow files) in `GATE_GRANT_EXCEPTION_PATHS` (MUST-1), and should consider adding `bin/merge-pr.mjs` as the final human-merge guard (NICE-3).
+> **JAM-374 Note (Grant Code & Exception Set — aligned with PR #123 `fd73d49`):** Under JAM-374, gate and grant-check code requires an **admin patch step** (under `patches/grant-waiting/`) or a **second signal** (James explicitly approving that PR). PR #123 (`docs/ticket-scope-lock-design.md`, head `fd73d49`) has widened `GATE_GRANT_EXCEPTION_PATHS` to **all of `.github/workflows/**`** plus `bin/merge-pr.mjs`, and moved `contract-gate-enrolled` / `contract-gate-not-enrolled` reruns into a separate pinned `.github/workflows/exception-grant-recheck.yml` (`actions: write` only, no `LINEAR_READ_KEY`, no PR checkout), keeping `grant-valid.yml` focused on `sdlc / grant-valid` (`checks: write` only).
 
 | File | Repo | Classification | Change |
 |---|---|---|---|
-| `.github/workflows/**` | both | **LOCKED / Exception set (all workflows — MUST-1)** | PR #123 dependency: cover every workflow file so no PR can add a `checks: write` spoofing workflow without admin patch / second signal. |
+| `.github/workflows/**` | both | **LOCKED / Exception set (all workflows — PR #123 `fd73d49`)** | Covered in full so no PR can add a `checks: write` spoofing workflow without admin patch / second signal. |
 | `src/lib/grant.js` | `agent-tools` | **Grant code** (admin patch / second signal) | No breaking change (already returns structured reason codes). Optional export of reason constants. |
 | `src/lib/grant-comment.js` | `agent-tools` | **Grant code** (admin patch / second signal) | Shared extractor (`extractGrantLines`), no breaking change. |
 | `bin/grant-valid.mjs` | `agent-tools` | **LOCKED / Grant code** (admin patch under `patches/grant-waiting/`) | Extend `evaluatePasskeyGrant()` (`state: 'pending' | 'valid' | 'invalid'`, `code`, `detail`, `commentId`, `commentCreatedAt`, `grantExp`), add relay-app priority hint + per-author junk cap (MUST-5), re-read PR + `newestRun()` before writing (MUST-4), POST/PATCH lifecycle with no-op idempotency (MUST-3). |
@@ -285,14 +299,14 @@ Each test is written **before** implementation and must fail against current `ma
 | **REQ-GV-5** | Older-head grant shows waiting (Decision 1) | Valid grant for SHA `A`, PR pushed to SHA `B` → `in_progress` with `"Waiting for grant: PR changed since grant"`. Test also documents/asserts behavior for wrong-SHA grant posted *after* `B`. | `vitest run` pass + throwaway PR API JSON. |
 | **REQ-GV-6** | Stays blocking while pending | Throwaway PR with `sdlc / grant-valid` `in_progress` reports GraphQL `mergeStateStatus === 'BLOCKED'`; `bin/merge-pr.mjs` exits `1` (does not merge, does not spin to timeout). | Timestamped `gh api graphql` output + `bin/merge-pr.mjs` exit code `1`. |
 | **REQ-GV-7** | Name, app ID & image digest alignment (Decision 3, NICE-6) | `CONTEXT === 'sdlc / grant-valid'`, no duplicate producer in `self-gate.yml`/`sdlc.yml`, `app.id === 15368`, rulesets untouched, and `blog`'s `grant-valid.yml` digest matches rebuilt `agent-tools` image digest. | `vitest run` + `gh api` ruleset diff empty. |
-| **REQ-GV-8** | Cannot be forged by PR workflow + competing run detection (MUST-1) | Scans **every** `.github/workflows/*.yml` (not just 3 files): asserts only `grant-valid.yml` requests `checks: write` or emits `sdlc / grant-valid`; no `pull_request_target` in `grant-valid.yml`; failing-first test verifies behavior of `bin/grant-valid.mjs` and `bin/merge-pr.mjs` when a competing same-name `sdlc / grant-valid` run exists (different suite / non-matching `external_id`). | `vitest run` YAML scan + `actionlint`. |
+| **REQ-GV-8** | Cannot be forged by PR workflow + competing run fails closed (R2 MUST-1) | Scans **every** `.github/workflows/*.{yml,yaml}`: asserts only `grant-valid.yml` requests `checks: write` or emits `sdlc / grant-valid`; no `pull_request_target` in `grant-valid.yml`. Competing-run test asserts `bin/grant-valid.mjs` detects non-matching `external_id` and **fails closed**, and `bin/merge-pr.mjs` **refuses to merge** if >1 `app.id === 15368` `sdlc / grant-valid` run exists with conflicting state or unexpected `external_id`. | `vitest run` YAML scan + competing-run fail-closed test + `actionlint`. |
 | **REQ-GV-9** | New head resets to pending | Push of new commit SHA with no grant for new SHA produces `in_progress` ("Waiting for grant") on the new SHA while old SHA remains untouched; GraphQL `mergeStateStatus === 'BLOCKED'`. | `vitest run` + throwaway PR negative-control API JSON. |
-| **REQ-GV-10** | `agent-sdlc-tools` lacks `workflows` & `checks: write` (MUST-1) | (a) Read-only installation permissions API audit asserts `workflows` and `checks: write` are absent from `agent-sdlc-tools`. (b) Unit test asserts `sdlc` worker / `pr-open` path never writes under `.github/workflows/**`. | Audit JSON (no secrets) + `vitest run` pass. |
+| **REQ-GV-10** | `agent-sdlc-tools` exact permission invariant (R2 MUST-1, non-vacuous) | **(a) Live API audit (App JWT, scheduled/pre-release gate):** reads the real `agent-sdlc-tools` installation permissions via `GET /app/installations/{id}` (read-only), asserts the exact allowed set `{ contents: 'write', pull_requests: 'write', metadata: 'read', checks: 'read', statuses: 'read', actions: 'read' }` with **NO `workflows`** and **NO `checks: write`**, **fails closed** (never skips) if the endpoint is unreachable/non-200, and is proven **non-vacuous** by a negative test fixture adding `workflows: 'write'` or `checks: 'write'`. **(b) CI static check:** validates checked-in manifest / `docs/worker-token.md` contract matches that exact set, and unit test asserts `sdlc` worker / `pr-open` never writes under `.github/workflows/**`. | Negative-fixture test + real API audit JSON (no secrets) + `vitest run`. |
 
 **Additional targeted unit tests required:**
-- **Concurrency race (MUST-4):** Simulate `sweep` reading no grant while `pr-<n>` writes `completed/success` → `sweep` re-reads `newestRun()` and does **not** overwrite `completed/success` with `in_progress`.
-- **>500 junk-comment DoS (MUST-5):** 100 junk comments × 5 lines newer than a valid relayed grant → valid relayed grant is still verified first and returns `state: 'valid'`.
-- **`edited` comment removing grant line (MUST-6):** Event where `comment.body` has no grant line but `changes.body.from` contains `sdlc-grant-v2 ` triggers `grant-valid.yml`.
+- **Reverse concurrency race (R2 MUST-2):** `pr-<n>` evaluates grant `G1` as `valid` at `exp - 1s`, `sweep` evaluates `G1` at `exp + 1s` and posts `completed/failure (code: 'expired')` → `pr-<n>` sees `newestRun()?.id` changed, re-evaluates at post time, and **refuses to post stale `completed/success`**. Read-after-write verification detects any clobber and posts a corrective run; `bin/merge-pr.mjs` also refuses at merge time.
+- **Junk-comment flood matrix (R2 MUST-3):** Tests for **flood-before-grant**, **flood-after-grant**, **flood by non-owner**, **flood by owner** (> `MAX_PER_AUTHOR_ATTEMPTS`, verifying extra comments are skipped without aborting and valid grant still wins), and **bounded pagination** (> `MAX_COMMENT_PAGES` without valid grant → fail closed to `state: 'pending'`).
+- **`edited` comment removing grant line (R2 NICE-2):** Event where `comment.body` has no grant line but `action == 'edited'` and `changes.body.from` contains `sdlc-grant-v2 ` routes to `pr-<n>` (not `skip-<run_id>`) and triggers `grant-valid.yml`.
 - **Stuck `in_progress` recovery (NICE-2):** Cancelled/crashed run leaving `in_progress` is resolved by the next `schedule` sweep.
 
 ### Migration / Rollout Order & Rollback
@@ -303,7 +317,7 @@ Each test is written **before** implementation and must fail against current `ma
 2. **Merge design PR** (this document) after fresh re-review.
 3. **Build PR (normal paths + patches):** Update `bin/merge-pr.mjs`, tests (`REQ-GV-1..10`, `REQ-GP-1..8`, Decision 4 (a)–(f)), and admin patches under `patches/grant-waiting/`.
 4. **Rebuild pinned `sdlc` image** and record the single new digest for **both** `agent-tools` (currently `7c006650...`) and `blog` (currently `c803f144...`).
-5. **Pre-cutover open PR inventory (MUST-6):** List all open PRs in `agent-tools` and `blog` whose branch predates the cutover commit (they still carry the old native `grant-valid` job in `self-gate.yml`/`sdlc.yml`). Either rebase them onto `main` or skip creating a synthetic run while a native `sdlc / grant-valid` job is running or completed on that SHA.
+5. **Pre-cutover open PR inventory (MUST-6, R2 NICE-3):** List all open PRs in `agent-tools` and `blog` whose branch predates the cutover commit (they still carry the old native `grant-valid` job in `self-gate.yml`/`sdlc.yml`). **Prefer rebasing or closing/reopening** those PRs onto `main`; if a temporary skip guard is used during rollout so a synthetic run isn't added alongside a native run, verify it cannot be tricked by a spoofed same-name check run and **remove the guard after cutover** (never make it permanent).
 6. **Apply `agent-tools` admin patch atomically** (`self-gate.yml`, `grant-valid.yml`, `bin/grant-valid.mjs`).
 7. **Run throwaway-PR acceptance on `agent-tools`** (no merge): verify `REQ-GV-1`, `REQ-GV-2`, `REQ-GV-6`, `REQ-GV-9`, and confirm `mergeStateStatus=CLEAN` after valid grant. **Stop if `Expected` reproduces PR #69.**
 8. **Apply `blog` admin patch atomically** (`sdlc.yml`, `grant-valid.yml` with matching image digest, `scripts/release/sdlc-workflow.test.mjs`).
@@ -395,7 +409,7 @@ The grant page must show PRs that **already have a valid grant for their current
 3. **Decision 3 — `blog` uses pinned image:** Track both digests explicitly (`agent-tools` `7c006650...`, `blog` `c803f144...`) and enforce alignment with a digest-drift test (`REQ-GV-7`).
 4. **Decision 4 — Worker endpoint for grant status:** Use `relay/private-page.mjs` with the installation token, never browser → GitHub directly; cover acceptance tests (a)–(f).
 
-### Remaining Blockers Before Implementation
+### Remaining Items & Follow-Ups
 
-1. **PR #123 coordination (MUST-1):** Confirm `GATE_GRANT_EXCEPTION_PATHS` in `docs/ticket-scope-lock-design.md` (JAM-374) covers **all** of `.github/workflows/**` (and consider `bin/merge-pr.mjs`).
+1. **PR #123 alignment (closed in `fd73d49`, keep in sync):** PR #123 (`docs/ticket-scope-lock-design.md`, JAM-374) already widened `GATE_GRANT_EXCEPTION_PATHS` to **all** of `.github/workflows/**` + `bin/merge-pr.mjs` and placed `contract-gate-enrolled` / `contract-gate-not-enrolled` reruns in a separate `.github/workflows/exception-grant-recheck.yml`. **Follow-up (R2 NICE-4):** display when an exception-set PR needs a second signal in the JAM-373 grant page UI without merging `actions: write` into `grant-valid.yml`.
 2. **Post-build rollout check (PR #69 merge-box quirk):** Throwaway-PR acceptance after build (before rolling out to `blog`). **No pre-build experiment blocks implementation.**

@@ -76,6 +76,46 @@ export function encodeGrantLine(grant) {
 
 export const isoSeconds = ms => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
+function safePrUrl(repo, pr, htmlUrl) {
+  const fallback = `${'https:'}//github.com/${repo}/pull/${pr}`;
+  if (typeof htmlUrl !== 'string') return fallback;
+  try {
+    const u = new URL(htmlUrl);
+    if (u.protocol === 'https:' && u.hostname === 'github.com' && u.pathname === `/${repo}/pull/${pr}`) {
+      return u.href;
+    }
+  } catch { /* ignore invalid html_url */ }
+  return fallback;
+}
+
+function checkRunTime(r) {
+  const t = Date.parse(r?.completed_at ?? r?.started_at ?? '');
+  return Number.isFinite(t) ? t : null;
+}
+
+function checkRunId(r) {
+  return typeof r?.id === 'number' && Number.isFinite(r.id) ? r.id : null;
+}
+
+export function latestCheckRuns(rawRuns) {
+  const runs = Array.isArray(rawRuns) ? rawRuns : [];
+  const hasOrdering = runs.some(r => checkRunTime(r) !== null || checkRunId(r) !== null);
+  if (!hasOrdering) {
+    return runs.map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion ?? r?.status ?? 'unknown') }));
+  }
+  const byName = new Map();
+  runs.forEach((r, idx) => {
+    const name = String(r?.name ?? '');
+    const time = checkRunTime(r) ?? -Infinity;
+    const id = checkRunId(r) ?? -Infinity;
+    const prev = byName.get(name);
+    if (!prev || time > prev.time || (time === prev.time && id > prev.id) || (time === prev.time && id === prev.id && idx > prev.idx)) {
+      byName.set(name, { name, result: String(r?.conclusion ?? r?.status ?? 'unknown'), time, id, idx });
+    }
+  });
+  return [...byName.values()].map(({ name, result }) => ({ name, result }));
+}
+
 export function createApp({ document, fetch, credentials, config: cfg = config, now = () => Date.now(), location, win = {}, navigate = url => win.location.assign(url) }) {
   const $ = id => document.getElementById(id);
   const state = { items: [], exp: null, busy: false, request: null };
@@ -99,11 +139,12 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
   }
 
   async function loadItem(ref) {
-    const item = { ...ref, title: '', sha: '', state: '', draft: false, checks: [], refused: null };
+    const item = { ...ref, title: '', url: safePrUrl(ref.repo, ref.pr), sha: '', state: '', draft: false, checks: [], refused: null };
     if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
     let pull;
     try { pull = await fetchHead(ref); } catch { item.refused = 'Could not load this pull request.'; return item; }
     item.title = typeof pull?.title === 'string' ? pull.title : '';
+    item.url = safePrUrl(ref.repo, ref.pr, pull?.html_url);
     item.sha = typeof pull?.head?.sha === 'string' ? pull.head.sha : '';
     item.state = pull?.merged ? 'merged' : String(pull?.state ?? '');
     item.draft = pull?.draft === true;
@@ -113,7 +154,7 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     if (SHA40.test(item.sha)) {
       try {
         const runs = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${item.sha}/check-runs?per_page=100`);
-        item.checks = (Array.isArray(runs?.check_runs) ? runs.check_runs : []).map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion ?? r?.status ?? 'unknown') }));
+        item.checks = latestCheckRuns(runs?.check_runs);
       } catch { item.checksError = true; }
     }
     return item;
@@ -125,7 +166,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     for (const it of state.items) {
       const card = el('section', undefined, it.refused ? 'pr refused' : 'pr');
       card.append(el('h2', it.title || '(no title)'));
-      card.append(el('p', `${it.repo} #${it.pr}`, 'ref'));
+      const refLine = el('p', undefined, 'ref');
+      const link = el('a', `${it.repo} #${it.pr}`, 'pr-link');
+      link.setAttribute('href', it.url || safePrUrl(it.repo, it.pr));
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+      refLine.append(link);
+      card.append(refLine);
       if (it.sha) card.append(el('p', it.sha, 'sha'));
       card.append(el('p', it.refused ? `REFUSED: ${it.refused}` : `State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
       const ul = el('ul', undefined, 'checks');
@@ -282,6 +329,15 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     if (new URLSearchParams(location.search).get('kind') === 'contract') {
       return createContractApp({ document, credentials, fetch, config: cfg, location, now }).start();
     }
+    document.title = 'Approve merge grant';
+    const heading = $('page-title');
+    if (heading) heading.textContent = 'Approve merge grant';
+    const label = $('wordmark-label');
+    if (label) label.textContent = 'Merge tools';
+    const intro = $('intro');
+    if (intro) intro.textContent = 'Review the pull requests and commit details, then approve with your passkey.';
+    const footer = $('page-footer');
+    if (footer) footer.textContent = 'Merge grants / Passkey approval';
     $('sign').addEventListener('click', sign);
     $('copy').addEventListener('click', copy);
     return load();

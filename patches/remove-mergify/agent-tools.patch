@@ -1,0 +1,57 @@
+diff --git a/.mergify.yml b/.mergify.yml
+deleted file mode 100644
+index e7cc27d..0000000
+--- a/.mergify.yml
++++ /dev/null
+@@ -1,25 +0,0 @@
+-merge_queue:
+-  max_parallel_checks: 1
+-
+-queue_rules:
+-  - name: default
+-    batch_size: 1
+-    merge_method: squash
+-    queue_branch_prefix: mergify/merge-queue/
+-    branch_protection_injection_mode: none
+-    queue_conditions:
+-      - base=main
+-      - check-success=sdlc / gate
+-      - check-success=test
+-      - check-success=GitGuardian Security Checks
+-      - check-success=sdlc / grant-valid
+-    merge_conditions:
+-      - check-success=test
+-
+-commands_restrictions:
+-  queue:
+-    conditions:
+-      - sender=JamesMillerBlog
+-  dequeue:
+-    conditions:
+-      - sender=JamesMillerBlog
+diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
+index 794388e..0ea77cb 100644
+--- a/.sdlc/protected-paths
++++ b/.sdlc/protected-paths
+@@ -12,4 +12,3 @@ src/lib/attest.js
+ rules/attest-ca.pub
+ image.lock
+ patches/cp5/**
+-.mergify.yml
+diff --git a/patches/ts-gate-s2/01-protected-paths.patch b/patches/ts-gate-s2/01-protected-paths.patch
+index 48e8373..b5be132 100644
+--- a/patches/ts-gate-s2/01-protected-paths.patch
++++ b/patches/ts-gate-s2/01-protected-paths.patch
+@@ -1,10 +1,10 @@
+ diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
+ --- a/.sdlc/protected-paths
+ +++ b/.sdlc/protected-paths
+-@@ -13,3 +13,9 @@
++@@ -12,3 +12,9 @@
++ rules/attest-ca.pub
+  image.lock
+  patches/cp5/**
+- .mergify.yml
+ +tsconfig.json
+ +eslint.config.js
+ +.prettierrc

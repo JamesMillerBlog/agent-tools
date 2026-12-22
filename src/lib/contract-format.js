@@ -12,7 +12,6 @@ export const LOCKED = [
   "rules/**",
   "orca.yaml",
   "image.lock",
-  ".mergify.yml",
   "bin/grant-valid.mjs",
   "bin/grant-verify.mjs",
   "src/lib/grant.js",

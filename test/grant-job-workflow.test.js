@@ -39,7 +39,7 @@ function expression(value, github) {
 function context(repo, branch = 'feature', author = 'agent-sdlc-tools[bot]', fork = false) {
   const full = `JamesMillerBlog/${repo}`;
   return { repository: full, head_ref: branch, event: { pull_request: {
-    draft: branch.startsWith('mergify/'), user: { login: author }, head: { repo: { full_name: fork ? 'outside/fork' : full } },
+    draft: false, user: { login: author }, head: { repo: { full_name: fork ? 'outside/fork' : full } },
   } } };
 }
 function assertContracts(repo, all, allowedImages = [image]) {
@@ -76,7 +76,7 @@ function assertContracts(repo, all, allowedImages = [image]) {
     ? ['sdlc / gate', 'test', 'sdlc / grant-valid']
     : ['sdlc / gate', 'Dependency Audit', 'Secret Scan', 'sdlc / grant-valid'];
   for (const github of [context(repo), context(repo, 'release/1'), context(repo, 'release-please--main'),
-    context(repo, 'mergify/merge-queue/main', 'mergify[bot]'), context(repo, 'release/forged', 'outsider', true)]) {
+    context(repo, 'release/forged', 'outsider', true)]) {
     const names = [];
     for (const workflow of Object.values(all)) {
       if (!Object.hasOwn(workflow.on ?? {}, 'pull_request')) continue;

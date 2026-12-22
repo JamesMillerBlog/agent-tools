@@ -32,7 +32,7 @@ def ts: fromdateiso8601;
               elif (.conclusion | IN("SUCCESS", "SKIPPED", "NEUTRAL")) then "pass" else "fail" end)}
         else {name: .context, status: (if .state == "SUCCESS" then "pass"
               elif (.state | IN("PENDING", "EXPECTED")) then "pending" else "fail" end)} end)
-    | select((.name | test("^(CodeRabbit|Mergify)"; "i") | not)
+    | select((.name | test("^CodeRabbit"; "i") | not)
              and (($required | length) == 0 or (.name as $n | $required | index($n))))] as $checks
 | {head: $head, number: $p.number, state: $p.state, isDraft: $p.isDraft, mergeable: $p.mergeable, createdAt: $p.createdAt,
    reviewedHead: ($revs | length > 0),

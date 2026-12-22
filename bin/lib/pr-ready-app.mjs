@@ -11,7 +11,7 @@ const QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner
  comments(last:100){nodes{author{login} body}}
 }}}`
 const rabbit = login => /^coderabbitai(\[bot\])?$/.test(login ?? '')
-const ignored = name => /^(CodeRabbit|Mergify)/i.test(name)
+const ignored = name => /^CodeRabbit/i.test(name)
 const validRepo = repo => /^[\w.-]+\/[\w.-]+$/.test(repo)
 function requireValue(value) { if (!value) throw new Error('Incomplete readiness response') }
 

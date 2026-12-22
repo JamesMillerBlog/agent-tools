@@ -6,6 +6,6 @@ Why: the image's `gh` shim intentionally rejects GraphQL and field/input options
 
 The helper accepts only validated `OWNER/REPO` and PR number. It has one fixed read-only GraphQL query, fixed GET rules/PR endpoints, and the existing paginated review-thread reader. No arbitrary query, mutation, URL, method, or token argument. API/shape failures produce a static error and exit 2, never raw upstream responses or secrets.
 
-Exit codes remain 0 ready, 1 not ready, 2 usage/API error. Required checks must exist and pass; CodeRabbit/Mergify checks never block or cause waiting. Unresolved threads, head changes during the read, closed PRs, conflicts, and unknown mergeability block. Truncated check lists fail closed. Rules API errors fail closed rather than silently dropping required-check policy. Host behavior is unchanged.
+Exit codes remain 0 ready, 1 not ready, 2 usage/API error. Required checks must exist and pass; CodeRabbit checks never block or cause waiting. Unresolved threads, head changes during the read, closed PRs, conflicts, and unknown mergeability block. Truncated check lists fail closed. Rules API errors fail closed rather than silently dropping required-check policy. Host behavior is unchanged.
 
 Tests use injected fake APIs and a fake Node executable; they do not open actual container token files. Live read-only diagnosis and command exit codes are recorded in `/tmp/proof-cp4b.md`. No workflow edits or live configuration changes are needed.

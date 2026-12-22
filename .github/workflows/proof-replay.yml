@@ -201,7 +201,7 @@ jobs:
 
       - name: 'Pull pinned sdlc image by digest'
         env:
-          SDLC_PROOF_IMAGE: 'sha256:7c006650b978973786c973e53a36127d79d629e09e3cc814fcfc4bf138fb48cf'
+          SDLC_PROOF_IMAGE: 'sha256:10d11ecf8d36fb50cd610c1d282ab3aec19df0a63704e23c3d19f36bd5b42119'
         run: |
           docker pull "ghcr.io/jamesmillerblog/agent-tools/sdlc@${SDLC_PROOF_IMAGE}"
 
@@ -236,7 +236,7 @@ jobs:
       - name: 'Replay recorded proofs inside pinned image (no network, no secrets, read-only mount)'
         id: run_replay
         env:
-          SDLC_PROOF_IMAGE: 'sha256:7c006650b978973786c973e53a36127d79d629e09e3cc814fcfc4bf138fb48cf'
+          SDLC_PROOF_IMAGE: 'sha256:10d11ecf8d36fb50cd610c1d282ab3aec19df0a63704e23c3d19f36bd5b42119'
           SDLC_REPLAY_URL: ${{ steps.resolve_url.outputs.replay_url }}
           SDLC_HEAD_DIR: ${{ github.workspace }}/pr-head
           SDLC_BASE_DIR: ${{ github.workspace }}/base-head

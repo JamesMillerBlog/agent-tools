@@ -77,11 +77,39 @@ function validRunSdlcClaude(overrides = {}) {
       {
         name: "oauth-token",
         isFile: true,
+        isDirectory: false,
         isSymbolicLink: false,
         mode: 0o400,
         uid: 1001,
+        size: 128,
       },
     ],
+    ...overrides,
+  };
+}
+
+function claudeFileEntry(name, overrides = {}) {
+  return {
+    name,
+    isFile: true,
+    isDirectory: false,
+    isSymbolicLink: false,
+    mode: 0o600,
+    uid: 1001,
+    size: 137,
+    ...overrides,
+  };
+}
+
+function claudeDirEntry(name, overrides = {}) {
+  return {
+    name,
+    isFile: false,
+    isDirectory: true,
+    isSymbolicLink: false,
+    mode: 0o700,
+    uid: 1001,
+    size: 40,
     ...overrides,
   };
 }
@@ -253,6 +281,55 @@ describe("JAM-349 setup-token design: /run/sdlc/claude/oauth-token + wrapper chi
     expect(r.claudeCli).toMatchObject({ status: "PASS", detected: true });
   });
 
+  it("probe accepts signed-out /run/sdlc/claude with only Orca runtime files and reports claudeCredential absent", () => {
+    const obs = makeObs(
+      validClaudeCli(),
+      validRunSdlcClaude({
+        entries: [
+          claudeFileEntry("keybindings.json", { size: 137 }),
+          claudeFileEntry("orca-agent-view.json", { size: 142 }),
+          claudeFileEntry("settings.json", { size: 59392 }),
+        ],
+      }),
+    );
+    delete obs.claudeCredential;
+    const r = evaluateProbe(makeProbeInput(), obs);
+    expect(r.exitCode).toBe(0);
+    expect(r.credentials).toMatchObject({ status: "PASS", claudeCredential: "absent" });
+    expect(r.claudeCli).toMatchObject({ status: "PASS", detected: true });
+  });
+
+  it("probe accepts /run/sdlc/claude with Orca files, oauth-token, CLI files, and allowlisted 0700 subdirs", () => {
+    const obs = makeObs(
+      validClaudeCli(),
+      validRunSdlcClaude({
+        entries: [
+          claudeFileEntry("oauth-token", { mode: 0o400, size: 128 }),
+          claudeFileEntry("keybindings.json", { size: 137 }),
+          claudeFileEntry("orca-agent-view.json", { size: 142 }),
+          claudeFileEntry("settings.json", { size: 1024 * 1024 }),
+          claudeFileEntry("settings.local.json", { size: 64 }),
+          claudeFileEntry(".claude.json", { size: 256 }),
+          claudeFileEntry("history.jsonl", { size: 512 }),
+          claudeDirEntry("projects"),
+          claudeDirEntry("sessions"),
+        ],
+      }),
+    );
+    const r = evaluateProbe(makeProbeInput(), obs);
+    expect(r.exitCode).toBe(0);
+    expect(r.credentials).toMatchObject({ status: "PASS", claudeCredential: "tmpfs-only" });
+    expect(r.claudeCli).toMatchObject({ status: "PASS", detected: true });
+  });
+
+  it("probe accepts empty signed-out /run/sdlc/claude dir and reports claudeCredential absent", () => {
+    const obs = makeObs(validClaudeCli(), validRunSdlcClaude({ entries: [] }));
+    delete obs.claudeCredential;
+    const r = evaluateProbe(makeProbeInput(), obs);
+    expect(r.exitCode).toBe(0);
+    expect(r.credentials).toMatchObject({ status: "PASS", claudeCredential: "absent" });
+  });
+
   it("probe still rejects CLAUDE_CODE_OAUTH_TOKEN in non-claude process env", () => {
     const obs = makeObs(validClaudeCli(), validRunSdlcClaude());
     obs.envNames = ["CLAUDE_CODE_OAUTH_TOKEN"];
@@ -271,39 +348,166 @@ describe("JAM-349 setup-token design: /run/sdlc/claude/oauth-token + wrapper chi
     [
       "oauth-token mode 0600",
       validRunSdlcClaude({
-        entries: [{ name: "oauth-token", isFile: true, isSymbolicLink: false, mode: 0o600, uid: 1001 }],
+        entries: [claudeFileEntry("oauth-token", { mode: 0o600 })],
       }),
     ],
     [
       "oauth-token symlink",
       validRunSdlcClaude({
-        entries: [{ name: "oauth-token", isFile: false, isSymbolicLink: true, mode: 0o400, uid: 1001 }],
+        entries: [claudeFileEntry("oauth-token", { isFile: false, isSymbolicLink: true, mode: 0o400 })],
       }),
     ],
     [
-      "old .credentials.json present",
+      "oauth-token oversized (>1 MiB)",
       validRunSdlcClaude({
-        entries: [{ name: ".credentials.json", isFile: true, isSymbolicLink: false, mode: 0o600, uid: 1001 }],
+        entries: [claudeFileEntry("oauth-token", { mode: 0o400, size: 1024 * 1024 + 1 })],
       }),
     ],
     [
-      "unexpected file in claude dir",
+      "oauth-token is directory",
       validRunSdlcClaude({
-        entries: [{ name: "unexpected.txt", isFile: true, isSymbolicLink: false, mode: 0o600, uid: 1001 }],
+        entries: [claudeDirEntry("oauth-token", { mode: 0o400 })],
+      }),
+    ],
+    [
+      "settings.json mode 0644",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { mode: 0o644 })],
+      }),
+    ],
+    [
+      "settings.json executable bit (0700)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { mode: 0o700 })],
+      }),
+    ],
+    [
+      "settings.json mode 0400 (non-token file must be 0600)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { mode: 0o400 })],
+      }),
+    ],
+    [
+      "settings.json wrong uid",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { uid: 0 })],
+      }),
+    ],
+    [
+      "settings.json symlink",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { isFile: false, isSymbolicLink: true })],
+      }),
+    ],
+    [
+      "settings.json oversized (>1 MiB)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { size: 1024 * 1024 + 1 })],
+      }),
+    ],
+    [
+      "settings.json missing size metadata",
+      validRunSdlcClaude({
+        entries: [{ name: "settings.json", isFile: true, isDirectory: false, isSymbolicLink: false, mode: 0o600, uid: 1001 }],
+      }),
+    ],
+    [
+      "settings.json is directory",
+      validRunSdlcClaude({
+        entries: [claudeDirEntry("settings.json", { mode: 0o600 })],
+      }),
+    ],
+    [
+      "keybindings.json executable bit (0700)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("keybindings.json", { mode: 0o700 })],
+      }),
+    ],
+    [
+      "orca-agent-view.json oversized (>1 MiB)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("orca-agent-view.json", { size: 1024 * 1024 + 1 })],
+      }),
+    ],
+    [
+      "projects as regular file instead of directory",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("projects", { mode: 0o700 })],
+      }),
+    ],
+    [
+      "projects dir mode 0755",
+      validRunSdlcClaude({
+        entries: [claudeDirEntry("projects", { mode: 0o755 })],
+      }),
+    ],
+    [
+      "projects dir wrong uid",
+      validRunSdlcClaude({
+        entries: [claudeDirEntry("projects", { uid: 0 })],
       }),
     ],
     [
       "symlinked session dir",
       validRunSdlcClaude({
-        entries: [{ name: "projects", isFile: false, isSymbolicLink: true, mode: 0o700, uid: 1001 }],
+        entries: [claudeDirEntry("projects", { isDirectory: false, isSymbolicLink: true })],
       }),
     ],
-  ])("probe rejects /run/sdlc/claude when %s", (label, claudeDir) => {
+    [
+      "unknown subdirectory",
+      validRunSdlcClaude({
+        entries: [claudeDirEntry("unknown-dir")],
+      }),
+    ],
+    [
+      "old .credentials.json present",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry(".credentials.json")],
+      }),
+    ],
+    [
+      "pem file present",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("client.pem")],
+      }),
+    ],
+    [
+      "non-keybindings key file present",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("api-key.json")],
+      }),
+    ],
+    [
+      "sk-ant named file present",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("sk-ant-oat01.txt")],
+      }),
+    ],
+    [
+      "oauth named file other than oauth-token present",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("oauth.json")],
+      }),
+    ],
+    [
+      "unexpected file in claude dir",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("unexpected.txt")],
+      }),
+    ],
+    [
+      "duplicate entry name",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json"), claudeFileEntry("settings.json")],
+      }),
+    ],
+  ])("probe rejects /run/sdlc/claude when %s without leaking entry names", (label, claudeDir) => {
     const r = evaluateProbe(
       makeProbeInput(),
       makeObs(validClaudeCli(), claudeDir, label === "missing metadata"),
     );
     expect(r).toMatchObject({ exitCode: 1, code: "CREDENTIAL_BOUNDARY" });
+    expect(JSON.stringify(r)).not.toMatch(/sk-ant-oat01|api-key\.json|client\.pem|\.credentials\.json|unexpected\.txt|oauth\.json/);
   });
 });
 
@@ -549,6 +753,13 @@ describe("JAM-349 MUST 4: auto-updater, telemetry, error reporting, CLAUDE_CONFI
     expect(observe).toContain("lstatSync");
     expect(observe).toContain("observeRunSdlcClaude");
     expect(observe).toContain("claudeCli,");
+    const claudeObserver = observe.slice(
+      observe.indexOf("function observeRunSdlcClaude()"),
+      observe.indexOf("function observeClaudeCli()"),
+    );
+    expect(claudeObserver).toContain("isDirectory: est.isDirectory()");
+    expect(claudeObserver).toContain("size: est.size");
+    expect(claudeObserver).not.toContain("readFileSync");
   });
 
   it("readKeithClaudeStatus surfaces errors instead of silently swallowing them (NICE 4)", async () => {

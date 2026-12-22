@@ -31,9 +31,10 @@ node bin/container-computer.mjs plan --name keith-computer
 #    and refuses to mount it if the scan fails. sdlc-computer is not touched.
 node bin/container-computer.mjs create --name keith-computer
 
-# 3. Inject the Claude credential: STDIN ONLY, into tmpfs /run/sdlc/claude-credential
-#    (0400, uid 1001). Put YOUR credential command on the left of the pipe. The script never
-#    reads the Keychain, an env var or a file itself, and prints nothing about the value.
+# 3. Inject the Claude credential: STDIN ONLY, into tmpfs /run/sdlc/claude/oauth-token
+#    (dir 0700, file 0400, uid 1001). Put YOUR credential command on the left of the pipe.
+#    The script never reads the Keychain, an env var or a file itself, and prints nothing
+#    about the value.
 <your command that prints the credential to stdout> | node bin/keith-inject-credential.mjs
 #    tmpfs is cleared by a container restart: re-run this step after any restart.
 
@@ -93,8 +94,21 @@ the flag or guard modules.
   guard restores the symlink.
 - **Deploying requires a container restart:** running
   `node bin/container-computer.mjs restart --name keith-computer` deploys the
-  guard and restarts the container, which wipes `/run/sdlc`. Re-inject the Claude
-  credential (step 3 above) and complete a fresh Orca sign-in afterward.
+  guard and restarts the container, which wipes all of `/run/sdlc` (tmpfs).
+  Because both the Orca sign-in (`/run/sdlc/auth/credential`) and the Claude
+  setup-token (`/run/sdlc/claude/oauth-token`) live on `tmpfs`, **every
+  container restart requires a new James Orca sign-in and Claude token
+  re-injection:**
+  1. Restart the container (if not already restarted):
+     `node bin/container-computer.mjs restart --name keith-computer`
+  2. Have James complete a fresh Orca account sign-in in the container (if the
+     auth guard is disabled, also run
+     `docker exec --user agent orca-mac-docker-keith-computer node /opt/sdlc-orca/keith-auth-tmpfs.mjs`).
+  3. Re-inject the Claude setup-token via stdin (step 3 above):
+     `<your command that prints the token> | node bin/keith-inject-credential.mjs`
+  4. Re-run `node bin/container-computer.mjs probe --name keith-computer` (exit 0 = PASS).
+     Before step 3 is run, the probe still passes with `claudeCredential: "absent"`
+     as long as `/run/sdlc/claude` contains only allowlisted Orca/CLI runtime files.
 - **Reading the log:** guard lines go to `/var/log/sdlc-computer/server.stderr`
   (timestamp, action, `fsType`, and modes only — never contents or byte sizes):
   ```sh
@@ -109,6 +123,27 @@ the flag or guard modules.
   ```
   Note: the next `installKeith` or `restart --name keith-computer` writes the
   flag file again.
+
+### `/run/sdlc/claude` (`CLAUDE_CONFIG_DIR`) probe allowlist (JAM-349)
+
+`probe` validates `/run/sdlc/claude` by `lstat` metadata only (name, type, mode,
+uid, size — never file contents):
+
+- Directory `/run/sdlc/claude`: `tmpfs`, mode `0700`, uid `1001`, not a symlink.
+- Optional token file: `oauth-token` (regular file, not symlink, mode `0400`,
+  uid `1001`, size `<= 1 MiB`). When absent, `probe` reports
+  `claudeCredential: "absent"` (not a `CREDENTIAL_BOUNDARY` failure).
+- Allowlisted regular files (not symlink, mode `0600`, uid `1001`, size `<= 1 MiB`):
+  - Orca-written at startup: `keybindings.json`, `orca-agent-view.json`, `settings.json`
+  - Claude CLI runtime files: `settings.local.json`, `.claude.json`, `history.jsonl`
+- Allowlisted subdirectories (not symlink, mode `0700`, uid `1001`):
+  `projects`, `sessions`, `session-env`, `todos`, `plans`, `cache`, `statsig`,
+  `shell-snapshots`, `debug`, `file-history`, `telemetry`, `plugins`, `ide`,
+  `backups`.
+- Everything else fails closed with `CREDENTIAL_BOUNDARY` (unknown names,
+  symlinks, executable bits on files, wrong modes, oversized files `> 1 MiB`,
+  `.credentials.json`, `*.pem`, `*key*` other than `keybindings.json`,
+  `sk-ant*`, and `*oauth*` other than `oauth-token`).
 
 ### Probe process context and workspace
 

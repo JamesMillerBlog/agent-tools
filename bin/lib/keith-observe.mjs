@@ -111,9 +111,11 @@ const observeRunSdlcAuth = () => {
           return {
             name,
             isFile: est.isFile(),
+            isDirectory: est.isDirectory(),
             isSymbolicLink: est.isSymbolicLink(),
             mode: est.mode & 0o777,
             uid: est.uid,
+            size: est.size,
           };
         } catch {
           return { name, error: true };
@@ -159,9 +161,11 @@ function observeRunSdlcClaude() {
           return {
             name,
             isFile: est.isFile(),
+            isDirectory: est.isDirectory(),
             isSymbolicLink: est.isSymbolicLink(),
             mode: est.mode & 0o777,
             uid: est.uid,
+            size: est.size,
           };
         } catch {
           return { name, error: true };

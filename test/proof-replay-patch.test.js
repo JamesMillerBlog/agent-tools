@@ -16,7 +16,13 @@ function assertReplayWorkflowInvariants(text) {
   expect(wf.on).toHaveProperty("workflow_run");
   expect(wf.on?.workflow_dispatch).toBeUndefined();
   expect(wf.on?.pull_request_target).toBeUndefined();
-  expect(wf.permissions).toEqual({ contents: "read", checks: "read" });
+  expect(wf.permissions).toEqual({
+    contents: "read",
+    checks: "read",
+    "pull-requests": "read",
+    issues: "read",
+    actions: "read",
+  });
   expect(text).toContain("persist-credentials: false");
   expect(text).toContain("docker pull");
   expect(text).toContain("resolveReplayTarget");

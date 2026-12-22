@@ -158,9 +158,18 @@ export async function serveRequest(request, env, deps = {}) {
         deps.now?.() ?? Date.now(),
       );
     } else if (request.method === "GET" || request.method === "HEAD") {
-      result = env?.ASSETS
-        ? await env.ASSETS.fetch(request)
-        : response('{"error":"assets_unavailable"}', 503);
+      if (env?.ASSETS) {
+        const assetRequest =
+          url.pathname === "/"
+            ? new Request(new URL(`/index.html${url.search}`, url), {
+                method: request.method,
+                headers: request.headers,
+              })
+            : request;
+        result = await env.ASSETS.fetch(assetRequest);
+      } else {
+        result = response('{"error":"assets_unavailable"}', 503);
+      }
     } else {
       result = response('{"error":"method_not_allowed"}', 405);
     }

@@ -28,11 +28,14 @@ function assets(directory) {
   return {
     fetch: async (request) => {
       try {
+        // Match Wrangler's html_handling = "none": ASSETS does NOT map "/" to "/index.html".
         const pathname = new URL(request.url).pathname;
-        const name = pathname === "/" ? "index.html" : pathname.slice(1);
+        const name = pathname.slice(1);
         if (!/^[\w.-]+$/.test(name))
           return new Response("not found", { status: 404 });
-        return new Response(await readFile(join(directory, name)), {
+        const body =
+          request.method === "HEAD" ? null : await readFile(join(directory, name));
+        return new Response(body, {
           headers: {
             "Content-Type": name.endsWith(".html") ? "text/html" : "text/plain",
           },
@@ -157,6 +160,104 @@ test("Worker serves both pages and CSP on assets, API, refusal, preflight, missi
     });
     assert.equal(failed.status, 502);
     assert.equal(failed.headers.get("Content-Security-Policy"), expectedCsp);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("root path serves /index.html with identical headers/body, query preserved, HEAD works, non-GET/HEAD 405, docs clean", async () => {
+  const directory = await built();
+  try {
+    const worker = (await import("./worker.js")).default;
+    const seenUrls = [];
+    const baseAssets = assets(directory);
+    const env = {
+      ASSETS: {
+        fetch: async (req) => {
+          seenUrls.push(req.url);
+          return baseAssets.fetch(req);
+        },
+      },
+      ALLOWED_ORIGIN: origin,
+    };
+
+    const indexRes = await worker.fetch(new Request(origin + "/index.html"), env);
+    assert.equal(indexRes.status, 200);
+    const indexBody = await indexRes.text();
+    const indexHeaders = Object.fromEntries([...indexRes.headers.entries()]);
+
+    for (const path of ["/", "/?kind=contract"]) {
+      seenUrls.length = 0;
+      const res = await worker.fetch(new Request(origin + path), env);
+      assert.equal(res.status, 200, path);
+      assert.equal(await res.text(), indexBody, `${path} body matches /index.html`);
+      assert.deepEqual(
+        Object.fromEntries([...res.headers.entries()]),
+        indexHeaders,
+        `${path} headers match /index.html`,
+      );
+      const expectedSearch = path.includes("?") ? path.slice(path.indexOf("?")) : "";
+      assert.equal(
+        seenUrls[0],
+        `${origin}/index.html${expectedSearch}`,
+        `${path} preserves query string`,
+      );
+
+      const headRes = await worker.fetch(
+        new Request(origin + path, { method: "HEAD" }),
+        env,
+      );
+      assert.equal(headRes.status, 200, `HEAD ${path}`);
+      assert.equal(await headRes.text(), "", `HEAD ${path} empty body`);
+      assert.deepEqual(
+        Object.fromEntries([...headRes.headers.entries()]),
+        indexHeaders,
+        `HEAD ${path} headers match /index.html`,
+      );
+    }
+
+    for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
+      const res = await worker.fetch(new Request(origin + "/", { method }), env);
+      assert.equal(res.status, 405, `${method} /`);
+      assert.equal(res.headers.get("Content-Security-Policy"), expectedCsp);
+    }
+
+    const missing = await worker.fetch(new Request(origin + "/does-not-exist"), env);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get("Content-Security-Policy"), expectedCsp);
+
+    const rootDir = new URL("../", import.meta.url);
+    const docDirs = ["docs", "patches"];
+    const docFiles = [];
+    for (const rel of ["README.md", "grant-page-src/README.md"]) {
+      try {
+        docFiles.push([rel, await readFile(new URL(rel, rootDir), "utf8")]);
+      } catch {
+        // Optional root README.md may not exist.
+      }
+    }
+    const collectMd = async (relDir) => {
+      for (const entry of await readdir(new URL(relDir, rootDir), { withFileTypes: true })) {
+        const rel = `${relDir}/${entry.name}`;
+        if (entry.isDirectory()) await collectMd(rel);
+        else if (entry.name.endsWith(".md")) {
+          docFiles.push([rel, await readFile(new URL(rel, rootDir), "utf8")]);
+        }
+      }
+    };
+    for (const d of docDirs) await collectMd(d);
+    for (const [rel, text] of docFiles) {
+      assert.doesNotMatch(
+        text,
+        /grant\.jamesmiller\.blog\/index\.html/,
+        `${rel} must not link to /index.html on grant.jamesmiller.blog`,
+      );
+      assert.doesNotMatch(
+        text,
+        /(?:open|visit|navigate to)\s+`?\/index\.html/i,
+        `${rel} must not instruct opening /index.html`,
+      );
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

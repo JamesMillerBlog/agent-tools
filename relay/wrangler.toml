@@ -17,7 +17,7 @@ preview_urls = false
 
 [build]
 command = "node relay/build-assets.mjs"
-cwd = ".."
+cwd = "."
 
 [assets]
 directory = "./assets"

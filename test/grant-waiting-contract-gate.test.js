@@ -73,13 +73,19 @@ function makeGrantApi(auth, contractRunsBySha) {
 describe('REQ-GVC-1: enrolled PRs require newest contract-gate-enrolled run = success on current head', () => {
   it.each([
     ['missing run', {}],
-    ['failed run', { [SHA]: [{ id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'failure' }] }],
-    ['skipped job', { [SHA]: [{ id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'skipped' }] }],
-    ['success on older head only', { [OLD_SHA]: [{ id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'success' }] }],
+    ['failed run', { [SHA]: [{ id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'failure', app: { id: 15368 } }] }],
+    ['skipped job', { [SHA]: [{ id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'skipped', app: { id: 15368 } }] }],
+    ['success on older head only', { [OLD_SHA]: [{ id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'success', app: { id: 15368 } }] }],
     ['older success superseded by newer failure', {
       [SHA]: [
-        { id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'success' },
-        { id: 2, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'failure' },
+        { id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'success', app: { id: 15368 } },
+        { id: 2, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'failure', app: { id: 15368 } },
+      ],
+    }],
+    ['spoofed success from non-Actions app (Finding #3)', {
+      [SHA]: [
+        { id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'failure', app: { id: 15368 } },
+        { id: 2, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'success', app: { id: 99999 } },
       ],
     }],
   ])('grant-valid fails closed for %s', async (_label, runsBySha) => {
@@ -101,7 +107,7 @@ describe('REQ-GVC-1: enrolled PRs require newest contract-gate-enrolled run = su
     const mod = await import(pathToFileURL(join(dir, 'bin/grant-valid.mjs')).href);
     const auth = makeAuthenticator();
     const f = makeGrantApi(auth, {
-      [SHA]: [{ id: 2, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'success' }],
+      [SHA]: [{ id: 2, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'success', app: { id: 15368 } }],
     });
     const res = await mod.checkPullRequest(f.api, REPO, 7, {
       mode: 'passkey',
@@ -147,9 +153,14 @@ describe('REQ-GVC-1: enrolled PRs require newest contract-gate-enrolled run = su
       return { gh, calls };
     };
 
-    const failCase = makeGh([{ id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'skipped' }]);
+    const failCase = makeGh([{ id: 1, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'skipped', app: { id: 15368 } }]);
     const failCode = await mod.main([REPO, '7'], { gh: failCase.gh, now: () => NOW, sleep: async () => {}, out: () => {}, err: () => {} });
     expect(failCode).toBe(1);
     expect(failCase.calls.some(a => a[0] === 'pr' && a[1] === 'merge')).toBe(false);
+
+    const spoofCase = makeGh([{ id: 2, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'success', app: { id: 99999 } }]);
+    const spoofCode = await mod.main([REPO, '7'], { gh: spoofCase.gh, now: () => NOW, sleep: async () => {}, out: () => {}, err: () => {} });
+    expect(spoofCode).toBe(1);
+    expect(spoofCase.calls.some(a => a[0] === 'pr' && a[1] === 'merge')).toBe(false);
   });
 });

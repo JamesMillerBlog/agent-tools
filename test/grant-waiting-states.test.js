@@ -250,4 +250,86 @@ describe('REQ-GVS-1: grant-valid waiting/success/failure/stale states', () => {
     expect(res.valid).toBe(false);
     expect(writes.every(w => w.conclusion !== 'success')).toBe(true);
   });
+
+  it('ignores unsigned sha_mismatch line when reporting staleHead (Finding #7)', async () => {
+    const mod = await loadGrantValid();
+    const auth = makeAuthenticator();
+    const otherAuth = makeAuthenticator();
+    const fakeLine = encodeGrant(otherAuth.assert({ entries: [{ repo: REPO, pr: 7, sha: 'deadbeef'.repeat(5) }], exp: FUTURE }));
+    const f = makeApi({ sha: SHA_B, comments: [{ id: 20, body: `<!-- ${fakeLine} -->`, user: { login: 'attacker', type: 'User' } }] });
+    const res = await mod.checkPullRequest(f.api, REPO, 7, {
+      mode: 'passkey',
+      now: () => NOW,
+      credentialLoader: async () => ({ credential: auth.credential }),
+    });
+    expect(res.valid).toBe(false);
+    expect(res.state).toBe('pending');
+    expect(f.writes[0].body.output.summary).not.toContain('deadbee');
+  });
+
+  it('re-checks expiry immediately before writing success (mid-evaluation expiry race, Finding #5)', async () => {
+    const mod = await loadGrantValid();
+    const auth = makeAuthenticator();
+    const exp = new Date(NOW + 2000).toISOString();
+    let clock = NOW;
+    const f = makeApi({ sha: SHA_A, comments: [validComment(auth, { sha: SHA_A, exp })] });
+    const origApi = f.api;
+    const racingApi = async (p, method = 'GET', body) => {
+      if (p.includes('/pulls?state=open')) clock = NOW + 5000;
+      return origApi(p, method, body);
+    };
+    const res = await mod.checkPullRequest(racingApi, REPO, 7, {
+      mode: 'passkey',
+      now: () => clock,
+      credentialLoader: async () => ({ credential: auth.credential }),
+    });
+    expect(res.valid).toBe(false);
+    expect(res.code).toBe('expired');
+    expect(f.writes.every(w => w.body.conclusion !== 'success')).toBe(true);
+  });
+
+  it('aborts write when newestRun id changes to a different in_progress run (Finding #5)', async () => {
+    const mod = await loadGrantValid();
+    const auth = makeAuthenticator();
+    let reads = 0;
+    const writes = [];
+    const pr = {
+      number: 7,
+      state: 'open',
+      base: { ref: 'main', repo: { full_name: REPO } },
+      head: { sha: SHA_A, ref: 'feature/test', repo: { full_name: REPO } },
+      user: { login: 'octocat', type: 'User' },
+    };
+    const api = async (p, method = 'GET', body) => {
+      if (method === 'POST' || method === 'PATCH') { writes.push({ method, body }); return { id: 901, ...body }; }
+      if (p.includes('/check-runs?check_name=sdlc')) {
+        reads++;
+        if (reads === 1) return { check_runs: [] };
+        return {
+          check_runs: [{
+            id: 778,
+            name: 'sdlc / grant-valid',
+            head_sha: SHA_A,
+            status: 'in_progress',
+            app: { id: 15368 },
+            external_id: `grant-valid:7:${SHA_A}`,
+            output: { title: 'Waiting for grant', summary: 'Waiting' },
+          }],
+        };
+      }
+      if (p.includes('/check-runs?')) return { check_runs: [] };
+      if (p.includes('/issues/7/comments')) return [validComment(auth, { sha: SHA_A })];
+      if (p.includes('/pulls/7/files')) return [];
+      if (p.includes('/pulls?state=open')) return [pr];
+      if (p.endsWith('/pulls/7')) return pr;
+      return [];
+    };
+    const res = await mod.checkPullRequest(api, REPO, 7, {
+      mode: 'passkey',
+      now: () => NOW,
+      credentialLoader: async () => ({ credential: auth.credential }),
+    });
+    expect(res.code).toBe('race_aborted');
+    expect(writes).toHaveLength(0);
+  });
 });

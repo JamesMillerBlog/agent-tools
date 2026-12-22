@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -65,5 +65,30 @@ describe('REQ-GVD-1: edited event duplicate-run guard without skipping/cancellin
     expect(wf.jobs.recheck.if).toContain('github.event.changes.body.from');
     expect(wf.jobs.recheck.if).toContain('sdlc-grant-v2 ');
     expect(wf.jobs.recheck.if).toContain('sdlc-grant-exception-v1 ');
+  });
+
+  it('executes pr-artifacts.yml body-guard script on prose-only vs attest/Ticket/proof edits (Finding #13)', () => {
+    const dir = getPatchedDir();
+    const wf = parseDocument(readFileSync(join(dir, '.github/workflows/pr-artifacts.yml'), 'utf8')).toJS();
+    const script = wf.jobs.publish.steps[0].run.match(/<<'JS'\n([\s\S]*)\nJS/)[1];
+    const tmp = mkdtempSync(join(tmpdir(), 'gw-bg-'));
+    cleanups.push(tmp);
+    const runGuard = event => {
+      const evPath = join(tmp, 'event.json');
+      const outPath = join(tmp, 'out.txt');
+      writeFileSync(evPath, JSON.stringify(event));
+      writeFileSync(outPath, '');
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        env: { ...process.env, GITHUB_EVENT_PATH: evPath, GITHUB_OUTPUT: outPath },
+        encoding: 'utf8',
+      });
+      expect(r.status, r.stderr).toBe(0);
+      return readFileSync(outPath, 'utf8').trim();
+    };
+    const base = '## Summary\nOld\n\nTicket: [JAM-373]\nhttps://github.com/x/y/blob/sdlc-proofs/1/a.json\n<!-- sdlc:attest abc -->';
+    expect(runGuard({ action: 'edited', changes: { body: { from: base } }, pull_request: { body: base.replace('Old', 'New') } })).toBe('run=false');
+    expect(runGuard({ action: 'edited', changes: { body: { from: base } }, pull_request: { body: base.replace('JAM-373', 'JAM-374') } })).toBe('run=true');
+    expect(runGuard({ action: 'edited', changes: { body: { from: base } }, pull_request: { body: base.replace('a.json', 'b.json') } })).toBe('run=true');
+    expect(runGuard({ action: 'edited', changes: { body: { from: base } }, pull_request: { body: base.replace('abc', 'def') } })).toBe('run=true');
   });
 });

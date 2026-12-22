@@ -176,4 +176,87 @@ describe('REQ-GVF-1: single producer, workflow permissions, competing runs, and 
     expect(doc).toContain('No `workflows` or `administration`');
     expect(doc).toContain('"checks": "read"');
   });
+
+  it('treats missing/empty external_id as a competing run in grant-valid and merge-pr (Finding #4)', async () => {
+    const dir = getPatchedDir();
+    const gv = await import(pathToFileURL(join(dir, 'bin/grant-valid.mjs')).href);
+    const mp = await import(pathToFileURL(join(dir, 'bin/merge-pr.mjs')).href);
+    const pr = {
+      number: 7,
+      state: 'open',
+      base: { ref: 'main', repo: { full_name: REPO } },
+      head: { sha: SHA, ref: 'feature/test', repo: { full_name: REPO } },
+      user: { login: 'octocat', type: 'User' },
+    };
+    const gvApi = async (p, method = 'GET', body) => {
+      if (method === 'POST' || method === 'PATCH') return { id: 999, ...body };
+      if (p.includes('/check-runs?check_name=sdlc')) {
+        return {
+          check_runs: [{
+            id: 60,
+            name: 'sdlc / grant-valid',
+            head_sha: SHA,
+            status: 'completed',
+            conclusion: 'success',
+            app: { id: 15368 },
+            external_id: null,
+          }],
+        };
+      }
+      if (p.includes('/pulls/7/files')) return [];
+      if (p.includes('/issues/7/comments')) return [];
+      if (p.includes('/pulls?state=open')) return [pr];
+      if (p.endsWith('/pulls/7')) return pr;
+      return [];
+    };
+    const res = await gv.checkPullRequest(gvApi, REPO, 7, { mode: 'passkey', credentialLoader: async () => ({ credential: {} }) });
+    expect(res.valid).toBe(false);
+    expect(res.code).toBe('competing_run');
+
+    expect(mp.hasCompetingGrantRuns([{ id: 60, name: 'sdlc / grant-valid', status: 'completed', conclusion: 'success', app: { id: 15368 }, external_id: '' }], 7, SHA)).toBeTruthy();
+  });
+
+  it('paginates grant-valid check runs past 100 entries to catch competing runs on page 2 (Finding #4)', async () => {
+    const dir = getPatchedDir();
+    const gv = await import(pathToFileURL(join(dir, 'bin/grant-valid.mjs')).href);
+    const pr = {
+      number: 7,
+      state: 'open',
+      base: { ref: 'main', repo: { full_name: REPO } },
+      head: { sha: SHA, ref: 'feature/test', repo: { full_name: REPO } },
+      user: { login: 'octocat', type: 'User' },
+    };
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      id: i + 1,
+      name: 'sdlc / grant-valid',
+      head_sha: SHA,
+      status: 'completed',
+      conclusion: 'failure',
+      app: { id: 15368 },
+      external_id: `grant-valid:7:${SHA}`,
+    }));
+    const page2 = [{
+      id: 101,
+      name: 'sdlc / grant-valid',
+      head_sha: SHA,
+      status: 'completed',
+      conclusion: 'success',
+      app: { id: 15368 },
+      external_id: 'spoofed-on-page-2',
+    }];
+    const api = async (p, method = 'GET', body) => {
+      if (method === 'POST' || method === 'PATCH') return { id: 999, ...body };
+      if (p.includes('/check-runs?check_name=sdlc')) {
+        return { check_runs: p.includes('page=2') ? page2 : page1 };
+      }
+      if (p.includes('/pulls/7/files')) return [];
+      if (p.includes('/issues/7/comments')) return [];
+      if (p.includes('/pulls?state=open')) return [pr];
+      if (p.endsWith('/pulls/7')) return pr;
+      return [];
+    };
+    const res = await gv.checkPullRequest(api, REPO, 7, { mode: 'passkey', credentialLoader: async () => ({ credential: {} }) });
+    expect(res.valid).toBe(false);
+    expect(res.code).toBe('competing_run');
+  });
 });

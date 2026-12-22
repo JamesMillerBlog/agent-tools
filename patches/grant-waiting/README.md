@@ -35,3 +35,7 @@ Admin patch bundle implementing `docs/grant-valid-waiting-design.md` (Option A) 
 2. In `JamesMillerBlog/agent-tools`: apply `agent-tools.patch`, `agent-tools-workflows.patch`, and (if needed) updated apply-tests patch `agent-tools-tests.patch` atomically.
 3. Verify throwaway PR shows `in_progress` ("Waiting for grant") -> `completed/success` -> `CLEAN`.
 4. Separately, in `JamesMillerBlog/blog`: apply `blog.patch` with the matching image digest.
+
+## Review follow-up notes
+
+- **Declined NICE #10 (import from `src/lib/exception-paths.js`):** `src/lib/exception-paths.js` does not exist on `main` yet (ships in JAM-374); `bin/grant-valid.mjs` keeps the embedded `GATE_GRANT_EXCEPTION_PATHS` copy with ASCII case-folded matching until JAM-374 lands.

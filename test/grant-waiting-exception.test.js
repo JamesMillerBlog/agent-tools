@@ -219,4 +219,70 @@ describe('REQ-GVX-1: exception-set enforcement via sdlc-grant-exception-v1', () 
     expect(calls.some(a => a[0] === 'pr' && a[1] === 'merge')).toBe(false);
     expect(stderr.join('\n')).toMatch(/exception/i);
   });
+
+  it('merge-pr paginates past 100 PR files and catches exception-set file on page 2 (Finding #1)', async () => {
+    const dir = getPatchedDir();
+    const mod = await import(pathToFileURL(join(dir, 'bin/merge-pr.mjs')).href);
+    const auth = makeAuthenticator();
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ filename: `docs/f${i}.md`, status: 'modified' }));
+    const page2 = [{ filename: 'bin/merge-pr.mjs', status: 'modified' }];
+    const gh = async args => {
+      const joined = args.join(' ');
+      if (joined.includes('/pulls/7/files')) {
+        return { code: 0, stdout: JSON.stringify(joined.includes('page=2') ? page2 : page1), stderr: '' };
+      }
+      return { code: 0, stdout: '[]', stderr: '' };
+    };
+    const res = await mod.verifiedExceptionGrantExists({
+      gh, repo: REPO, pr: 7, head: SHA, now: NOW,
+      credential: auth.credential, comments: [makeV2Comment(auth, 1)],
+      changedFiles: 101,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.why).toMatch(/exception/i);
+  });
+
+  it('grant-valid fails closed when PR file count hits 3000-file truncation cap (Finding #2)', async () => {
+    const dir = getPatchedDir();
+    const mod = await import(pathToFileURL(join(dir, 'bin/grant-valid.mjs')).href);
+    const auth = makeAuthenticator();
+    const pr = {
+      number: 7,
+      state: 'open',
+      changed_files: 3001,
+      base: { ref: 'main', repo: { full_name: REPO } },
+      head: { sha: SHA, ref: 'feature/test', repo: { full_name: REPO } },
+      user: { login: 'octocat', type: 'User' },
+    };
+    const api = async (p, method = 'GET', body) => {
+      if (method === 'POST' || method === 'PATCH') return { id: 500, ...body };
+      if (p.includes('/check-runs?')) return { check_runs: [] };
+      if (p.includes('/pulls/7/files')) {
+        return Array.from({ length: 100 }, (_, i) => ({ filename: `docs/f${i}.md`, status: 'modified' }));
+      }
+      if (p.includes('/issues/7/comments')) return [makeV2Comment(auth, 1)];
+      if (p.includes('/pulls?state=open')) return [pr];
+      if (p.endsWith('/pulls/7')) return pr;
+      return [];
+    };
+    const res = await mod.checkPullRequest(api, REPO, 7, {
+      mode: 'passkey',
+      now: () => NOW,
+      credentialLoader: async () => ({ credential: auth.credential }),
+    });
+    expect(res.valid).toBe(false);
+    expect(res.code).toBe('files_truncated');
+  });
+
+  it('enforces UTF-16 order vectors, renames (previous_filename), deletions, and ASCII case-folded collision (Findings #10, #13)', async () => {
+    const dir = getPatchedDir();
+    const mod = await import(pathToFileURL(join(dir, 'bin/grant-valid.mjs')).href);
+    expect(mod.compareUtf16('B.mjs', 'a.mjs')).toBeLessThan(0);
+    expect(mod.compareUtf16('a-b.mjs', 'a_b.mjs')).toBeLessThan(0);
+    expect(mod.touchedExceptionPaths([{ filename: 'docs/moved.md', previous_filename: 'bin/merge-pr.mjs', status: 'renamed' }]))
+      .toEqual(['bin/merge-pr.mjs']);
+    expect(mod.touchedExceptionPaths([{ filename: 'relay/worker.js', status: 'removed' }]))
+      .toEqual(['relay/worker.js']);
+    expect(mod.isExceptionPath('Relay/worker.js')).toBe(true);
+  });
 });

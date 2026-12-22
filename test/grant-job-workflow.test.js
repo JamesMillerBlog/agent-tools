@@ -42,6 +42,97 @@ function context(repo, branch = 'feature', author = 'agent-sdlc-tools[bot]', for
     draft: branch.startsWith('mergify/'), user: { login: author }, head: { repo: { full_name: fork ? 'outside/fork' : full } },
   } } };
 }
+const CONTRACT_GATE_WORKFLOW = 'contract-gate.yml';
+const CONTRACT_GATE_TEMPLATE = join(root, 'patches/proofs-activation-v3/contract-gate.yml.txt');
+const CONTRACT_GATE_LANDED = join(root, '.github/workflows/contract-gate.yml');
+const CONTRACT_GATE_PERMISSIONS = {
+  actions: 'read',
+  contents: 'read',
+  issues: 'read',
+  'pull-requests': 'read',
+};
+const CONTRACT_GATE_PRT_TYPES = ['opened', 'synchronize', 'reopened', 'edited'];
+const HEAD_REF_PATTERN = /github\.event\.pull_request\.head\b|pull_request\.head\b|\bhead\.(?:sha|ref|repo)\b|\bgithub\.head_ref\b|pull_request\s*\[\s*['"]head['"]\s*\]|fromJSON\s*\([^)]*(?:head|pull_request)/i;
+
+function hasPullRequestTargetTrigger(workflow) {
+  const on = workflow?.on;
+  if (typeof on === 'string') return on === 'pull_request_target';
+  if (Array.isArray(on)) return on.includes('pull_request_target');
+  return Boolean(on && typeof on === 'object' && Object.hasOwn(on, 'pull_request_target'));
+}
+
+function collectStrings(value, out = []) {
+  if (typeof value === 'string') out.push(value);
+  else if (Array.isArray(value)) for (const item of value) collectStrings(item, out);
+  else if (value && typeof value === 'object') for (const v of Object.values(value)) collectStrings(v, out);
+  return out;
+}
+
+function assertContractGateSafety(workflow, label = CONTRACT_GATE_WORKFLOW) {
+  expect(workflow?.on && typeof workflow.on === 'object' && !Array.isArray(workflow.on), `${label} on trigger`).toBe(true);
+  expect(Object.keys(workflow.on), `${label} trigger keys`).toEqual(['pull_request_target']);
+  expect(Object.keys(workflow.on.pull_request_target ?? {}), `${label} pull_request_target keys`).toEqual(['types']);
+  expect(workflow.on.pull_request_target.types, `${label} pull_request_target types`).toEqual(CONTRACT_GATE_PRT_TYPES);
+
+  expect(workflow.permissions, `${label} top-level permissions`).toEqual(CONTRACT_GATE_PERMISSIONS);
+
+  const jobs = Object.entries(workflow.jobs ?? {});
+  expect(jobs.length, `${label} must define jobs`).toBeGreaterThan(0);
+
+  for (const field of [workflow.env, workflow.concurrency, workflow.defaults]) {
+    for (const text of collectStrings(field)) {
+      expect(text, `${label} top-level field must not reference PR head`).not.toMatch(HEAD_REF_PATTERN);
+    }
+  }
+
+  for (const [jobId, job] of jobs) {
+    expect(job.permissions, `${label} job ${jobId} must not declare permissions`).toBeUndefined();
+    for (const field of [job.if, job.env, job.concurrency, job.outputs, job.defaults]) {
+      for (const text of collectStrings(field)) {
+        expect(text, `${label} job ${jobId} must not reference PR head`).not.toMatch(HEAD_REF_PATTERN);
+      }
+    }
+
+    const steps = job.steps ?? [];
+    expect(steps.length, `${label} job ${jobId} must define steps`).toBeGreaterThan(0);
+    const first = steps[0];
+    expect(first.uses, `${label} job ${jobId} first step must be base-ref check (not uses)`).toBeUndefined();
+    expect(first.env?.BASE_REF, `${label} job ${jobId} first step BASE_REF`).toBe('${{ github.event.pull_request.base.ref }}');
+    expect(first.env?.DEFAULT_BRANCH, `${label} job ${jobId} first step DEFAULT_BRANCH`).toBe('${{ github.event.repository.default_branch }}');
+    expect(first.env?.BASE_SHA, `${label} job ${jobId} first step BASE_SHA`).toBe('${{ github.sha }}');
+    expect(first.run ?? '', `${label} job ${jobId} first step run must guard base ref`).toContain('"$BASE_REF" != "$DEFAULT_BRANCH"');
+    expect(first.run ?? '', `${label} job ${jobId} first step run must fail closed`).toContain('exit 1');
+
+    for (const [idx, step] of steps.entries()) {
+      const stepLabel = `${label} job ${jobId} step ${idx}`;
+      if (String(step.uses ?? '').toLowerCase().startsWith('actions/checkout')) {
+        expect(step.with?.ref, `${stepLabel} checkout ref`).toBe('${{ github.sha }}');
+        expect(step.with?.['persist-credentials'], `${stepLabel} checkout persist-credentials`).toBe(false);
+      }
+      for (const field of [step.run, step.env, step.with, step.if]) {
+        for (const text of collectStrings(field)) {
+          expect(text, `${stepLabel} must not reference PR head`).not.toMatch(HEAD_REF_PATTERN);
+        }
+      }
+    }
+  }
+}
+
+function assertPullRequestTargetPolicy(repo, all) {
+  for (const [name, workflow] of Object.entries(all)) {
+    if (hasPullRequestTargetTrigger(workflow)) {
+      expect(
+        repo === 'agent-tools' && name === CONTRACT_GATE_WORKFLOW,
+        `${repo} workflow ${name} must not use pull_request_target`,
+      ).toBe(true);
+      assertContractGateSafety(workflow, `${repo}:.github/workflows/${name}`);
+    }
+    for (const producer of Object.values(workflow.jobs ?? {})) {
+      for (const step of producer.steps ?? []) expect(step.run ?? '').not.toMatch(/node bin\/grant-valid\.mjs/);
+    }
+  }
+}
+
 function assertContracts(repo, all, allowedImages = [image]) {
   const caller = all[file(repo)];
   const job = caller.jobs['grant-valid'];
@@ -66,12 +157,7 @@ function assertContracts(repo, all, allowedImages = [image]) {
   expect(refresh.jobs.recheck.if).toContain('run_attempt == 1');
   expect(refresh.jobs.recheck.steps.every(step => !step.uses)).toBe(true);
   expect(refresh.jobs.recheck.steps[0].run).not.toMatch(/check-runs|checkPullRequest|comment\.body|\$\{\{.*github\.event/);
-  for (const workflow of Object.values(all)) {
-    expect(workflow.on?.pull_request_target).toBeUndefined();
-    for (const producer of Object.values(workflow.jobs ?? {})) {
-      for (const step of producer.steps ?? []) expect(step.run ?? '').not.toMatch(/node bin\/grant-valid\.mjs/);
-    }
-  }
+  assertPullRequestTargetPolicy(repo, all);
   const required = repo === 'agent-tools'
     ? ['sdlc / gate', 'test', 'sdlc / grant-valid']
     : ['sdlc / gate', 'Dependency Audit', 'Secret Scan', 'sdlc / grant-valid'];
@@ -113,6 +199,114 @@ const blogRoot = process.env.SDLC_BLOG_ROOT;
 it.skipIf(!blogRoot)('landed blog workflows satisfy the same contract', () => {
   expect(existsSync(join(blogRoot, '.github/workflows/sdlc.yml'))).toBe(true);
   assertContracts('blog', workflows(join(blogRoot, '.github/workflows')));
+});
+
+describe('contract-gate pull_request_target safety policy', () => {
+  it('validates patches/proofs-activation-v3/contract-gate.yml.txt template', () => {
+    assertContractGateSafety(yaml(CONTRACT_GATE_TEMPLATE), 'patches/proofs-activation-v3/contract-gate.yml.txt');
+  });
+
+  it('validates landed .github/workflows/contract-gate.yml when present', () => {
+    if (!existsSync(CONTRACT_GATE_LANDED)) return;
+    assertContractGateSafety(yaml(CONTRACT_GATE_LANDED), '.github/workflows/contract-gate.yml');
+  });
+
+  it('rejects extra top-level permission, write-all, and job-level permissions', () => {
+    const base = yaml(CONTRACT_GATE_TEMPLATE);
+    const extraScope = structuredClone(base);
+    extraScope.permissions['id-token'] = 'write';
+    expect(() => assertContractGateSafety(extraScope, 'extra-scope')).toThrow();
+
+    const writeAll = structuredClone(base);
+    writeAll.permissions = 'write-all';
+    expect(() => assertContractGateSafety(writeAll, 'write-all')).toThrow();
+
+    const writeContents = structuredClone(base);
+    writeContents.permissions.contents = 'write';
+    expect(() => assertContractGateSafety(writeContents, 'write-contents')).toThrow();
+
+    const jobPerm = structuredClone(base);
+    jobPerm.jobs.classify.permissions = { contents: 'read' };
+    expect(() => assertContractGateSafety(jobPerm, 'job-perm')).toThrow();
+  });
+
+  it('rejects actions/checkout without ref github.sha or with persist-credentials not false', () => {
+    const base = yaml(CONTRACT_GATE_TEMPLATE);
+    const noRef = structuredClone(base);
+    delete noRef.jobs.classify.steps[1].with.ref;
+    expect(() => assertContractGateSafety(noRef, 'no-ref')).toThrow();
+
+    const wrongRef = structuredClone(base);
+    wrongRef.jobs.classify.steps[1].with.ref = '${{ github.event.pull_request.base.sha }}';
+    expect(() => assertContractGateSafety(wrongRef, 'wrong-ref')).toThrow();
+
+    const persistCreds = structuredClone(base);
+    persistCreds.jobs.classify.steps[1].with['persist-credentials'] = true;
+    expect(() => assertContractGateSafety(persistCreds, 'persist-creds')).toThrow();
+  });
+
+  it('rejects pull_request.head references in run, env, with, if, and fromJSON', () => {
+    const base = yaml(CONTRACT_GATE_TEMPLATE);
+    const inRun = structuredClone(base);
+    inRun.jobs.classify.steps[3].run += '\necho ${{ github.event.pull_request.head.sha }}';
+    expect(() => assertContractGateSafety(inRun, 'head-in-run')).toThrow();
+
+    const inEnv = structuredClone(base);
+    inEnv.jobs.classify.steps[3].env.HEAD_REF = '${{ github.event.pull_request.head.ref }}';
+    expect(() => assertContractGateSafety(inEnv, 'head-in-env')).toThrow();
+
+    const inWith = structuredClone(base);
+    inWith.jobs.classify.steps[1].with.repository = '${{ github.event.pull_request.head.repo.full_name }}';
+    expect(() => assertContractGateSafety(inWith, 'head-in-with')).toThrow();
+
+    const inIf = structuredClone(base);
+    inIf.jobs.classify.steps[3].if = "github.event.pull_request.head.ref != 'x'";
+    expect(() => assertContractGateSafety(inIf, 'head-in-if')).toThrow();
+
+    const inFromJson = structuredClone(base);
+    inFromJson.jobs.classify.steps[3].env.META = '${{ fromJSON(github.event.pull_request.head) }}';
+    expect(() => assertContractGateSafety(inFromJson, 'head-in-fromJSON')).toThrow();
+  });
+
+  it('rejects jobs where the base-ref check step is not first', () => {
+    const base = yaml(CONTRACT_GATE_TEMPLATE);
+    const swapped = structuredClone(base);
+    const [checkStep, checkoutStep] = swapped.jobs.classify.steps;
+    swapped.jobs.classify.steps = [checkoutStep, checkStep, ...swapped.jobs.classify.steps.slice(2)];
+    expect(() => assertContractGateSafety(swapped, 'check-not-first')).toThrow();
+  });
+
+  it('rejects unexpected triggers mixed with pull_request_target or altered types', () => {
+    const base = yaml(CONTRACT_GATE_TEMPLATE);
+    const withPr = structuredClone(base);
+    withPr.on.pull_request = { types: ['opened'] };
+    expect(() => assertContractGateSafety(withPr, 'mixed-pr')).toThrow();
+
+    const withWorkflowRun = structuredClone(base);
+    withWorkflowRun.on.workflow_run = { workflows: ['test'], types: ['completed'] };
+    expect(() => assertContractGateSafety(withWorkflowRun, 'mixed-workflow-run')).toThrow();
+
+    const alteredTypes = structuredClone(base);
+    alteredTypes.on.pull_request_target.types = ['opened', 'synchronize'];
+    expect(() => assertContractGateSafety(alteredTypes, 'altered-types')).toThrow();
+  });
+
+  it('forbids pull_request_target on every workflow except exact agent-tools contract-gate.yml', () => {
+    const template = yaml(CONTRACT_GATE_TEMPLATE);
+    expect(() => assertPullRequestTargetPolicy('agent-tools', { 'contract-gate.yml': template })).not.toThrow();
+    expect(() => assertPullRequestTargetPolicy('blog', { 'contract-gate.yml': template })).toThrow();
+    for (const forbidden of [
+      'other.yml',
+      'contract-gate-extra.yml',
+      'my-contract-gate.yml',
+      'Contract-Gate.yml',
+      'contract-gate.yaml',
+      'contract-gate.yml.txt',
+      'patches/other/contract-gate.yml.txt',
+    ]) {
+      expect(() => assertPullRequestTargetPolicy('agent-tools', { [forbidden]: template }), forbidden).toThrow();
+    }
+  });
 });
 
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;

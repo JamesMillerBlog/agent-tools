@@ -1,5 +1,7 @@
 // @ts-check
 import { provisionAttestation, renewAttestation } from "../lib/attest-host.js";
+import { provisionContractProofContext } from "../../bin/provision-proof-context.mjs";
+import { TICKET } from "../lib/proof-contract.js";
 import { watchToken } from "../lib/refresh-watch.js";
 import { spawn } from "node:child_process";
 import {
@@ -653,6 +655,50 @@ async function create(env, dependencies, stderr) {
       "-c",
       "rm -f /run/sdlc/askpass /home/agent/.sdlc-askpass",
     ]);
+    if (env.SDLC_TICKET) {
+      if (!TICKET.test(env.SDLC_TICKET))
+        throw new RecipeError("Invalid SDLC_TICKET", 2);
+      if (publicOnly || !token)
+        throw new RecipeError(
+          "Contract proof provisioning requires authenticated app token",
+          2,
+        );
+      let digest = /@(sha256:[a-f0-9]{64})$/.exec(image)?.[1] ?? "";
+      if (!digest) {
+        const repoDigests = parseDockerJson(
+          await execute("docker", [
+            "image",
+            "inspect",
+            image,
+            "--format",
+            "{{json .RepoDigests}}",
+          ]),
+        );
+        const match = Array.isArray(repoDigests)
+          ? repoDigests
+              .map((entry) => /@(sha256:[a-f0-9]{64})$/.exec(String(entry))?.[1])
+              .find(Boolean)
+          : undefined;
+        if (!match)
+          throw new RecipeError(
+            "Contract proof provisioning requires an image with a sha256 digest",
+          );
+        digest = match;
+      }
+      await (
+        dependencies.provisionContractProofContext ||
+        provisionContractProofContext
+      )({
+        id,
+        repo,
+        ticket: env.SDLC_TICKET,
+        image: digest,
+        githubToken: token.token,
+        env,
+        execute: (/** @type {string[]} */ args, /** @type {string} */ bytes) =>
+          execute("docker", args, bytes),
+      });
+    }
     if (token && !noProviderKey) await configureAgentProvider(id, execute);
     await execute("ssh", [
       "-o",

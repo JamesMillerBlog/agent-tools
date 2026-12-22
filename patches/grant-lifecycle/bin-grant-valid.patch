@@ -1,0 +1,191 @@
+diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
+index 52a4ed0..38f0c3d 100644
+--- a/bin/grant-valid.mjs
++++ b/bin/grant-valid.mjs
+@@ -525,6 +525,11 @@ export function findCompetingRuns(runs, expectedExternalId) {
+   return runs.filter(r => r.external_id !== expectedExternalId);
+ }
+ 
++// Legacy runs created in_progress by the old waiting design; only our own lineage is ever retired.
++export function findLegacyInProgressRuns(runs, expectedExternalId) {
++  return runs.filter(r => r.external_id === expectedExternalId && r.status !== 'completed');
++}
++
+ export async function checkContractGateEnrolled(api, root, head) {
+   const { runs: rawRuns, truncated } = await listCheckRuns(api, root, head, CONTRACT_GATE_ENROLLED_CHECK);
+   if (truncated) {
+@@ -548,6 +553,7 @@ function titleFor(result) {
+   if (result.valid) return 'Human grant valid';
+   if (result.state === 'pending') return 'Waiting for grant';
+   if (result.code === 'expired') return 'Grant expired';
++  if (result.code === 'revoked') return 'Grant revoked';
+   if (result.code === 'competing_run') return 'Competing grant-valid check run';
+   if (result.code === 'exception_grant_missing') return 'Exception grant required';
+   if (result.code === 'contract_gate_failed') return 'Contract gate required';
+@@ -567,7 +573,7 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
+   const evalTag = `eval_id=${evalId}:${evalStartedIso}`;
+ 
+   const initialRuns = await listGrantRuns(api, root, head);
+-  const initialLatest = initialRuns.sort((a, b) => (b.id ?? 0) - (a.id ?? 0))[0] ?? null;
++  const initialLatest = [...initialRuns].sort((a, b) => (b.id ?? 0) - (a.id ?? 0))[0] ?? null;
+ 
+   const publish = async (result, { recheck = true } = {}) => {
+     // Re-check expiry immediately before writing success (closes mid-evaluation expiry race).
+@@ -580,72 +586,105 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
+         grantExp: result.grantExp,
+       };
+     }
+-    const title = titleFor(result);
+-    const codePrefix = result.code && result.code !== 'valid' && result.code !== 'missing' ? `code=${result.code} ` : '';
+-    const summary = `${codePrefix}${result.reason} ${evalTag}`.trim();
+-    const latest = recheck ? await newestRun(api, root, head) : initialLatest;
+ 
+-    // Pre-write race guard: if newestRun ID changed at all during evaluation, abort stale write.
++    // Pre-write run list fetch & race guard: one listGrantRuns call serves the stale-write
++    // guard, the competing-producer re-check and legacy in_progress retirement below.
++    const currentRuns = recheck ? await listGrantRuns(api, root, head) : initialRuns;
++    const latest = [...currentRuns].sort((a, b) => (b.id ?? 0) - (a.id ?? 0))[0] ?? null;
++
++    // Pre-write race guard: if the newest run ID changed at all during evaluation, abort stale write.
+     if (recheck && initialLatest?.id !== latest?.id) {
+       return { written: false, aborted: true, effectiveResult: result };
+     }
++    if (recheck && result.code !== 'competing_run' && (currentRuns.truncated || findCompetingRuns(currentRuns, externalId).length > 0)) {
++      return { written: false, aborted: true, effectiveResult: result };
++    }
++
++    // Revocation promotion: pending while a passing run already exists on this head means
++    // the grant comment was deleted or edited out after the success was posted.
++    if (result.state === 'pending' && latest && latest.status === 'completed' && (latest.conclusion === 'success' || latest.conclusion === 'neutral')) {
++      result = {
++        valid: false,
++        state: 'invalid',
++        code: 'revoked',
++        reason: `Grant revoked or no longer present for head ${String(head ?? '').slice(0, 7)}.`,
++      };
++    }
++
++    const title = titleFor(result);
++    const codePrefix = result.code && result.code !== 'valid' && result.code !== 'missing' ? `code=${result.code} ` : '';
++    const summary = `${codePrefix}${result.reason} ${evalTag}`.trim();
+ 
+-    let written;
+     if (result.state === 'pending') {
+-      if (latest && latest.status === 'in_progress') {
+-        if (stripEvalId(latest.output?.summary) === stripEvalId(summary) && latest.output?.title === title) {
+-          return { written: false, id: latest.id, effectiveResult: result };
+-        }
+-        await api(`${root}/check-runs/${latest.id}`, 'PATCH', {
+-          external_id: externalId,
+-          output: { title, summary },
+-        });
+-        written = { written: true, method: 'PATCH', id: latest.id, effectiveResult: result };
+-      } else {
+-        const created = await api(`${root}/check-runs`, 'POST', {
+-          name: CONTEXT,
+-          head_sha: head,
+-          status: 'in_progress',
+-          external_id: externalId,
+-          output: { title, summary },
+-        });
+-        written = { written: true, method: 'POST', id: created?.id, effectiveResult: result };
+-      }
+-    } else {
+-      const conclusion = result.valid ? 'success' : 'failure';
+-      if (latest && latest.status === 'completed' && latest.conclusion === conclusion) {
+-        if (conclusion === 'success' || stripEvalId(latest.output?.summary) === stripEvalId(summary)) {
+-          return { written: false, id: latest.id, effectiveResult: result };
++      // Waiting: no-op. Never create an in_progress run (the required check stays missing,
++      // which GitHub reports as waiting), and never retire a legacy in_progress run while
++      // ungranted (a neutral conclusion would count as passing).
++      return { written: false, id: latest?.id, effectiveResult: result };
++    }
++
++    if (result.valid) {
++      const stranded = findLegacyInProgressRuns(currentRuns, externalId);
++      if (latest && latest.status === 'completed' && latest.conclusion === 'success') {
++        // Idempotent success: heal any unretired legacy in_progress runs without a duplicate POST.
++        for (const s of stranded) {
++          await api(`${root}/check-runs/${s.id}`, 'PATCH', {
++            status: 'completed',
++            conclusion: 'neutral',
++            external_id: externalId,
++            output: {
++              title: 'Superseded',
++              summary: `Superseded by fresh ${CONTEXT} run ${latest.id} ${evalTag}`.trim(),
++            },
++          });
+         }
++        return { written: false, id: latest.id, effectiveResult: result };
+       }
+-      if (latest && latest.status === 'in_progress') {
+-        await api(`${root}/check-runs/${latest.id}`, 'PATCH', {
++      // Fail-closed ordering: FIRST POST the fresh completed/success run, and only then
++      // retire stranded legacy in_progress runs as completed/neutral (never PATCH to success).
++      const created = await api(`${root}/check-runs`, 'POST', {
++        name: CONTEXT,
++        head_sha: head,
++        status: 'completed',
++        conclusion: 'success',
++        external_id: externalId,
++        output: { title, summary },
++      });
++      for (const s of stranded) {
++        await api(`${root}/check-runs/${s.id}`, 'PATCH', {
+           status: 'completed',
+-          conclusion,
++          conclusion: 'neutral',
+           external_id: externalId,
+-          output: { title, summary },
++          output: {
++            title: 'Superseded',
++            summary: `Superseded by fresh ${CONTEXT} run ${created?.id ?? 'new'} ${evalTag}`.trim(),
++          },
+         });
+-        written = { written: true, method: 'PATCH', id: latest.id, effectiveResult: result };
+-      } else {
+-        const created = await api(`${root}/check-runs`, 'POST', {
+-          name: CONTEXT,
+-          head_sha: head,
+-          status: 'completed',
+-          conclusion,
+-          external_id: externalId,
+-          output: { title, summary },
+-        });
+-        written = { written: true, method: 'POST', id: created?.id, effectiveResult: result };
+       }
+-    }
+-    // Read-after-write verification (best-effort when fake API returns no stored runs).
+-    if (recheck && written?.id && result.valid) {
+-      const after = await newestRun(api, root, head);
+-      if (after && after.id !== written.id && after.status === 'completed' && after.conclusion === 'failure') {
+-        return { written: false, aborted: true, effectiveResult: result };
++      const written = { written: true, method: 'POST', id: created?.id, effectiveResult: result };
++      // Read-after-write verification (best-effort when fake API returns no stored runs).
++      if (recheck && written.id) {
++        const after = await newestRun(api, root, head);
++        if (after && after.id !== written.id && after.status === 'completed' && after.conclusion === 'failure') {
++          return { written: false, aborted: true, effectiveResult: result };
++        }
+       }
++      return written;
++    }
++
++    // Invalid: always a fresh POST completed/failure; never PATCH success to failure and
++    // never PATCH a legacy in_progress run (no premature neutral while failing closed).
++    if (latest && latest.status === 'completed' && latest.conclusion === 'failure' && stripEvalId(latest.output?.summary) === stripEvalId(summary)) {
++      return { written: false, id: latest.id, effectiveResult: result };
+     }
+-    return written;
++    const created = await api(`${root}/check-runs`, 'POST', {
++      name: CONTEXT,
++      head_sha: head,
++      status: 'completed',
++      conclusion: 'failure',
++      external_id: externalId,
++      output: { title, summary },
++    });
++    return { written: true, method: 'POST', id: created?.id, effectiveResult: result };
+   };
+ 
+   let result;

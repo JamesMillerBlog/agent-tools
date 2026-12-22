@@ -5,6 +5,7 @@
 // layout renderer. Never trusts hand-written layout. Env (set by trusted CI only):
 //   SDLC_PROOFS_COMMIT  commit of the sdlc-proofs branch the records were fetched from (required)
 //   SDLC_REPLAY_URL     trusted CI replay job-step URL (absent: artifact says replay PENDING)
+//   SDLC_REPLAY_DIR     optional directory containing <REQ-ID>.replay.json files from replay job
 // Writes OUT_DIR/<n>.md and OUT_DIR/manifest.tsv (file, name, comma-separated media).
 // Exit 0 rendered or no records; 1 generation refused (nothing written to the manifest); 2 usage.
 // Failure messages name the requirement and field, never record content.
@@ -20,6 +21,7 @@ if (!dir || !out || !repo || !head || !/^[1-9][0-9]*$/.test(pr ?? "")) {
 }
 const commit = process.env.SDLC_PROOFS_COMMIT ?? "";
 const replayUrl = process.env.SDLC_REPLAY_URL || undefined;
+const replayDir = process.env.SDLC_REPLAY_DIR || undefined;
 const MAX = 20 * 1024 * 1024;
 try {
   const records = [];
@@ -37,6 +39,14 @@ try {
     if (seen.has(id)) throw new Error(`${id}: duplicate records for one requirement`);
     seen.add(id);
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error("SDLC_PROOFS_COMMIT missing: signed record link cannot be built");
+    let replayResult;
+    if (replayDir && id) {
+      const safeId = String(id).replace(/[^A-Za-z0-9._-]/g, "_");
+      const rawReplay = await readFile(join(replayDir, `${safeId}.replay.json`), "utf8").catch(
+        () => null,
+      );
+      if (rawReplay) replayResult = JSON.parse(rawReplay);
+    }
     let markdown;
     try {
       markdown = renderProofArtifact(record, {
@@ -44,6 +54,8 @@ try {
         head,
         recordUrl: `https://github.com/${repo}/blob/${commit}/${pr}/${name}`,
         replayUrl,
+        replayVerdict: replayResult?.verdict,
+        replayResult,
       });
     } catch (error) {
       throw new Error(`${id}: ${error instanceof Error ? error.message : "render refused"}`);

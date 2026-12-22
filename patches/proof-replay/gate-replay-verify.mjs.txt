@@ -1,0 +1,82 @@
+#!/usr/bin/env node
+// gate-replay-verify.mjs.txt — base-side gate verification for proof replay (JAM-359).
+// Reads rules/proof-replay.json (fails closed on non-ENOENT errors; default enabled: false
+// only before first enablement when --require-config is not passed).
+// Requires --reqs derived from the approved contract (fails closed on zero reqs).
+// Binds the run to the live PR head SHA and PR number via the GitHub Actions artifact
+// manifest downloaded from ref.runId (NO local replay-manifest.json fallbacks).
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { evaluateReplayGate, loadReplayConfig } from "../../src/lib/proof-replay-verify.js";
+
+function arg(name) {
+  const idx = process.argv.indexOf(name);
+  return idx >= 0 ? process.argv[idx + 1] : undefined;
+}
+
+const configPath = arg("--config") ?? "rules/proof-replay.json";
+const requireConfig = process.argv.includes("--require-config");
+const replayDir = arg("--replay-dir");
+const replayUrl = arg("--replay-url") ?? process.env.SDLC_REPLAY_URL;
+const repo = process.env.GITHUB_REPOSITORY ?? "";
+const headSha = arg("--head") ?? process.env.PR_HEAD_SHA ?? "";
+const prRaw = arg("--pr") ?? "";
+const prNumber = prRaw ? Number(prRaw) : undefined;
+const contractHash = arg("--contract-hash") || undefined;
+const reqsRaw = arg("--reqs") ?? "";
+const requirements = reqsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+
+if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
+  console.error("proof-replay gate refused: --pr is required and must be a positive integer");
+  process.exit(1);
+}
+if (!requirements.length) {
+  console.error("proof-replay gate refused: --reqs is required and must be non-empty");
+  process.exit(1);
+}
+
+const config = await loadReplayConfig(async () => readFile(configPath, "utf8"), { requireConfig });
+const replayResults = [];
+if (replayDir) {
+  for (const name of (await readdir(replayDir).catch(() => [])).sort()) {
+    if (!name.endsWith(".replay.json")) continue;
+    replayResults.push(JSON.parse(await readFile(join(replayDir, name), "utf8")));
+  }
+}
+
+const apiUrl = process.env.GITHUB_API_URL ?? "https://api.github.com";
+const token = process.env.GH_TOKEN ?? "";
+if (prNumber !== undefined && repo) {
+  const prRes = await fetch(`${apiUrl}/repos/${repo}/pulls/${prNumber}`, {
+    headers: {
+      accept: "application/vnd.github+json",
+      "user-agent": "sdlc-proof-replay-verify",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (!prRes.ok) {
+    console.error(`proof-replay gate refused: live PR ${prNumber} lookup failed (HTTP ${prRes.status})`);
+    process.exit(1);
+  }
+  const livePr = await prRes.json();
+  if (livePr?.head?.sha !== headSha) {
+    console.error(`proof-replay gate refused: expected head SHA does not match live PR ${prNumber} head`);
+    process.exit(1);
+  }
+}
+
+const result = await evaluateReplayGate({
+  repo,
+  prNumber,
+  headSha,
+  contractHash,
+  requirements,
+  replayUrl,
+  replayResults,
+  config,
+  token,
+  apiUrl,
+});
+
+console.log(`${result.status.toUpperCase()} ${result.name}: ${result.message}`);
+process.exitCode = result.status === "fail" ? 1 : 0;

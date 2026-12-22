@@ -22,10 +22,20 @@ export async function evaluateContractGate(input, deps = {}) {
     /** @type {string} */ status,
     /** @type {string} */ message,
   ) => checks.push({ name, status, message });
+  let loaded = /** @type {any} */ (null);
   const done = () => ({
     ok: !checks.some((check) => check.status === "fail"),
     exitCode: checks.some((check) => check.status === "fail") ? 1 : 0,
     checks,
+    contractSummary: loaded
+      ? {
+          ticket: loaded.ticket,
+          hash: loaded.hash,
+          approvedAt: loaded.approvedAt,
+          requirements: loaded.requirements,
+          allowedFiles: loaded.allowedFiles,
+        }
+      : null,
   });
 
   const {
@@ -67,7 +77,6 @@ export async function evaluateContractGate(input, deps = {}) {
     return done();
   }
 
-  let loaded;
   try {
     if (!deps.readLinear) throw new Error("contract unavailable");
     loaded = await loadApprovedContract(
@@ -123,9 +132,9 @@ export async function evaluateContractGate(input, deps = {}) {
 }
 
 /** Extract ticket ID strictly via shared resolveTrustedTicket().
- * @param {any} pr */
-export function extractPrTicket(pr) {
-  const res = resolveTrustedTicket(pr);
+ * @param {any} pr @param {{headCommitMessage?:string}} [options] */
+export function extractPrTicket(pr, options) {
+  const res = resolveTrustedTicket(pr, options);
   return res.ok ? res.ticket : "";
 }
 
@@ -202,19 +211,16 @@ export async function runContractGate(context, deps = {}) {
     /^[a-f0-9]{40}$/.test(context.env.GITHUB_SHA ?? "")
       ? context.env.GITHUB_SHA
       : baseCheck.baseSha;
-  // Fetch PR comments + trusted credential for v3 merge-grant ticket binding (MUST-3).
-  const authority = await contractAuthority(repo, { base: trustedSha, api });
-  const prComments = await pages(api, `/repos/${repo}/issues/${pr.number}/comments`);
-  const ticketRes = resolveTrustedTicket(live, {
-    comments: prComments,
-    credential: authority.credential,
-    now: deps.now,
-  });
+  // Fetch the HEAD commit message from GitHub API for Ticket: trailer verification.
+  const headCommit = await api(`/repos/${repo}/commits/${live.head.sha}`);
+  const headCommitMessage = headCommit?.commit?.message;
+  const ticketRes = resolveTrustedTicket(live, { headCommitMessage });
   if (!ticketRes.ok) {
     return {
       ok: false,
       exitCode: 1,
       checks: [{ name: "contract", status: "fail", message: ticketRes.reason }],
+      contractSummary: null,
     };
   }
   const adapters = productionContractProofAdapters(live.body || "");

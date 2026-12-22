@@ -122,10 +122,13 @@ function makeNetworkFetcher({
 describe("contract-binding (single shared module for PR 98 and PR 108)", () => {
   it("resolveTrustedTicket binds exactly one body Ticket line to sdlc/<TICKET>/ branch", () => {
     expect(
-      resolveTrustedTicket({
-        body: "Ticket: [JAM-359](https://linear.app/issue/JAM-359)",
-        head: { ref: "sdlc/JAM-359/binding" },
-      }),
+      resolveTrustedTicket(
+        {
+          body: "Ticket: [JAM-359](https://linear.app/issue/JAM-359)",
+          head: { ref: "sdlc/JAM-359/binding" },
+        },
+        { headCommitMessage: "feat(proofs): bind\n\nTicket: JAM-359\n" },
+      ),
     ).toEqual({ ok: true, ticket: "JAM-359" });
 
     expect(

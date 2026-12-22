@@ -1,0 +1,49 @@
+diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
+index 03ad9fd..71a11b6 100644
+--- a/grant-page-src/grant.js
++++ b/grant-page-src/grant.js
+@@ -112,8 +112,34 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+     if (SHA40.test(item.sha)) {
+       try {
+         const runs = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${item.sha}/check-runs?per_page=100`);
+-        item.checks = (Array.isArray(runs?.check_runs) ? runs.check_runs : []).map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion ?? r?.status ?? 'unknown') }));
+-      } catch { item.checksError = true; }
++        const allRuns = Array.isArray(runs?.check_runs) ? runs.check_runs : [];
++        item.checks = allRuns.map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion ?? r?.status ?? 'unknown') }));
++        // Verify trusted base-side contract-gate check run before offering signing.
++        const gateRuns = allRuns.filter(r => r?.name === 'contract-gate' && r?.app?.slug === 'github-actions' && r?.head_sha === item.sha && r?.conclusion === 'success');
++        if (gateRuns.length !== 1) {
++          if (!item.refused) item.refused = 'Trusted contract-gate check missing, failing, or not for this head.';
++        } else {
++          const gate = gateRuns[0];
++          const runMatch = /\/actions\/runs\/(\d+)/.exec(String(gate?.details_url ?? ''));
++          if (!runMatch) {
++            if (!item.refused) item.refused = 'Trusted contract-gate check lacks workflow run reference.';
++          } else {
++            const wfRun = await getJson(`${cfg.apiBase}/repos/${ref.repo}/actions/runs/${runMatch[1]}`);
++            const trustedEvent = wfRun?.event === 'pull_request_target' || wfRun?.event === 'workflow_run';
++            const trustedPath = wfRun?.path === '.github/workflows/contract-gate.yml';
++            const trustedConclusion = wfRun?.conclusion === 'success';
++            const trustedHead = wfRun?.head_sha === item.sha || (wfRun?.event === 'pull_request_target' && wfRun?.head_branch === (pull?.base?.repo?.default_branch || 'main'));
++            if (!trustedEvent || !trustedPath || !trustedConclusion || !trustedHead) {
++              if (!item.refused) item.refused = 'contract-gate check did not come from the trusted default-branch workflow.';
++            } else {
++              item.contractSummary = String(gate?.output?.summary ?? '');
++            }
++          }
++        }
++      } catch {
++        item.checksError = true;
++        if (!item.refused) item.refused = 'Could not verify trusted contract-gate check run.';
++      }
+     }
+     return item;
+   }
+@@ -126,6 +152,7 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+       card.append(el('h2', it.title || '(no title)'));
+       card.append(el('p', `${it.repo} #${it.pr}`, 'ref'));
+       if (it.sha) card.append(el('p', it.sha, 'sha'));
++      if (it.contractSummary) card.append(el('pre', it.contractSummary, 'contract-summary'));
+       card.append(el('p', it.refused ? `REFUSED: ${it.refused}` : `State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
+       const ul = el('ul', undefined, 'checks');
+       if (it.checksError) ul.append(el('li', 'Checks could not be loaded.'));

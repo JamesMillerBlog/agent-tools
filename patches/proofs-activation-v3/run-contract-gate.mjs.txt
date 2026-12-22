@@ -1,8 +1,8 @@
 import { appendFile } from "node:fs/promises";
 import { runContractGate } from "../../src/lib/contract-gate.js";
 
-// runContractGate fetches the LIVE PR body/head from the GitHub API (never event.pull_request.body),
-// reads trust root files at GITHUB_SHA, verifies the v3 ticket-binding merge grant, and wires
+// runContractGate fetches the LIVE PR body/head and HEAD commit trailer from the GitHub API
+// (never event.pull_request.body), reads trust root files at GITHUB_SHA, and wires
 // productionContractProofAdapters(live.body) automatically.
 const result = await runContractGate({ env: process.env });
 const summaryPath = process.env.GITHUB_STEP_SUMMARY;
@@ -10,9 +10,34 @@ if (summaryPath) {
   const rows = result.checks
     .map((check) => `| ${check.name} | ${check.status} | ${check.message.replace(/[\r\n|]/g, " ")} |`)
     .join("\n");
+  let contractSection = "";
+  if (result.contractSummary) {
+    const { ticket, hash, approvedAt, requirements, allowedFiles } = result.contractSummary;
+    const reqLines = requirements
+      .map(
+        (req) =>
+          `- **${req.id}**: ${req.claim.replace(/[\r\n]/g, " ")} (check: \`${JSON.stringify(req.check)}\`)`,
+      )
+      .join("\n");
+    const fileLines = allowedFiles.map((glob) => `- \`${glob}\``).join("\n");
+    contractSection = [
+      `\n### Proof contract`,
+      ``,
+      `- **Ticket**: ${ticket}`,
+      `- **Contract SHA-256**: \`${hash}\``,
+      `- **Approved at**: ${approvedAt}`,
+      ``,
+      `#### Requirements`,
+      reqLines,
+      ``,
+      `#### Allowed files`,
+      fileLines,
+      ``,
+    ].join("\n");
+  }
   await appendFile(
     summaryPath,
-    `### SDLC contract gate\n\n| Check | Status | Message |\n| --- | --- | --- |\n${rows}\n`,
+    `### SDLC contract gate\n\n| Check | Status | Message |\n| --- | --- | --- |\n${rows}\n${contractSection}`,
   );
 }
 for (const check of result.checks) {

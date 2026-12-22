@@ -197,13 +197,16 @@ describe("PR 98 security review regressions", () => {
         head: { ref: "sdlc/JAM-999/other" },
       }),
     ).toBe("");
-    // Matching single marker + sdlc/<ticket>/... branch succeeds
+    // Matching single marker + sdlc/<ticket>/... branch + commit trailer succeeds
     expect(
-      extractPrTicket({
-        title: "unrelated title",
-        body: "Ticket: [JAM-362](https://linear.app/issue/JAM-362)",
-        head: { ref: "sdlc/JAM-362/fix-thing" },
-      }),
+      extractPrTicket(
+        {
+          title: "unrelated title",
+          body: "Ticket: [JAM-362](https://linear.app/issue/JAM-362)",
+          head: { ref: "sdlc/JAM-362/fix-thing" },
+        },
+        { headCommitMessage: "fix: thing\n\nTicket: JAM-362\n" },
+      ),
     ).toBe("JAM-362");
   });
 

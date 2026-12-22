@@ -45,8 +45,11 @@ export function resolveTrustedTicket(pr, options = {}) {
       reason: "head commit message unavailable for Ticket trailer check",
     };
   }
+  const normalized = commitMessage.replace(/(?:\r?\n)+$/, "");
+  const paragraphs = normalized.split(/\r?\n[ \t]*\r?\n/);
+  const trailerBlock = paragraphs.length >= 2 ? paragraphs[paragraphs.length - 1] : normalized;
   const trailers = [
-    ...commitMessage.matchAll(/^Ticket:\s*([A-Z][A-Z0-9]*-\d+)[ \t]*\r?$/gm),
+    ...trailerBlock.matchAll(/^Ticket:[ \t]*([A-Z][A-Z0-9]*-\d+)[ \t]*\r?$/gm),
   ];
   if (trailers.length !== 1) {
     return {
@@ -60,7 +63,11 @@ export function resolveTrustedTicket(pr, options = {}) {
   const trailerTicket = trailers[0][1];
 
   const body = typeof pr?.body === "string" ? pr.body : "";
-  const markers = [...body.matchAll(/^Ticket:\s*\[([A-Z][A-Z0-9]*-\d+)\]/gm)];
+  const markers = [
+    ...body.matchAll(
+      /^Ticket:[ \t]*\[([A-Z][A-Z0-9]*-\d+)\](?:\([^)\r\n]+\))?[ \t]*\r?$/gm,
+    ),
+  ];
   if (markers.length !== 1) {
     return {
       ok: false,

@@ -191,26 +191,60 @@ export async function runContractGate(context, deps = {}) {
       ],
     };
   }
+  if (!/^[a-f0-9]{40}$/.test(context.env.GITHUB_SHA ?? "")) {
+    return {
+      ok: false,
+      exitCode: 1,
+      checks: [
+        {
+          name: "contract",
+          status: "fail",
+          message: "GITHUB_SHA missing or not a 40-hex default-branch commit SHA",
+        },
+      ],
+      contractSummary: null,
+    };
+  }
+  const trustedSha = /** @type {string} */ (context.env.GITHUB_SHA);
   const baseCheck = verifyTrustedBase({
     baseRef: pr.base?.ref,
     defaultBranch: event.repository?.default_branch,
-    baseSha: pr.base?.sha,
+    baseSha: trustedSha,
   });
   if (!baseCheck.ok) {
     return {
       ok: false,
       exitCode: 1,
       checks: [{ name: "contract", status: "fail", message: baseCheck.reason }],
+      contractSummary: null,
     };
   }
   const repo = pr.base?.repo?.full_name || context.env.GITHUB_REPOSITORY || "";
   const api = deps.api || githubContractAPI(context.env.GH_TOKEN || "", deps.fetcher);
   const live = await api(`/repos/${repo}/pulls/${pr.number}`);
+  if (!/^[a-f0-9]{40}$/.test(live?.head?.sha ?? "")) {
+    return {
+      ok: false,
+      exitCode: 1,
+      checks: [{ name: "contract", status: "fail", message: "live PR head SHA invalid" }],
+      contractSummary: null,
+    };
+  }
+  if (pr.head?.sha && live.head.sha !== pr.head.sha) {
+    return {
+      ok: false,
+      exitCode: 1,
+      checks: [
+        {
+          name: "contract",
+          status: "fail",
+          message: `superseded: event head ${pr.head.sha} but live PR head moved to ${live.head.sha}`,
+        },
+      ],
+      contractSummary: null,
+    };
+  }
   const files = await pages(api, `/repos/${repo}/pulls/${pr.number}/files`);
-  const trustedSha =
-    /^[a-f0-9]{40}$/.test(context.env.GITHUB_SHA ?? "")
-      ? context.env.GITHUB_SHA
-      : baseCheck.baseSha;
   // Fetch the HEAD commit message from GitHub API for Ticket: trailer verification.
   const headCommit = await api(`/repos/${repo}/commits/${live.head.sha}`);
   const headCommitMessage = headCommit?.commit?.message;

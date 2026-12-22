@@ -65,7 +65,7 @@ Do **not** apply or stack the old activation bundles alongside this one.
 
 - `environment: proofs` (main-only deployment branch policy)
 - `secrets.LINEAR_READ_KEY` — read-only Linear GraphQL token (only used by `contract-gate.yml` on `main`)
-- `GH_TOKEN: ${{ github.token }}` — read-only permissions: `contents: read`, `issues: read`, `pull-requests: read`
+- `GH_TOKEN: ${{ github.token }}` — read-only permissions: `actions: read`, `contents: read`, `issues: read`, `pull-requests: read`
 - No PR head checkout, no write permissions, no secrets passed to any PR code or replay container.
 
 ## Honest gap: raw `orca orchestration worker-start`

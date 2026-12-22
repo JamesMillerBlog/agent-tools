@@ -37,6 +37,16 @@ import { localScopeCheck, scopeSummaryLine } from "../lib/proof-scope.js";
 const exec = promisify(execFile);
 const MARKER = "<!-- sdlc:pr v1 -->";
 const END = "<!-- /sdlc:pr -->";
+/** Canonical branch prefix for commit-trailer ticket resolution (NICE-6).
+ * @param {string} ticket */
+export function ticketBranchPrefix(ticket) {
+  return `sdlc/${ticket}/`;
+}
+/** Canonical git commit trailer line for ticket resolution (NICE-6).
+ * @param {string} ticket */
+export function formatTicketTrailer(ticket) {
+  return `Ticket: ${ticket}`;
+}
 class UsageError extends Error {}
 class PrivacyRefusal extends Error {
   /** @param {import('../lib/privacy.js').Finding[]} findings */

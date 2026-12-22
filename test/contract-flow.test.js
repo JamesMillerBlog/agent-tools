@@ -68,7 +68,15 @@ describe("prework and start approval", () => {
     expect(result.data.hash).toBe(parseContract(ticket, description).hash);
     expect(result.data.summary).toContain("Only approved work starts.");
     expect(result.data.summary).toContain("test/**");
-    const url = new URL(open.mock.calls[0][0]);
+    const emittedUrl = open.mock.calls[0][0];
+    expect(result.data.approvalUrl).toBe(emittedUrl);
+    expect(
+      emittedUrl.startsWith("https://grant.jamesmiller.blog/?kind=contract#"),
+    ).toBe(true);
+    const url = new URL(emittedUrl);
+    expect(url.origin).toBe("https://grant.jamesmiller.blog");
+    expect(url.pathname).toBe("/");
+    expect(url.search).toBe("?kind=contract");
     expect(url.searchParams.get("kind")).toBe("contract");
     const payload = JSON.parse(
       Buffer.from(url.hash.slice(1), "base64url").toString("utf8"),

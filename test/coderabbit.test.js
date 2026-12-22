@@ -97,13 +97,12 @@ describe.skipIf(!HAS_JQ)('pr-ready.sh (CodeRabbit never blocks)', () => {
     expect((await ready({ mergeable: 'CONFLICTING' })).json.reasons).toEqual(['merge conflict'])
     expect((await ready({ mergeable: 'UNKNOWN' })).json.reasons).toEqual(['mergeability not known yet (UNKNOWN)'])
   })
-  it('blocks on failed and pending checks but ignores CodeRabbit and Mergify checks', async () => {
+  it('blocks on failed and pending checks but ignores CodeRabbit checks', async () => {
     const checks = [
       { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' },
       { __typename: 'CheckRun', name: 'sdlc / gate', status: 'IN_PROGRESS', conclusion: null },
       { __typename: 'StatusContext', context: 'ci/x', state: 'SUCCESS' },
       { __typename: 'CheckRun', name: 'CodeRabbit', status: 'IN_PROGRESS', conclusion: null },
-      { __typename: 'CheckRun', name: 'Mergify Merge Queue', status: 'COMPLETED', conclusion: 'FAILURE' },
     ]
     expect((await ready({ checks })).json.reasons).toEqual(['check failed: test', 'check pending: sdlc / gate'])
   })

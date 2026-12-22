@@ -25,7 +25,7 @@ Prints `{"ready": bool, "reasons": [...], "notes": [...]}`; exit 0 ready, 1 not 
 James's rule: never wait for CodeRabbit. Ready means all of:
 
 - Required checks green. Required = ruleset `required_status_checks` if any, else all checks on the head
-  commit. CodeRabbit and Mergify checks are ignored. Pending or failed is not green.
+  commit. CodeRabbit checks are ignored. Pending or failed is not green.
 - No unresolved review threads (first 100 inspected). CodeRabbit findings are review threads, so open
   findings block through this rule only.
 - Mergeable: no merge conflict (`CONFLICTING` blocks; `UNKNOWN`, still computing, blocks until it settles).

@@ -4,7 +4,7 @@
 # Prints {"ready": bool, "reasons": [...], "notes": [...]}; exit 0 ready, 1 not ready, 2 usage/API error.
 # Deterministic, no model. Never waits for CodeRabbit (James's rule). READY means ALL of:
 #   1. Required checks green. Required = branch ruleset required_status_checks if any,
-#      else every check on the head commit. CodeRabbit and Mergify checks are ignored.
+#      else every check on the head commit. CodeRabbit checks are ignored.
 #      Green = completed SUCCESS/SKIPPED/NEUTRAL (or status SUCCESS); pending or failed is not green.
 #   2. No unresolved review threads (first 100 inspected). CodeRabbit findings on the head are
 #      review threads, so open findings block here and nowhere else.

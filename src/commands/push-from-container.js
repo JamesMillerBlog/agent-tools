@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseSections, SECTION_TITLES, sectionProblem } from '../lib/pr-body.js'
+import { TICKET } from '../lib/contract-format.js'
 import { REQ_ID } from '../lib/proof-record.js'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -49,7 +50,7 @@ export async function publish(args, dependencies = {}) {
   delete env.SDLC_PUBLIC_CLONE
   delete env.SDLC_REPO_REF
   delete env.ORCA_REPO_REF
-  const run = (command, argv, input) => (dependencies.execute ?? execute)(command, argv, input, env)
+  const run = (command, argv, input, callEnv = env) => (dependencies.execute ?? execute)(command, argv, input, callEnv)
   const branch = args.shift()
   if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--reqs REQ-1,REQ-2] [--image-lock path] [--proof file ...] [--lease expected-head-sha] (--summary text --verification text --risks text | --body-file file)')
   let title
@@ -102,12 +103,11 @@ export async function publish(args, dependencies = {}) {
   await run('git', ['rev-parse', '--verify', ref])
   const message = await run('git', ['log', '-1', '--format=%B', ref])
   const tickets = [...new Set(`${branch}\n${message}`.match(/\bJAM-\d+\b/gi)?.map(ticket => ticket.toUpperCase()) ?? [])]
-  if (tickets.length !== 1) throw new Error('Branch or latest commit must identify exactly one JAM ticket')
+  if (tickets.length !== 1 || !TICKET.test(tickets[0])) throw new Error('Branch or latest commit must identify exactly one JAM ticket')
   const origin = (await run('git', ['remote', 'get-url', 'origin'])).trim()
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(origin)
   if (!match) throw new Error('Credential-free GitHub origin required')
   env.SDLC_REPO = match[1]
-  env.SDLC_TICKET = tickets[0]
   env.ORCA_VM_INSTANCE_ID = `publish-${process.pid}-${Date.now()}`
   const dir = await mkdtemp(join(tmpdir(), 'sdlc-publish-'))
   const bundle = join(dir, 'branch.bundle')
@@ -115,7 +115,7 @@ export async function publish(args, dependencies = {}) {
   try {
     await run('git', ['bundle', 'create', bundle, ref])
     attempted = true
-    const created = JSON.parse(await run(process.execPath, [join(root, 'bin/sdlc'), 'recipe', 'create', 'mac-docker']))
+    const created = JSON.parse(await run(process.execPath, [join(root, 'bin/sdlc'), 'recipe', 'create', 'mac-docker'], undefined, { ...env, SDLC_TICKET: tickets[0] }))
     const id = created.userData?.containerId
     const project = created.connection?.projectRoot
     if (!/^[a-f0-9]{64}$/.test(id ?? '') || !/^\/work\/[\w.-]+$/.test(project ?? '')) throw new Error('Invalid recipe result')

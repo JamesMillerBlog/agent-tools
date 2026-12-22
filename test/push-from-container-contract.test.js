@@ -48,7 +48,11 @@ function makeFixture(contextOutput = '') {
 
 describe('push-from-container contract proof provisioning', () => {
   it('creates the recipe container with SDLC_TICKET set to the branch ticket', async () => {
-    const callerEnv = { PATH: process.env.PATH, GH_TOKEN: 'should-be-stripped' }
+    const callerEnv = {
+      PATH: process.env.PATH,
+      GH_TOKEN: 'should-be-stripped',
+      GITHUB_TOKEN: 'should-also-be-stripped',
+    }
     const { execute, calls } = makeFixture()
 
     await publish(['sdlc/JAM-353/proof-transport-json', ...BODY], { env: callerEnv, execute })
@@ -57,6 +61,9 @@ describe('push-from-container contract proof provisioning', () => {
     expect(createCall).toBeDefined()
     expect(createCall.env?.SDLC_TICKET).toBe('JAM-353')
     expect(createCall.env?.GH_TOKEN).toBeUndefined()
+    expect(createCall.env?.GITHUB_TOKEN).toBeUndefined()
+    const destroyCall = calls.find(({ argv }) => argv.includes('recipe') && argv.includes('destroy'))
+    expect(destroyCall?.env?.SDLC_TICKET).toBeUndefined()
     expect(callerEnv.SDLC_TICKET).toBeUndefined()
   })
 
@@ -69,8 +76,8 @@ describe('push-from-container contract proof provisioning', () => {
         approvedAt: '2026-12-22T16:36:44Z',
       },
       requirements: {
-        'REQ-PFC-1': { claim: 'Keep .json proof record extension' },
-        'REQ-PFC-2': { claim: 'Set SDLC_TICKET on recipe create' },
+        'REQ-PFC-1': 'Keep .json proof record extension',
+        'REQ-PFC-2': 'Set SDLC_TICKET on recipe create',
       },
     })
     const { execute, calls } = makeFixture(contractContext)
@@ -95,8 +102,8 @@ describe('push-from-container contract proof provisioning', () => {
         approvedAt: '2026-12-22T16:36:44Z',
       },
       requirements: {
-        'REQ-PFC-1': { claim: 'Keep .json proof record extension' },
-        'REQ-PFC-2': { claim: 'Set SDLC_TICKET on recipe create' },
+        'REQ-PFC-1': 'Keep .json proof record extension',
+        'REQ-PFC-2': 'Set SDLC_TICKET on recipe create',
       },
     })
     const { execute, calls } = makeFixture(contractContext)

@@ -1,10 +1,10 @@
 diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
 --- a/.sdlc/protected-paths
 +++ b/.sdlc/protected-paths
-@@ -13,3 +13,9 @@
+@@ -12,3 +12,9 @@
+ rules/attest-ca.pub
  image.lock
  patches/cp5/**
- .mergify.yml
 +tsconfig.json
 +eslint.config.js
 +.prettierrc

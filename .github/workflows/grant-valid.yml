@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     container:
-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20'
+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:7c006650b978973786c973e53a36127d79d629e09e3cc814fcfc4bf138fb48cf'
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}

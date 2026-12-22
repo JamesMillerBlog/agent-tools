@@ -26,7 +26,7 @@ jobs:
     container:
       # Pinned to image.lock on s0/image. T6 image lacks sdlc ci: T12 must
       # rebuild with the gate implementation and bump both pins before use.
-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:c803f1446fc1528ef53e6339f0fcb34f88af848bd2bf70fe4620167fcf99fe20'
+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:7c006650b978973786c973e53a36127d79d629e09e3cc814fcfc4bf138fb48cf'
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}

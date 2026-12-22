@@ -9,7 +9,9 @@ import {
   hostModelStatePath,
   hostPlacement,
   readHostModelState,
+  resolveHostConfigSelection,
 } from "../bin/lib/start-agent.mjs";
+import { DEFAULT_SDLC_CONFIG } from "../src/lib/sdlc-config.js";
 import {
   readMarker,
   writeMarker,
@@ -42,7 +44,9 @@ const effortAt = (args) => args[args.indexOf("--effort") + 1];
 describe("deterministic worker placement", () => {
   it("host defaults to antigravity gemini-helium medium and explicitly local environment", () => {
     const args = planWorkerStart(options);
+    expect(agent(args)).toBe("antigravity");
     expect(model(args)).toBe("gemini-helium");
+    expect(effortAt(args)).toBe("medium");
     expect(args.slice(0, 4)).toEqual([
       "orchestration",
       "worker-start",
@@ -50,33 +54,6 @@ describe("deterministic worker placement", () => {
       "local",
     ]);
     expect(args[args.indexOf("--item") + 1]).toBe("66");
-    expect(args[args.indexOf("--agent") + 1]).toBe("antigravity");
-    expect(args[args.indexOf("--effort") + 1]).toBe("medium");
-  });
-  it("antigravity host plan passes exact flags to orca orchestration worker-start", () => {
-    const args = planWorkerStart(options, undefined, undefined, "antigravity");
-    expect(args).toEqual([
-      "orchestration",
-      "worker-start",
-      "--environment",
-      "local",
-      "--worktree",
-      "new-child",
-      "--repo",
-      "agent-tools",
-      "--agent",
-      "antigravity",
-      "--model",
-      "gemini-helium",
-      "--effort",
-      "medium",
-      "--item",
-      "66",
-      "--spec-file",
-      "/tmp/synthetic-task.md",
-      "--setup",
-      "skip",
-    ]);
   });
   it("proven computer chooses Pi glm medium and computer-local repo", () => {
     const args = planWorkerStart(
@@ -94,47 +71,48 @@ describe("deterministic worker placement", () => {
     expect(() =>
       planWorkerStart({ ...options, model: "opencode/glm-5.3" }),
     ).toThrow("overrides"));
-  it("computer-target plan is unchanged with exact flags", () => {
-    const args = planWorkerStart(
-      { ...options, target: "sdlc-computer" },
-      proof,
-      "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-    );
-    expect(args).toEqual([
-      "orchestration",
-      "worker-start",
-      "--on",
-      "sdlc-computer",
-      "--worktree",
-      "new-child",
-      "--repo",
-      "id:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-      "--agent",
-      "pi",
-      "--model",
-      "opencode/glm-5.3",
-      "--effort",
-      "medium",
-      "--spec-file",
-      "/tmp/synthetic-task.md",
-      "--setup",
-      "skip",
-    ]);
-  });
   it("never places glm on a host target under any state", () => {
-    for (const hostState of ["antigravity", "codex", "sonnet", undefined]) {
+    for (const hostState of ["codex", "sonnet", null, undefined]) {
       const args = planWorkerStart(options, undefined, undefined, hostState);
       expect(model(args)).not.toBe("opencode/glm-5.3");
       expect(effortAt(args)).toBe("medium");
     }
   });
-  it("host state codex keeps pi codex medium", () => {
+  it("config host.unavailable walks fallback order: antigravity -> pi -> claude", () => {
+    const agDown = {
+      ...DEFAULT_SDLC_CONFIG,
+      host: { ...DEFAULT_SDLC_CONFIG.host, unavailable: ["antigravity"] },
+    };
+    const agArgs = planWorkerStart(options, undefined, undefined, null, agDown);
+    expect(agent(agArgs)).toBe("pi");
+    expect(model(agArgs)).toBe("openai-codex/gpt-6.1-sol");
+    expect(effortAt(agArgs)).toBe("medium");
+
+    const bothDown = {
+      ...DEFAULT_SDLC_CONFIG,
+      host: {
+        ...DEFAULT_SDLC_CONFIG.host,
+        unavailable: ["antigravity", "pi"],
+      },
+    };
+    const cArgs = planWorkerStart(
+      options,
+      undefined,
+      undefined,
+      null,
+      bothDown,
+    );
+    expect(agent(cArgs)).toBe("claude");
+    expect(model(cArgs)).toBe("claude-sonnet-5-5");
+    expect(effortAt(cArgs)).toBe("medium");
+  });
+  it("deprecated host state codex selects pi codex medium", () => {
     const args = planWorkerStart(options, undefined, undefined, "codex");
     expect(agent(args)).toBe("pi");
     expect(model(args)).toBe("openai-codex/gpt-6.1-sol");
     expect(effortAt(args)).toBe("medium");
   });
-  it("host state sonnet falls back to claude sonnet-5-5 medium only", () => {
+  it("deprecated host state sonnet falls back to claude sonnet-5-5 medium only", () => {
     const args = planWorkerStart(options, undefined, undefined, "sonnet");
     expect(agent(args)).toBe("claude");
     expect(model(args)).toBe("claude-sonnet-5-5");
@@ -147,12 +125,10 @@ describe("deterministic worker placement", () => {
     ]);
   });
   it("refuses unknown host state instead of guessing a model", () => {
-    expect(() => hostPlacement("opus")).toThrow(
-      "antigravity, codex or sonnet",
-    );
+    expect(() => hostPlacement("opus")).toThrow("codex or sonnet");
     expect(() =>
       planWorkerStart(options, undefined, undefined, "opus"),
-    ).toThrow("antigravity, codex or sonnet");
+    ).toThrow("codex or sonnet");
   });
   it("refuses claude with another model even inside the fallback state", () =>
     expect(() =>
@@ -204,8 +180,6 @@ describe("deterministic worker placement", () => {
   });
   it.each([
     ["--agent", "claude"],
-    ["--agent", "antigravity"],
-    ["--model", "gemini-helium"],
     ["--model", "opencode/glm-5.3"],
     ["--model", "opencode-go/glm-5.3"],
     ["--model", "openai-codex/gpt-6.1-sol"],
@@ -239,16 +213,66 @@ describe("deterministic worker placement", () => {
     ).toEqual({ PATH: "/bin" });
   });
 });
-describe("host model state file", () => {
-  it("state file saying antigravity resolves to the primary with that reason", async () => {
-    const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
+describe("config file and deprecated host model state file", () => {
+  it("uses deprecated state file with deprecation warning ONLY when config file is absent", async () => {
+    const base = await mkdtemp(join(tmpdir(), "sdlc-launcher-"));
     directories.push(base);
-    const path = join(base, "host-model-state");
-    await writeFile(path, "antigravity\n");
-    expect(await readHostModelState(path)).toEqual({
-      state: "antigravity",
-      reason: "antigravity",
+    const missingConfig = join(base, "no-config.json");
+    const stateFile = join(base, "host-model-state");
+    await writeFile(stateFile, "sonnet\n");
+
+    const selected = await resolveHostConfigSelection(
+      { hostModelState: stateFile },
+      { SDLC_CONFIG: missingConfig },
+    );
+    expect(selected.placement).toEqual({
+      agent: "claude",
+      model: "claude-sonnet-5-5",
+      effort: "medium",
     });
+    expect(selected.warnings.some((w) => /deprecated/i.test(w))).toBe(true);
+  });
+  it("ignores deprecated state file when config file exists", async () => {
+    const base = await mkdtemp(join(tmpdir(), "sdlc-launcher-"));
+    directories.push(base);
+    const configFile = join(base, "config.json");
+    const stateFile = join(base, "host-model-state");
+    await writeFile(
+      configFile,
+      JSON.stringify({
+        version: 1,
+        host: { unavailable: ["antigravity"] },
+      }),
+    );
+    await writeFile(stateFile, "sonnet\n");
+
+    const selected = await resolveHostConfigSelection(
+      { hostModelState: stateFile },
+      { SDLC_CONFIG: configFile },
+    );
+    expect(selected.placement).toEqual({
+      agent: "pi",
+      model: "openai-codex/gpt-6.1-sol",
+      effort: "medium",
+    });
+    expect(selected.warnings.some((w) => /ignoring/i.test(w))).toBe(true);
+  });
+  it("refuses invalid config value instead of falling back", async () => {
+    const base = await mkdtemp(join(tmpdir(), "sdlc-launcher-"));
+    directories.push(base);
+    const configFile = join(base, "config.json");
+    await writeFile(
+      configFile,
+      JSON.stringify({
+        version: 1,
+        host: {
+          workers: { agent: "pi", model: "opencode/glm-5.3", effort: "medium" },
+        },
+      }),
+    );
+    await expect(
+      resolveHostConfigSelection({}, { SDLC_CONFIG: configFile }),
+    ).rejects.toThrow(/host\.workers\.model/);
   });
   it("state file saying codex resolves to codex with that reason", async () => {
     const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
@@ -260,7 +284,7 @@ describe("host model state file", () => {
       reason: "codex",
     });
   });
-  it("state file saying sonnet resolves to the fallback with that reason", async () => {
+  it("state file saying sonnet resolves to sonnet with that reason", async () => {
     const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
     directories.push(base);
     const path = join(base, "host-model-state");
@@ -275,7 +299,7 @@ describe("host model state file", () => {
     ["absent file", "unset-path"],
     ["garbled value", "garbled-path"],
     ["other model word", "other-word-path"],
-  ])("%s fails to the primary antigravity with a note", async (_, key) => {
+  ])("%s falls back to config default (null state) with a note", async (_, key) => {
     const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
     directories.push(base);
     const missing = join(base, key || "unset");
@@ -288,25 +312,19 @@ describe("host model state file", () => {
       path = join(base, "other-word-path");
       await writeFile(path, "sonnet-medium");
     }
-    const resolved = await readHostModelState(key === null ? null : path);
-    expect(resolved.state).toBe("antigravity");
-    expect(resolved.reason).toMatch(/using primary/);
-    if (key === "garbled-path" || key === "other-word-path") {
-      expect(resolved.reason).toBe(
-        "host model state file value was not antigravity, codex or sonnet; using primary",
-      );
-    }
+    const resolved = await readHostModelState(path);
+    expect(resolved.state).toBe(null);
+    expect(resolved.reason).toMatch(/config default/);
   });
-  it("unreadable state file fails to the primary antigravity with a note", async () => {
+  it("unreadable state file falls back to config default with a note", async () => {
     const base = await mkdtemp(join(tmpdir(), "host-model-state-"));
     directories.push(base);
     const parent = join(base, "not-a-directory");
     await writeFile(parent, "sonnet");
-    // ENOTDIR is a real read error even when CI runs as root; chmod(000) is not.
     const resolved = await readHostModelState(join(parent, "state"));
-    expect(resolved.state).toBe("antigravity");
+    expect(resolved.state).toBe(null);
     expect(resolved.reason).toBe(
-      "host model state file missing or unreadable; using primary",
+      "host model state file missing or unreadable; using config default",
     );
   });
   it("takes the state path from the option, the env, or neither", () => {

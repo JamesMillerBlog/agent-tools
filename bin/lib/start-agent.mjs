@@ -1,4 +1,4 @@
-// Single deterministic worker launcher. Placement selects model; callers cannot.
+// Single deterministic worker launcher. Placement & local config select model; callers cannot.
 import { spawn } from "node:child_process";
 import { requireApprovedContract } from "../../src/lib/contract-authority.js";
 import { TICKET, preworkMessage } from "../../src/lib/proof-contract.js";
@@ -6,6 +6,12 @@ import { ALLOWED_REPOS } from "../../src/lib/grant.js";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  DEFAULT_SDLC_CONFIG,
+  DEPRECATED_HOST_MODEL_PLACEMENTS,
+  loadSdlcConfig,
+  resolveHostPlacement,
+} from "../../src/lib/sdlc-config.js";
 import { readMarker, validateMarker } from "./computer-proof-marker.mjs";
 import { validateComputer } from "../container-computer.mjs";
 export function parseOptions(args) {
@@ -23,7 +29,7 @@ export function parseOptions(args) {
     const flag = args.shift();
     if (["--model", "--agent", "--effort"].includes(flag))
       throw new Error(
-        "Agent, model and effort overrides forbidden; placement determines model",
+        "Agent, model and effort overrides forbidden; config and placement determine model",
       );
     const key = names[flag];
     const value = args.shift();
@@ -42,54 +48,65 @@ export function parseOptions(args) {
     throw new Error("Target, repo, spec file and numeric item are required");
   return options;
 }
-// The coordinator's probe script writes one word, "antigravity", "codex" or
-// "sonnet", to a host state file; the launcher only ever reads it, never writes it.
+// Deprecated for one release: used ONLY when the local SDLC config file is absent.
+// New callers should write host.unavailable in ${XDG_CONFIG_HOME:-~/.config}/sdlc/config.json.
 export function hostModelStatePath(options, env = process.env) {
   return options?.hostModelState || env.START_AGENT_HOST_MODEL_STATE || null;
 }
 export async function readHostModelState(path) {
   if (!path)
     return {
-      state: "antigravity",
-      reason: "no host model state file configured; using primary",
+      state: null,
+      reason: "no host model state file configured; using config default",
     };
   let content;
   try {
     content = (await readFile(path, "utf8")).trim();
   } catch {
     return {
-      state: "antigravity",
-      reason: "host model state file missing or unreadable; using primary",
+      state: null,
+      reason: "host model state file missing or unreadable; using config default",
     };
   }
-  if (content === "antigravity" || content === "codex" || content === "sonnet")
+  if (content === "codex" || content === "sonnet")
     return { state: content, reason: content };
   return {
-    state: "antigravity",
+    state: null,
     reason:
-      "host model state file value was not antigravity, codex or sonnet; using primary",
+      "host model state file value was not codex or sonnet; using config default",
   };
 }
-// Until Pi + GLM 5.3 is proven in the container, host workers default to
-// antigravity gemini-helium at medium effort. Codex (pi openai-codex/gpt-6.1-sol
-// medium) and Claude (claude-sonnet-5-5 medium) are allowed only when explicitly
-// selected by the host state file; no other model is ever chosen.
-export function hostPlacement(hostState) {
-  if (hostState === "antigravity")
-    return { agent: "antigravity", model: "gemini-helium", effort: "medium" };
+// Resolve host placement from the local SDLC config (preferred) or deprecated
+// host-model-state word ("codex" or "sonnet") when config file is absent.
+// Claude is allowlisted only as claude-sonnet-5-5 at medium effort.
+export function hostPlacement(hostState, config = DEFAULT_SDLC_CONFIG) {
+  if (hostState === undefined || hostState === null) {
+    const resolved = resolveHostPlacement(config);
+    return {
+      agent: resolved.agent,
+      model: resolved.model,
+      effort: resolved.effort,
+    };
+  }
   if (hostState === "sonnet")
-    return { agent: "claude", model: "claude-sonnet-5-5", effort: "medium" };
+    return { ...DEPRECATED_HOST_MODEL_PLACEMENTS.sonnet };
   if (hostState === "codex")
-    return { agent: "pi", model: "openai-codex/gpt-6.1-sol", effort: "medium" };
-  throw new Error("Host model state must be antigravity, codex or sonnet");
+    return { ...DEPRECATED_HOST_MODEL_PLACEMENTS.codex };
+  throw new Error("Host model state must be codex or sonnet");
 }
-export function planWorkerStart(options, marker, remoteRepoId, hostState) {
+export function planWorkerStart(
+  options,
+  marker,
+  remoteRepoId,
+  hostState,
+  config = DEFAULT_SDLC_CONFIG,
+) {
   if (options.model || options.agent || options.effort)
     throw new Error("Agent, model and effort overrides forbidden");
   const host = options.target === "host";
   const placement = host
-    ? hostPlacement(hostState === undefined ? "antigravity" : hostState)
-    : { agent: "pi", model: "opencode/glm-5.3", effort: "medium" };
+    ? hostPlacement(hostState, config)
+    : { ...config.container.workers };
   if (!host) validateMarker(marker, options.target);
   if (!host && !/^[a-f0-9-]+$/i.test(remoteRepoId || ""))
     throw new Error("Computer-local repo ID required");
@@ -161,6 +178,29 @@ async function capture(command, args) {
     });
   });
 }
+export async function resolveHostConfigSelection(options, env = process.env) {
+  const loaded = await loadSdlcConfig({ env });
+  const deprecatedPath = hostModelStatePath(options, env);
+  const warnings = [...loaded.warnings];
+  let hostState = null;
+  let reason = `config (${loaded.state})`;
+  if (!loaded.exists && deprecatedPath) {
+    const deprecated = await readHostModelState(deprecatedPath);
+    warnings.push(
+      `deprecated: --host-model-state / START_AGENT_HOST_MODEL_STATE is deprecated; migrate to ${loaded.path} with host.unavailable`,
+    );
+    hostState = deprecated.state;
+    reason = `deprecated state file: ${deprecated.reason}`;
+  } else if (loaded.exists && deprecatedPath) {
+    warnings.push(
+      `deprecated: ignoring --host-model-state / START_AGENT_HOST_MODEL_STATE because config file exists at ${loaded.path}`,
+    );
+  } else if (loaded.config.host.unavailable.length > 0) {
+    reason = `config (${loaded.state}; unavailable: ${loaded.config.host.unavailable.join(",")})`;
+  }
+  const placement = hostPlacement(hostState, loaded.config);
+  return { loaded, hostState, placement, reason, warnings };
+}
 export async function main(args, dependencies = {}) {
   const options = parseOptions(args);
   if (!TICKET.test(options.ticket ?? ""))
@@ -184,10 +224,20 @@ export async function main(args, dependencies = {}) {
     "/Applications/Orca.app/Contents/Resources/bin/orca";
   let marker;
   let repoId;
-  let hostModel;
+  let hostSelection;
+  let loadedConfig;
   if (options.target === "host") {
-    hostModel = await readHostModelState(hostModelStatePath(options));
+    hostSelection = await resolveHostConfigSelection(options, process.env);
+    loadedConfig = hostSelection.loaded.config;
+    for (const warning of hostSelection.warnings) {
+      console.error(`warning: ${warning}`);
+    }
   } else {
+    const loaded = await loadSdlcConfig({ env: process.env });
+    for (const warning of loaded.warnings) {
+      console.error(`warning: ${warning}`);
+    }
+    loadedConfig = loaded.config;
     marker = await readMarker(options.target);
     const environment = parseJson(
       await capture(cli, ["environment", "list", "--json"]),
@@ -220,13 +270,19 @@ export async function main(args, dependencies = {}) {
       throw new Error("Computer repo missing or ambiguous; no local fallback");
     repoId = rows[0].id;
   }
-  const command = planWorkerStart(options, marker, repoId, hostModel?.state);
+  const command = planWorkerStart(
+    options,
+    marker,
+    repoId,
+    hostSelection?.hostState,
+    loadedConfig,
+  );
   if (options.target === "host") {
-    const placement = hostPlacement(hostModel.state);
+    const placement = hostSelection.placement;
     console.log(
       `host model: ` +
         `${placement.agent} ${placement.model} --effort ${placement.effort}` +
-        ` (state file: ${hostModel.reason})`,
+        ` (${hostSelection.reason})`,
     );
   } else
     console.log(

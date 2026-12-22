@@ -235,4 +235,13 @@ describe('REQ-TOOLS-05 Mac CLI status', () => {
     expect(assertContract(result, 'status').data.config.state).toBe('configured')
     expect(result.stdout).not.toContain('SECRET_SENTINEL')
   })
+
+  it('honors SDLC_CONFIG over XDG_CONFIG_HOME and HOME', async () => {
+    const override = join(home, 'override-status.json')
+    await writeFile(override, JSON.stringify({ version: 1, token: 'SECRET_SENTINEL' }))
+    const result = await invoke(['status', '--json'], { env: { XDG_CONFIG_HOME: join(home, 'bad'), SDLC_CONFIG: override } })
+    expect(result.exitCode).toBe(0)
+    expect(assertContract(result, 'status').data.config).toEqual({ path: override, state: 'configured' })
+    expect(result.stdout).not.toContain('SECRET_SENTINEL')
+  })
 })

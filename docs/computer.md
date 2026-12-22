@@ -117,36 +117,37 @@ local fallback:
 bin/start-agent --target sdlc-computer --repo JamesMillerBlog/agent-tools \
   --item 66 --spec-file /path/to/task.md
 bin/start-agent --target host --repo JamesMillerBlog/agent-tools \
-  --item 66 --spec-file /path/to/task.md   # host antigravity gemini-helium medium
+  --item 66 --spec-file /path/to/task.md   # defaults to antigravity gemini-helium medium
 ```
 
-## Host model selection
+## Host model config and fallback
 
-Until Pi + GLM 5.3 is proven in the container, a host target starts
-`antigravity --model gemini-helium --effort medium` as the primary. The
-coordinator's probe script (that script is not in this repo) can write one
-word to a host state file to switch host placement: `antigravity` (default),
-`codex` (`pi openai-codex/gpt-6.1-sol --effort medium`), or `sonnet`
-(`claude --model claude-sonnet-5-5 --effort medium`). The file path comes from
-`START_AGENT_HOST_MODEL_STATE` or the `--host-model-state PATH` option (the
-option wins). If neither is configured, or the file is missing, unreadable or
-says anything else, the launcher fails to the primary `antigravity` and prints
-a note. The launcher only ever reads that file, never writes it, and prints the
-chosen model plus the state-file reason (no secrets).
+Host and container model preferences live in one local config file outside the
+repo (`${XDG_CONFIG_HOME:-~/.config}/sdlc/config.json`, override with
+`SDLC_CONFIG`). See [Local SDLC Model and Agent Config](config.md) for the full
+schema, validation commands (`sdlc config show|validate|path`), and hard rules.
 
-No other host model is ever chosen. Any caller `--model`/`--agent`/`--effort`
-override, opencode-go, GLM on a host target, and any non-GLM model on a
+By default, a host target starts `antigravity gemini-helium --effort medium`.
+When an agent is listed in `host.unavailable`, the launcher walks
+`host.fallback` in order:
+
+1. `pi openai-codex/gpt-6.1-sol --effort medium`
+2. `claude --model claude-sonnet-5-5 --effort medium`
+
+Missing, unreadable, or invalid JSON config falls back to those repository
+defaults with a warning. Invalid field values are refused with an error naming
+the field.
+
+For one release, `START_AGENT_HOST_MODEL_STATE` and `--host-model-state PATH`
+remain supported as a deprecated input **only when the config file is absent**
+(with a deprecation warning). When the config file exists, the deprecated state
+file is ignored.
+
+Claude is allowed only with exactly `claude-sonnet-5-5` at `medium` effort.
+Any other Claude model, any caller `--model`/`--agent`/`--effort` override,
+`opencode-go`, GLM/opencode on a host target, and any non-`opencode/` model on a
 computer target are refused. The computer target still requires the lifecycle
-proof marker and ignores the host state file entirely.
-
-```sh
-bin/start-agent --target host --repo JamesMillerBlog/agent-tools \
-  --item 66 --spec-file /path/to/task.md \
-  --host-model-state /path/to/host-model-state
-START_AGENT_HOST_MODEL_STATE=/path/to/host-model-state bin/start-agent \
-  --target host --repo JamesMillerBlog/agent-tools \
-  --item 66 --spec-file /path/to/task.md
-```
+proof marker and ignores `host.unavailable` and the deprecated host state file.
 
 `node bin/container-computer.mjs prove` restarts the computer, verifies the
 installed payload, requires a real GLM-5.3 answer from container Pi, runs the

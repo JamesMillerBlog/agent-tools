@@ -68,6 +68,11 @@ export const commands = [
     description: "Show version, config and image digest",
   },
   {
+    name: "config",
+    slice: "S0",
+    description: "Show, validate or locate model/agent config",
+  },
+  {
     name: "skills",
     slice: "S0",
     description: "Link agent skills from skills/manifest.yaml",

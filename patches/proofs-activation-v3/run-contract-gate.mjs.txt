@@ -34,6 +34,8 @@ if (summaryPath) {
       fileLines,
       ``,
     ].join("\n");
+  } else if (result.enrolled === false) {
+    contractSection = `\nStatus: ${result.summary || "not enrolled"}\n`;
   }
   await appendFile(
     summaryPath,

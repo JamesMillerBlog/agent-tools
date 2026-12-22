@@ -6,7 +6,9 @@ import { docsOnly } from "./proof-gate.js";
 import { preworkMessage, scopeContract, TICKET } from "./proof-contract.js";
 import {
   bindRecordsToContract,
+  classifyEnrollment,
   loadApprovedContract,
+  NOT_ENROLLED_SUMMARY,
   resolveTrustedTicket,
   verifyTrustedBase,
 } from "./contract-binding.js";
@@ -239,6 +241,41 @@ export async function runContractGate(context, deps = {}) {
           name: "contract",
           status: "fail",
           message: `superseded: event head ${pr.head.sha} but live PR head moved to ${live.head.sha}`,
+        },
+      ],
+      contractSummary: null,
+    };
+  }
+  const enrollment = classifyEnrollment(live);
+  if (!enrollment.enrolled) {
+    return {
+      ok: true,
+      exitCode: 0,
+      enrolled: false,
+      summary: NOT_ENROLLED_SUMMARY,
+      checks: [
+        {
+          name: "contract",
+          status: "skip",
+          message: NOT_ENROLLED_SUMMARY,
+        },
+      ],
+      contractSummary: null,
+    };
+  }
+  if (enrollment.isFork) {
+    return {
+      ok: false,
+      exitCode: 1,
+      enrolled: true,
+      checks: [
+        {
+          name: "contract",
+          status: "fail",
+          message:
+            enrollment.reason === "fork-sdlc-branch"
+              ? `fork PR head branch '${live.head?.ref ?? ""}' cannot use sdlc/ prefix`
+              : "fork PR authored by sdlc app is refused",
         },
       ],
       contractSummary: null,

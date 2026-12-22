@@ -1,8 +1,43 @@
 diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
-index 03ad9fd..2cfd091 100644
+index 05c1a2c..974d159 100644
 --- a/grant-page-src/grant.js
 +++ b/grant-page-src/grant.js
-@@ -97,6 +97,85 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -5,6 +5,34 @@ import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './ch
+ import { createContractApp } from '../relay/contract-page.js';
+ 
+ export const MAX_ENTRIES = 10;
++export const SDLC_APP_LOGIN = 'agent-sdlc-tools[bot]';
++export const SDLC_BRANCH_PREFIX = 'sdlc/';
++export const NOT_ENROLLED_SUMMARY = 'not enrolled';
++
++function normalizeBotLogin(login) {
++  return login.replace(/\[bot\]$/, '');
++}
++
++function isAppAuthor(author, appLogin = SDLC_APP_LOGIN) {
++  if (typeof author?.login !== 'string') return false;
++  if (normalizeBotLogin(author.login) !== normalizeBotLogin(appLogin)) return false;
++  if (author.__typename !== undefined) return author.__typename === 'Bot';
++  if (author.type !== undefined) return author.type === 'Bot';
++  return author.login === appLogin;
++}
++
++export function classifyEnrollment(pr) {
++  const headRef = typeof pr?.head?.ref === 'string' ? pr.head.ref : '';
++  const isSdlcBranch = headRef.startsWith(SDLC_BRANCH_PREFIX);
++  const isApp = isAppAuthor(pr?.user, SDLC_APP_LOGIN);
++  const baseRepo = typeof pr?.base?.repo?.full_name === 'string' ? pr.base.repo.full_name : '';
++  const headRepo = typeof pr?.head?.repo?.full_name === 'string' ? pr.head.repo.full_name : '';
++  const isFork = pr?.head?.repo === null || (headRepo !== '' && baseRepo !== '' && headRepo.toLowerCase() !== baseRepo.toLowerCase());
++  if (isSdlcBranch && isFork) return { enrolled: true, reason: 'fork-sdlc-branch', isFork: true };
++  if (isApp) return { enrolled: true, reason: 'app-author', isFork };
++  if (isSdlcBranch) return { enrolled: true, reason: 'sdlc-branch', isFork: false };
++  return { enrolled: false, reason: 'not-enrolled', isFork };
++}
+ // Less than the verifier's 24h cap so a few minutes of clock skew cannot trip exp_too_far.
+ export const EXP_MS = 23 * 60 * 60 * 1000;
+ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+@@ -98,6 +126,104 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      return pull;
    }
  
@@ -25,15 +60,24 @@ index 03ad9fd..2cfd091 100644
 +  }
 +
 +  async function verifyContractGateAndTicket(ref, pull, sha) {
-+    const out = { checks: [], checksError: false, ticket: '', refused: '' };
++    const enrollment = classifyEnrollment(pull);
++    const out = { checks: [], checksError: false, ticket: '', enrolled: enrollment.enrolled, notEnrolled: !enrollment.enrolled, refused: '' };
 +    const defaultBranch = typeof pull?.base?.repo?.default_branch === 'string' ? pull.base.repo.default_branch : '';
 +    if (!defaultBranch) { out.refused = 'Repository default branch missing.'; return out; }
 +    if (pull?.base?.ref !== defaultBranch) { out.refused = 'PR does not target the default branch.'; return out; }
++    if (enrollment.enrolled && enrollment.isFork) {
++      out.refused = enrollment.reason === 'fork-sdlc-branch'
++        ? 'Fork PR head branch cannot use sdlc/ prefix.'
++        : 'Fork PR authored by sdlc app is refused.';
++      return out;
++    }
 +    try {
-+      const commit = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${sha}`);
-+      const tRes = parseStrictTicket(pull, commit?.commit?.message);
-+      if (!tRes.ok) { out.refused = tRes.reason; return out; }
-+      out.ticket = tRes.ticket;
++      if (enrollment.enrolled) {
++        const commit = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${sha}`);
++        const tRes = parseStrictTicket(pull, commit?.commit?.message);
++        if (!tRes.ok) { out.refused = tRes.reason; return out; }
++        out.ticket = tRes.ticket;
++      }
 +      const runs = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${sha}/check-runs?check_name=contract-gate&per_page=100`);
 +      const allRuns = Array.isArray(runs?.check_runs) ? runs.check_runs : [];
 +      out.checks = allRuns.map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion ?? r?.status ?? 'unknown') }));
@@ -78,6 +122,16 @@ index 03ad9fd..2cfd091 100644
 +        out.refused = 'contract-gate workflow run failed trust or PR/head binding checks.';
 +        return out;
 +      }
++      const gateOutput = latest?.output && typeof latest.output === 'object' ? latest.output : null;
++      const gateSummary = typeof gateOutput?.summary === 'string' ? gateOutput.summary.trim().toLowerCase() : '';
++      if (!enrollment.enrolled && gateSummary && !gateSummary.includes(NOT_ENROLLED_SUMMARY)) {
++        out.refused = 'Enrolment mismatch: PR is not enrolled, but contract-gate summary disagrees.';
++        return out;
++      }
++      if (enrollment.enrolled && gateSummary.includes(NOT_ENROLLED_SUMMARY)) {
++        out.refused = 'Enrolment mismatch: PR is enrolled, but contract-gate reported not enrolled.';
++        return out;
++      }
 +    } catch {
 +      out.checksError = true;
 +      out.refused = 'Could not verify trusted contract-gate check or head commit ticket.';
@@ -88,7 +142,7 @@ index 03ad9fd..2cfd091 100644
    async function loadItem(ref) {
      const item = { ...ref, title: '', sha: '', state: '', draft: false, checks: [], refused: null };
      if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
-@@ -110,10 +189,11 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -111,10 +237,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      else if (item.draft) item.refused = 'Pull request is a draft.';
      else if (!SHA40.test(item.sha)) item.refused = 'Head commit is not a valid sha.';
      if (SHA40.test(item.sha)) {
@@ -98,13 +152,15 @@ index 03ad9fd..2cfd091 100644
 -      } catch { item.checksError = true; }
 +      const checkRes = await verifyContractGateAndTicket(ref, pull, item.sha);
 +      item.checks = checkRes.checks;
++      item.enrolled = checkRes.enrolled;
++      item.notEnrolled = checkRes.notEnrolled;
 +      if (checkRes.checksError) item.checksError = true;
 +      if (checkRes.ticket) item.ticket = checkRes.ticket;
 +      if (checkRes.refused && !item.refused) item.refused = checkRes.refused;
      }
      return item;
    }
-@@ -125,6 +205,14 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -126,6 +255,16 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        const card = el('section', undefined, it.refused ? 'pr refused' : 'pr');
        card.append(el('h2', it.title || '(no title)'));
        card.append(el('p', `${it.repo} #${it.pr}`, 'ref'));
@@ -115,18 +171,20 @@ index 03ad9fd..2cfd091 100644
 +        link.rel = 'noopener noreferrer';
 +        tp.append('Ticket: ', link);
 +        card.append(tp);
++      } else if (it.notEnrolled) {
++        card.append(el('p', NOT_ENROLLED_SUMMARY, 'enrollment'));
 +      }
        if (it.sha) card.append(el('p', it.sha, 'sha'));
        card.append(el('p', it.refused ? `REFUSED: ${it.refused}` : `State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
        const ul = el('ul', undefined, 'checks');
-@@ -187,7 +275,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -188,7 +327,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        for (const it of grantable) {
          let pull;
          try { pull = await fetchHead(it); } catch { changed = true; continue; }
 -        if (pull?.head?.sha !== it.sha || pull?.state !== 'open' || pull?.draft === true || pull?.merged === true) changed = true;
 +        if (pull?.head?.sha !== it.sha || pull?.state !== 'open' || pull?.draft === true || pull?.merged === true) { changed = true; continue; }
 +        const gateRecheck = await verifyContractGateAndTicket(it, pull, it.sha);
-+        if (gateRecheck.refused || gateRecheck.checksError || gateRecheck.ticket !== it.ticket) changed = true;
++        if (gateRecheck.refused || gateRecheck.checksError || gateRecheck.enrolled !== it.enrolled || (it.enrolled && gateRecheck.ticket !== it.ticket)) changed = true;
        }
        if (changed) {
          state.busy = false;

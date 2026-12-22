@@ -17,6 +17,58 @@ import {
   githubContractAPI,
   readLinearContract,
 } from "./contract-authority.js";
+import { APP_LOGIN } from "./attest.js";
+import { isAppAuthor } from "./pr-threads.js";
+
+export const NOT_ENROLLED_SUMMARY = "not enrolled";
+export const SDLC_BRANCH_PREFIX = "sdlc/";
+export const CONTRACT_GATE_ENROLLED_CHECK = "contract-gate-enrolled";
+export const CONTRACT_GATE_NOT_ENROLLED_CHECK = "contract-gate-not-enrolled";
+
+/** Single deterministic PR enrolment classifier (opt-in rule for JAM-359).
+ * Uses ONLY trusted PR API fields: pr.user (login + type/__typename), pr.head.ref,
+ * pr.head.repo.full_name, and pr.base.repo.full_name.
+ * Never reads title, body, labels, or commit messages.
+ *
+ * - Fail-closed fork check: unless both head.repo.full_name and base.repo.full_name
+ *   are non-empty strings matching case-insensitively, isFork is true.
+ * - A fork PR whose head branch starts with `sdlc/` is NOT same-repo and is treated as
+ *   enrolled-and-failing (never a free pass).
+ * - An app-authored PR (APP_LOGIN with Bot type when present) is ALWAYS enrolled,
+ *   even on a non-sdlc/ branch. Agents cannot opt out.
+ * - A same-repo PR whose head branch starts with `sdlc/` is enrolled.
+ * - Every other PR (e.g. human, Dependabot, admin-patch PR on non-sdlc/ branch)
+ *   is NOT enrolled.
+ *
+ * @param {any} pr
+ * @returns {{enrolled:boolean, reason:'app-author'|'sdlc-branch'|'fork-sdlc-branch'|'not-enrolled', isFork:boolean}} */
+export function classifyEnrollment(pr) {
+  const headRef = typeof pr?.head?.ref === "string" ? pr.head.ref : "";
+  const isSdlcBranch = headRef.startsWith(SDLC_BRANCH_PREFIX);
+  const isApp = isAppAuthor(pr?.user, APP_LOGIN);
+  const baseRepo =
+    typeof pr?.base?.repo?.full_name === "string"
+      ? pr.base.repo.full_name
+      : "";
+  const headRepo =
+    typeof pr?.head?.repo?.full_name === "string"
+      ? pr.head.repo.full_name
+      : "";
+  const isFork =
+    headRepo === "" ||
+    baseRepo === "" ||
+    headRepo.toLowerCase() !== baseRepo.toLowerCase();
+  if (isSdlcBranch && isFork) {
+    return { enrolled: true, reason: "fork-sdlc-branch", isFork: true };
+  }
+  if (isApp) {
+    return { enrolled: true, reason: "app-author", isFork };
+  }
+  if (isSdlcBranch) {
+    return { enrolled: true, reason: "sdlc-branch", isFork: false };
+  }
+  return { enrolled: false, reason: "not-enrolled", isFork };
+}
 
 const SHA40 = /^[a-f0-9]{40}$/;
 export const STRICT_ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;

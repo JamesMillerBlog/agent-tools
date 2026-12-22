@@ -5,6 +5,27 @@ import { runContractGate } from "../../src/lib/contract-gate.js";
 // (never event.pull_request.body), reads trust root files at GITHUB_SHA, and wires
 // productionContractProofAdapters(live.body) automatically.
 const result = await runContractGate({ env: process.env });
+let exitCode = result.exitCode;
+const expectedEnrolled = process.env.EXPECTED_ENROLLED;
+if (expectedEnrolled === "true" || expectedEnrolled === "false") {
+  const actualEnrolled =
+    result.enrolled === true ? "true" : result.enrolled === false ? "false" : "";
+  if (actualEnrolled !== expectedEnrolled) {
+    result.checks.push({
+      name: "enrolment",
+      status: "fail",
+      message: `enrolment mismatch: expected ${expectedEnrolled}, got ${actualEnrolled || "unknown"}`,
+    });
+    exitCode = 1;
+  }
+} else if (expectedEnrolled !== undefined && expectedEnrolled !== "") {
+  result.checks.push({
+    name: "enrolment",
+    status: "fail",
+    message: "invalid EXPECTED_ENROLLED value",
+  });
+  exitCode = 1;
+}
 const summaryPath = process.env.GITHUB_STEP_SUMMARY;
 if (summaryPath) {
   const rows = result.checks
@@ -34,6 +55,8 @@ if (summaryPath) {
       fileLines,
       ``,
     ].join("\n");
+  } else if (result.enrolled === false) {
+    contractSection = `\nStatus: ${result.summary || "not enrolled"}\n`;
   }
   await appendFile(
     summaryPath,
@@ -43,4 +66,4 @@ if (summaryPath) {
 for (const check of result.checks) {
   console.log(`${check.status.toUpperCase()} ${check.name}: ${check.message}`);
 }
-process.exitCode = result.exitCode;
+process.exitCode = exitCode;

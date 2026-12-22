@@ -6,7 +6,9 @@ import { docsOnly } from "./proof-gate.js";
 import { preworkMessage, scopeContract, TICKET } from "./proof-contract.js";
 import {
   bindRecordsToContract,
+  classifyEnrollment,
   loadApprovedContract,
+  NOT_ENROLLED_SUMMARY,
   resolveTrustedTicket,
   verifyTrustedBase,
 } from "./contract-binding.js";
@@ -244,6 +246,41 @@ export async function runContractGate(context, deps = {}) {
       contractSummary: null,
     };
   }
+  const enrollment = classifyEnrollment(live);
+  if (!enrollment.enrolled) {
+    return {
+      ok: true,
+      exitCode: 0,
+      enrolled: false,
+      summary: NOT_ENROLLED_SUMMARY,
+      checks: [
+        {
+          name: "contract",
+          status: "skip",
+          message: NOT_ENROLLED_SUMMARY,
+        },
+      ],
+      contractSummary: null,
+    };
+  }
+  if (enrollment.isFork) {
+    return {
+      ok: false,
+      exitCode: 1,
+      enrolled: true,
+      checks: [
+        {
+          name: "contract",
+          status: "fail",
+          message:
+            enrollment.reason === "fork-sdlc-branch"
+              ? "fork PR head branch cannot use sdlc/ prefix"
+              : "fork PR authored by sdlc app is refused",
+        },
+      ],
+      contractSummary: null,
+    };
+  }
   const files = await pages(api, `/repos/${repo}/pulls/${pr.number}/files`);
   // Fetch the HEAD commit message from GitHub API for Ticket: trailer verification.
   const headCommit = await api(`/repos/${repo}/commits/${live.head.sha}`);
@@ -253,12 +290,13 @@ export async function runContractGate(context, deps = {}) {
     return {
       ok: false,
       exitCode: 1,
+      enrolled: true,
       checks: [{ name: "contract", status: "fail", message: ticketRes.reason }],
       contractSummary: null,
     };
   }
   const adapters = productionContractProofAdapters(live.body || "");
-  return evaluateContractGate(
+  const evaluated = await evaluateContractGate(
     {
       repo,
       ticket: ticketRes.ticket,
@@ -278,4 +316,5 @@ export async function runContractGate(context, deps = {}) {
       verifyRecord: deps.verifyRecord || adapters.verifyRecord,
     },
   );
+  return { ...evaluated, enrolled: true };
 }

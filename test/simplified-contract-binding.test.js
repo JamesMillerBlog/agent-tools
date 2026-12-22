@@ -162,7 +162,7 @@ describe("simplified PR 98 contract-binding (no sdlc-grant-v3)", () => {
           return jsonRes({
             number: PR_NUM,
             base: { ref: "main", sha: STALE_BASE_SHA, repo: { full_name: REPO } },
-            head: { ref: "sdlc/JAM-359/simplify", sha: HEAD_SHA },
+            head: { ref: "sdlc/JAM-359/simplify", sha: HEAD_SHA, repo: { full_name: REPO } },
             body: "Ticket: [JAM-359](https://linear.app/issue/JAM-359)",
           });
         }

@@ -70,7 +70,7 @@ describe("round-4 review fixes", () => {
               state: "open",
               draft: false,
               body: `Ticket: [${TICKET}](https://linear.app/issue/${TICKET})`,
-              head: { sha: HEAD, ref: `sdlc/${TICKET}/fix` },
+              head: { sha: HEAD, ref: `sdlc/${TICKET}/fix`, repo: { full_name: repo } },
               base: { ref: "main", repo: { full_name: repo, default_branch: "main" } },
             },
             commitMsg: `feat\n\nTicket: ${TICKET}\n`,
@@ -79,7 +79,7 @@ describe("round-4 review fixes", () => {
               check_runs: [
                 {
                   id: 2,
-                  name: "contract-gate",
+                  name: "contract-gate-enrolled",
                   app: { slug: "github-actions" },
                   head_sha: HEAD,
                   status: "completed",
@@ -98,6 +98,7 @@ describe("round-4 review fixes", () => {
               conclusion: "success",
               head_branch: "main",
               head_sha: HEAD,
+              created_at: "2026-12-21T12:00:00Z",
               repository: { full_name: repo },
               pull_requests: [{ number: 98, head: { sha: HEAD } }],
             },
@@ -128,6 +129,7 @@ describe("round-4 review fixes", () => {
                 if (u.includes(`/commits/${HEAD}`))
                   return jsonRes({ sha: HEAD, commit: { message: st.commitMsg } });
                 if (u.includes("/actions/runs/")) return jsonRes(st.wfRun);
+                if (u.includes("/timeline")) return jsonRes([]);
                 throw new Error(`unexpected ${u}`);
               },
             });

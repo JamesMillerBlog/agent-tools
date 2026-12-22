@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseSections, SECTION_TITLES, sectionProblem } from '../lib/pr-body.js'
+import { REQ_ID } from '../lib/proof-record.js'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 
@@ -50,8 +51,9 @@ export async function publish(args, dependencies = {}) {
   delete env.ORCA_REPO_REF
   const run = dependencies.execute ?? ((command, argv, input) => execute(command, argv, input, env))
   const branch = args.shift()
-  if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--image-lock path] [--proof file ...] [--lease expected-head-sha] (--summary text --verification text --risks text | --body-file file)')
+  if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--reqs REQ-1,REQ-2] [--image-lock path] [--proof file ...] [--lease expected-head-sha] (--summary text --verification text --risks text | --body-file file)')
   let title
+  let reqs = ''
   let imageLock
   let lease = ''
   const proofPaths = []
@@ -62,9 +64,10 @@ export async function publish(args, dependencies = {}) {
   while (args.length) {
     const flag = args.shift()
     const value = args.shift()
-    if (!flag || !['--title', '--image-lock', '--proof', '--summary', '--verification', '--risks', '--body-file', '--lease'].includes(flag) || (seen.has(flag) && flag !== '--proof') || !value) throw new Error('Invalid or repeated publish option')
+    if (!flag || !['--title', '--reqs', '--image-lock', '--proof', '--summary', '--verification', '--risks', '--body-file', '--lease'].includes(flag) || (seen.has(flag) && flag !== '--proof') || !value) throw new Error('Invalid or repeated publish option')
     seen.add(flag)
     if (flag === '--title') title = value
+    else if (flag === '--reqs') reqs = value
     else if (flag === '--proof') proofPaths.push(value)
     else if (flag === '--summary') sections.summary = value
     else if (flag === '--verification') sections.verification = value
@@ -73,6 +76,7 @@ export async function publish(args, dependencies = {}) {
     else if (flag === '--lease') lease = value
     else imageLock = value
   }
+  if (reqs && !reqs.split(',').every(id => REQ_ID.test(id))) throw new Error('Invalid --reqs identifier')
   if (lease && !/^[a-f0-9]{40}$/.test(lease)) throw new Error('Lease requires the expected 40-character remote head SHA')
   // Real PR body text is mandatory (same rules as the gate). Check before any container work.
   if (bodyFile) {
@@ -123,9 +127,40 @@ export async function publish(args, dependencies = {}) {
       await inside(['sh', '-c', 'umask 077; cat > "$1"', 'write-proof', path], proof.content)
       proofArgs.push('--proof', path)
     }
+    const rawContext = (await inside(['node', '--input-type=module', '-e', 'import fs from "node:fs";const p="/run/sdlc/proof-context.json";if(!fs.existsSync(p))process.exit(0);process.stdout.write(fs.readFileSync(p,"utf8"));'])).trim()
+    /** @type {string[] | null} */
+    let contractReqs = null
+    if (rawContext) {
+      let parsedContext
+      try {
+        parsedContext = JSON.parse(rawContext)
+      } catch {
+        throw new Error('Container proof-context.json is malformed')
+      }
+      if (parsedContext?.contract) {
+        if (!parsedContext.requirements || typeof parsedContext.requirements !== 'object' || Array.isArray(parsedContext.requirements)) {
+          throw new Error('Container proof-context.json requirements invalid')
+        }
+        const keys = Object.keys(parsedContext.requirements)
+        if (!keys.length || !keys.every(id => REQ_ID.test(id))) {
+          throw new Error('Container proof-context.json requirement IDs invalid')
+        }
+        contractReqs = keys
+      }
+    }
+    let resolvedReqs = reqs
+    if (resolvedReqs && contractReqs) {
+      const requested = resolvedReqs.split(',')
+      if (requested.some(id => !contractReqs.includes(id))) {
+        throw new Error('Explicit --reqs contains requirement ID not declared in approved contract')
+      }
+    }
+    if (!resolvedReqs) {
+      resolvedReqs = contractReqs ? contractReqs.join(',') : 'REQ-CONT-01'
+    }
     // Run checked-out CLI so bootstrapping does not depend on stale image tools.
     // Its privacy gate scans proofs before any remote publication.
-    const result = JSON.parse(await inside(['node', 'bin/sdlc', 'pr', 'open', '--ticket', tickets[0], '--reqs', 'REQ-CONT-01', '--summary', sections.summary, '--verification', sections.verification, '--risks', sections.risks, ...(title ? ['--title', title] : []), ...(lease ? ['--lease', lease] : []), ...proofArgs, '--json']))
+    const result = JSON.parse(await inside(['node', 'bin/sdlc', 'pr', 'open', '--ticket', tickets[0], '--reqs', resolvedReqs, '--summary', sections.summary, '--verification', sections.verification, '--risks', sections.risks, ...(title ? ['--title', title] : []), ...(lease ? ['--lease', lease] : []), ...proofArgs, '--json']))
     if (!result.ok || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(result.data?.url ?? '')) throw new Error('PR command did not return a PR URL')
     return result.data.url
   } finally {

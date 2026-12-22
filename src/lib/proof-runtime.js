@@ -24,13 +24,16 @@ export function validateContext(value, { production = false } = {}) {
     "source",
     "demoOnly",
   ];
+  const hasContract = Boolean(value && Object.hasOwn(value, "contract"));
+  const expectedKeys = hasContract ? [...keys, "contract"] : keys;
   if (
     !value ||
-    Object.keys(value).sort().join(",") !== keys.sort().join(",") ||
+    Object.keys(value).sort().join(",") !== expectedKeys.sort().join(",") ||
     value.v !== 1 ||
     !/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/.test(value.repo) ||
     !/^sha256:[a-f0-9]{64}$/.test(value.image) ||
     !hex.test(value.base) ||
+    typeof value.ticket !== "string" ||
     !/^[A-Z][A-Z0-9]*-\d+$/.test(value.ticket) ||
     typeof value.demoOnly !== "boolean" ||
     (production && value.demoOnly) ||
@@ -41,6 +44,24 @@ export function validateContext(value, { production = false } = {}) {
     Array.isArray(value.requirements)
   )
     throw new Error("proof enrollment invalid");
+  if (hasContract) {
+    const c = value.contract;
+    if (
+      !c ||
+      typeof c !== "object" ||
+      Array.isArray(c) ||
+      Object.keys(c).sort().join(",") !== "approvedAt,hash,ticket" ||
+      typeof c.ticket !== "string" ||
+      !/^[A-Z][A-Z0-9]*-\d+$/.test(c.ticket) ||
+      c.ticket !== value.ticket ||
+      typeof c.hash !== "string" ||
+      !/^[a-f0-9]{64}$/.test(c.hash) ||
+      typeof c.approvedAt !== "string" ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(c.approvedAt) ||
+      new Date(c.approvedAt).toISOString() !== c.approvedAt
+    )
+      throw new Error("proof contract invalid");
+  }
   const entries = Object.entries(value.requirements);
   if (
     !entries.length ||

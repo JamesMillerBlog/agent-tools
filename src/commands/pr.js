@@ -47,6 +47,20 @@ export function ticketBranchPrefix(ticket) {
 export function formatTicketTrailer(ticket) {
   return `Ticket: ${ticket}`;
 }
+/** Validate that a PR branch and commit message follow the ticket conventions (NICE-2).
+ * @param {string} ticket @param {string} branch @param {string} commitMessage */
+export function validateTicketConventions(ticket, branch, commitMessage) {
+  const prefix = ticketBranchPrefix(ticket);
+  if (typeof branch !== "string" || !branch.startsWith(prefix)) {
+    return { ok: false, reason: `branch must start with ${prefix}` };
+  }
+  const trailer = formatTicketTrailer(ticket);
+  const lines = String(commitMessage ?? "").replace(/(?:\r?\n)+$/, "").split(/\r?\n/);
+  if (!lines.some((line) => line.trim() === trailer)) {
+    return { ok: false, reason: `commit message must include '${trailer}' trailer` };
+  }
+  return { ok: true };
+}
 class UsageError extends Error {}
 class PrivacyRefusal extends Error {
   /** @param {import('../lib/privacy.js').Finding[]} findings */

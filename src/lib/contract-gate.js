@@ -290,12 +290,13 @@ export async function runContractGate(context, deps = {}) {
     return {
       ok: false,
       exitCode: 1,
+      enrolled: true,
       checks: [{ name: "contract", status: "fail", message: ticketRes.reason }],
       contractSummary: null,
     };
   }
   const adapters = productionContractProofAdapters(live.body || "");
-  return evaluateContractGate(
+  const evaluated = await evaluateContractGate(
     {
       repo,
       ticket: ticketRes.ticket,
@@ -315,4 +316,5 @@ export async function runContractGate(context, deps = {}) {
       verifyRecord: deps.verifyRecord || adapters.verifyRecord,
     },
   );
+  return { ...evaluated, enrolled: true };
 }

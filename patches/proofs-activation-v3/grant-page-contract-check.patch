@@ -1,8 +1,8 @@
 diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
-index 05c1a2c..13023c2 100644
+index 05c1a2c..58d7351 100644
 --- a/grant-page-src/grant.js
 +++ b/grant-page-src/grant.js
-@@ -5,6 +5,38 @@ import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './ch
+@@ -5,6 +5,39 @@ import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './ch
  import { createContractApp } from '../relay/contract-page.js';
  
  export const MAX_ENTRIES = 10;
@@ -11,6 +11,7 @@ index 05c1a2c..13023c2 100644
 +export const NOT_ENROLLED_SUMMARY = 'not enrolled';
 +export const CONTRACT_GATE_ENROLLED_CHECK = 'contract-gate-enrolled';
 +export const CONTRACT_GATE_NOT_ENROLLED_CHECK = 'contract-gate-not-enrolled';
++const MAX_TIMELINE_PAGES = 20;
 +
 +const FRESHNESS_EVENTS = new Set(['head_ref_force_pushed', 'base_ref_changed', 'renamed', 'head_ref_deleted', 'head_ref_restored']);
 +
@@ -41,7 +42,7 @@ index 05c1a2c..13023c2 100644
  // Less than the verifier's 24h cap so a few minutes of clock skew cannot trip exp_too_far.
  export const EXP_MS = 23 * 60 * 60 * 1000;
  const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-@@ -98,6 +130,130 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -98,6 +131,141 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      return pull;
    }
  
@@ -134,31 +135,42 @@ index 05c1a2c..13023c2 100644
 +        return out;
 +      }
 +      const runTs = Date.parse(wfRun?.created_at || latest?.started_at || latest?.completed_at || '');
-+      if (commitDateMs > 0 && Number.isFinite(runTs) && runTs < commitDateMs) {
-+        out.refused = `${expectedCheck} workflow run predates the head commit.`;
++      if (!Number.isFinite(runTs)) {
++        out.refused = `${expectedCheck} workflow run timestamp missing for freshness check.`;
 +        return out;
 +      }
-+      let timeline;
-+      try {
-+        timeline = await getJson(`${cfg.apiBase}/repos/${ref.repo}/issues/${ref.pr}/timeline?per_page=100`);
-+      } catch (err) {
-+        if (!/HTTP 404/.test(String(err?.message ?? ''))) {
-+          out.refused = 'Could not verify PR timeline freshness.';
++      if (commitDateMs > 0 && runTs <= commitDateMs) {
++        out.refused = `${expectedCheck} workflow run predates or ties the head commit.`;
++        return out;
++      }
++      const timeline = [];
++      let timelineComplete = false;
++      for (let page = 1; page <= MAX_TIMELINE_PAGES; page++) {
++        const items = await getJson(`${cfg.apiBase}/repos/${ref.repo}/issues/${ref.pr}/timeline?per_page=100&page=${page}`);
++        if (!Array.isArray(items)) {
++          out.refused = 'PR timeline response invalid; refusing to sign.';
 +          return out;
++        }
++        timeline.push(...items);
++        if (items.length < 100) {
++          timelineComplete = true;
++          break;
 +        }
 +      }
-+      if (Array.isArray(timeline)) {
-+        if (!Number.isFinite(runTs)) {
-+          out.refused = `${expectedCheck} workflow run timestamp missing for freshness check.`;
-+          return out;
-+        }
-+        for (const ev of timeline) {
-+          if (FRESHNESS_EVENTS.has(ev?.event) && typeof ev?.created_at === 'string') {
-+            const evTs = Date.parse(ev.created_at);
-+            if (Number.isFinite(evTs) && evTs > runTs) {
-+              out.refused = `${expectedCheck} workflow run predates the latest PR branch or head change.`;
-+              return out;
-+            }
++      if (!timelineComplete) {
++        out.refused = 'PR timeline exceeded page limit; refusing to sign.';
++        return out;
++      }
++      for (const ev of timeline) {
++        if (FRESHNESS_EVENTS.has(ev?.event) && typeof ev?.created_at === 'string') {
++          const evTs = Date.parse(ev.created_at);
++          if (!Number.isFinite(evTs)) {
++            out.refused = `${expectedCheck} PR timeline event timestamp invalid.`;
++            return out;
++          }
++          if (evTs >= runTs) {
++            out.refused = `${expectedCheck} workflow run predates or ties the latest PR branch or head change.`;
++            return out;
 +          }
 +        }
 +      }
@@ -172,7 +184,7 @@ index 05c1a2c..13023c2 100644
    async function loadItem(ref) {
      const item = { ...ref, title: '', sha: '', state: '', draft: false, checks: [], refused: null };
      if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
-@@ -111,10 +267,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -111,10 +279,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      else if (item.draft) item.refused = 'Pull request is a draft.';
      else if (!SHA40.test(item.sha)) item.refused = 'Head commit is not a valid sha.';
      if (SHA40.test(item.sha)) {
@@ -190,7 +202,7 @@ index 05c1a2c..13023c2 100644
      }
      return item;
    }
-@@ -126,6 +285,16 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -126,6 +297,16 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        const card = el('section', undefined, it.refused ? 'pr refused' : 'pr');
        card.append(el('h2', it.title || '(no title)'));
        card.append(el('p', `${it.repo} #${it.pr}`, 'ref'));
@@ -207,7 +219,7 @@ index 05c1a2c..13023c2 100644
        if (it.sha) card.append(el('p', it.sha, 'sha'));
        card.append(el('p', it.refused ? `REFUSED: ${it.refused}` : `State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
        const ul = el('ul', undefined, 'checks');
-@@ -188,7 +357,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -188,7 +369,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        for (const it of grantable) {
          let pull;
          try { pull = await fetchHead(it); } catch { changed = true; continue; }

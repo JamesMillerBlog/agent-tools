@@ -16,6 +16,10 @@ permissions:
   issues: read
   pull-requests: read
 
+concurrency:
+  group: contract-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   classify:
     runs-on: ubuntu-latest
@@ -99,6 +103,7 @@ jobs:
           node-version: '22'
       - name: 'Verify Linear contract, commit-trailer ticket, scope and proofs'
         env:
+          EXPECTED_ENROLLED: 'true'
           LINEAR_READ_KEY: ${{ secrets.LINEAR_READ_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: node patches/proofs-activation-v3/run-contract-gate.mjs.txt
@@ -136,5 +141,6 @@ jobs:
           node-version: '22'
       - name: 'Confirm PR is not enrolled'
         env:
+          EXPECTED_ENROLLED: 'false'
           GH_TOKEN: ${{ github.token }}
         run: node patches/proofs-activation-v3/run-contract-gate.mjs.txt

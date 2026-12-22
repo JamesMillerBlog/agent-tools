@@ -350,7 +350,7 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
     }
   });
 
-  it("MUST-1: contract-gate.yml.txt uses distinct read-only jobs and pull_request_target edit/sync/reopen triggers", () => {
+  it("MUST-1: contract-gate.yml.txt uses distinct read-only jobs, EXPECTED_ENROLLED, concurrency, and edit/sync/reopen triggers", () => {
     const wf = readFileSync(
       new URL(
         "../patches/proofs-activation-v3/contract-gate.yml.txt",
@@ -362,6 +362,11 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
     expect(wf).toContain("contract-gate-not-enrolled:");
     expect(wf).toContain("classifyEnrollment");
     expect(wf).toContain("types: [opened, synchronize, reopened, edited]");
+    expect(wf).toContain("EXPECTED_ENROLLED: 'true'");
+    expect(wf).toContain("EXPECTED_ENROLLED: 'false'");
+    expect(wf).toContain("concurrency:");
+    expect(wf).toContain("cancel-in-progress: true");
+    expect(wf).toContain("needs: classify");
     expect(wf).not.toMatch(/checks:\s*write/);
   });
 
@@ -492,6 +497,60 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
       expect(run.status, run.stderr).toBe(0);
       expect(run.stdout).toContain("not enrolled");
       expect(readFileSync(summaryPath, "utf8")).toContain("not enrolled");
+
+      // R2 MUST-2: EXPECTED_ENROLLED='true' when live PR is not enrolled MUST exit 1
+      const mismatch = spawnSync(
+        process.execPath,
+        ["--import", pathToFileURL(preloadPath).href, runnerCopyPath],
+        {
+          env: {
+            ...process.env,
+            EXPECTED_ENROLLED: "true",
+            GITHUB_EVENT_PATH: eventPath,
+            GITHUB_STEP_SUMMARY: summaryPath,
+            GITHUB_REPOSITORY: REPO,
+            GITHUB_SHA: BASE,
+            GH_TOKEN: "tok",
+          },
+          encoding: "utf8",
+        },
+      );
+      expect(mismatch.status).toBe(1);
+      expect(mismatch.stdout).toContain("enrolment mismatch");
+
+      // R2 MUST-2: EXPECTED_ENROLLED='false' when live PR IS enrolled (fork sdlc/) MUST exit 1
+      const enrolledLivePr = { number: 119, ...ENROLMENT_VECTORS.find((v) => v.name.includes("fork PR with sdlc/")).pr };
+      const enrolledEventPath = join(dir, "event-enrolled.json");
+      const enrolledPreloadPath = join(dir, "preload-enrolled.mjs");
+      writeFileSync(
+        enrolledEventPath,
+        JSON.stringify({
+          repository: { default_branch: "main" },
+          pull_request: enrolledLivePr,
+        }),
+      );
+      writeFileSync(
+        enrolledPreloadPath,
+        `globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(enrolledLivePr)}), { status: 200, headers: { 'Content-Type': 'application/json' } });\n`,
+      );
+      const mismatch2 = spawnSync(
+        process.execPath,
+        ["--import", pathToFileURL(enrolledPreloadPath).href, runnerCopyPath],
+        {
+          env: {
+            ...process.env,
+            EXPECTED_ENROLLED: "false",
+            GITHUB_EVENT_PATH: enrolledEventPath,
+            GITHUB_STEP_SUMMARY: summaryPath,
+            GITHUB_REPOSITORY: REPO,
+            GITHUB_SHA: BASE,
+            GH_TOKEN: "tok",
+          },
+          encoding: "utf8",
+        },
+      );
+      expect(mismatch2.status).toBe(1);
+      expect(mismatch2.stdout).toContain("enrolment mismatch");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -560,6 +619,7 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
         checkRuns,
         wfRun = baseWfRun(),
         timeline = [],
+        timelineHandler,
       }) => {
         const requestedCheckUrls = /** @type {string[]} */ ([]);
         const doc = makeDocument(GRANT_IDS);
@@ -592,7 +652,10 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
                 commit: { message: commitMsg, committer: { date: commitDate } },
               });
             if (u.includes("/actions/runs/")) return jsonRes(wfRun);
-            if (u.includes("/timeline")) return jsonRes(timeline);
+            if (u.includes("/timeline")) {
+              if (timelineHandler) return timelineHandler(u);
+              return jsonRes(timeline);
+            }
             throw new Error(`unexpected ${u}`);
           },
         });
@@ -659,7 +722,7 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
       });
       expect(staleCommit.doc.byId.sign.hidden).toBe(true);
 
-      // 6. Freshness: run predating timeline head_ref_force_pushed / base_ref_changed event -> REFUSED
+      // 6. Freshness: run predating or tying timeline events -> REFUSED
       for (const event of ["head_ref_force_pushed", "base_ref_changed", "renamed"]) {
         const staleTimeline = await runPage({
           pull: human,
@@ -667,6 +730,67 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
           timeline: [{ event, created_at: "2026-12-22T08:30:00Z" }],
         });
         expect(staleTimeline.doc.byId.sign.hidden, event).toBe(true);
+      }
+
+      // 6b. R2 tie rule: same-second timestamp tie (evTs === runTs) -> REFUSED
+      const tiedTimeline = await runPage({
+        pull: human,
+        checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-not-enrolled")] },
+        timeline: [{ event: "head_ref_force_pushed", created_at: "2026-12-22T08:00:00Z" }],
+      });
+      expect(tiedTimeline.doc.byId.sign.hidden).toBe(true);
+
+      // 6c. R2 MUST-1: timeline pagination >100 events (stale event on page 2) -> REFUSED
+      const page2Stale = await runPage({
+        pull: human,
+        checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-not-enrolled")] },
+        timelineHandler: (u) => {
+          if (u.includes("page=1")) {
+            return jsonRes(Array.from({ length: 100 }, () => ({ event: "commented", created_at: "2026-12-22T07:00:00Z" })));
+          }
+          return jsonRes([{ event: "head_ref_force_pushed", created_at: "2026-12-22T08:30:00Z" }]);
+        },
+      });
+      expect(page2Stale.doc.byId.sign.hidden).toBe(true);
+
+      // 6d. R2 MUST-1: timeline page cap exceeded (20 full pages) -> REFUSED
+      const cappedTimeline = await runPage({
+        pull: human,
+        checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-not-enrolled")] },
+        timelineHandler: () =>
+          jsonRes(Array.from({ length: 100 }, () => ({ event: "commented", created_at: "2026-12-22T07:00:00Z" }))),
+      });
+      expect(cappedTimeline.doc.byId.sign.hidden).toBe(true);
+
+      // 6e. R2 MUST-1: timeline HTTP 404 fails closed -> REFUSED
+      const timeline404 = await runPage({
+        pull: human,
+        checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-not-enrolled")] },
+        timelineHandler: () => ({ ok: false, status: 404, json: async () => ({}) }),
+      });
+      expect(timeline404.doc.byId.sign.hidden).toBe(true);
+
+      // 6f. R2 MUST-1: missing runTs -> REFUSED
+      const missingRunTs = await runPage({
+        pull: human,
+        checkRuns: {
+          total_count: 1,
+          check_runs: [makeCheckRun("contract-gate-not-enrolled", { started_at: "", completed_at: "" })],
+        },
+        wfRun: baseWfRun({ created_at: "" }),
+      });
+      expect(missingRunTs.doc.byId.sign.hidden).toBe(true);
+
+      // 6g. R2 NICE-3/4: skipped or cancelled conclusion on expected check name -> REFUSED
+      for (const conclusion of ["skipped", "cancelled"]) {
+        const badConclusion = await runPage({
+          pull: human,
+          checkRuns: {
+            total_count: 1,
+            check_runs: [makeCheckRun("contract-gate-not-enrolled", { conclusion })],
+          },
+        });
+        expect(badConclusion.doc.byId.sign.hidden, conclusion).toBe(true);
       }
 
       // 7. MUST-2: fork / missing-repo PRs (including app-authored fork) -> REFUSED on grant page

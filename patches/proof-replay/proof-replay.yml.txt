@@ -248,7 +248,7 @@ jobs:
           PR_BASE_SHA: ${{ steps.target.outputs.base_sha }}
         run: |
           mkdir -p "$SDLC_REPLAY_OUT"
-          node base-tools/patches/proof-replay/run-proof-replay.mjs.txt \
+          if node base-tools/patches/proof-replay/run-proof-replay.mjs.txt \
             --head-dir "$SDLC_HEAD_DIR" \
             --base-dir "$SDLC_BASE_DIR" \
             --records-dir "$SDLC_RECORDS_DIR" \
@@ -258,7 +258,13 @@ jobs:
             --pr "$PR_NUMBER" \
             --head "$PR_HEAD_SHA" \
             --base "$PR_BASE_SHA" \
-            --replay-url "$SDLC_REPLAY_URL"
+            --replay-url "$SDLC_REPLAY_URL"; then
+            echo "replay_verdict=PASS" >> "$GITHUB_OUTPUT"
+          else
+            rc=$?
+            echo "replay_verdict=FAIL" >> "$GITHUB_OUTPUT"
+            exit "$rc"
+          fi
 
       - name: 'Upload replay manifest artifact'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

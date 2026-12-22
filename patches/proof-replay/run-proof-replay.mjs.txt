@@ -71,11 +71,6 @@ await writeFile(
   "utf8",
 );
 
-if (process.env.GITHUB_OUTPUT) {
-  const { appendFile } = await import("node:fs/promises");
-  await appendFile(process.env.GITHUB_OUTPUT, `replay_verdict=${summary.ok ? "PASS" : "FAIL"}\n`);
-}
-
 for (const r of summary.results) {
   console.log(`${r.verdict} ${r.requirementId}: ${r.reason}`);
 }

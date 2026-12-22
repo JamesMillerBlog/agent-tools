@@ -72,6 +72,20 @@ describe("patches/proof-replay bundle", () => {
     assertReplayWorkflowInvariants(text);
   });
 
+  it("NICE-1: every declared job output is explicitly written in its referenced step's run script", async () => {
+    const wf = parse(await readFile(join(PATCH_DIR, "proof-replay.yml.txt"), "utf8"));
+    const outputs = wf.jobs.replay.outputs ?? {};
+    for (const [name, expr] of Object.entries(outputs)) {
+      const m = /^\$\{\{\s*steps\.([^.]+)\.outputs\.([^\s}]+)\s*\}\}$/.exec(String(expr));
+      expect(m, `unexpected output expression for ${name}: ${expr}`).toBeTruthy();
+      const [, stepId, outKey] = m;
+      const step = wf.jobs.replay.steps.find((s) => s.id === stepId);
+      expect(step, `step ${stepId} missing for output ${name}`).toBeTruthy();
+      expect(step.run, `step ${stepId} must write ${outKey} to GITHUB_OUTPUT`).toContain("GITHUB_OUTPUT");
+      expect(step.run, `step ${stepId} must write ${outKey}`).toContain(`${outKey}`);
+    }
+  });
+
   it("config template defaults to enabled: false so landing does not break open PRs", async () => {
     const cfg = JSON.parse(
       await readFile(join(PATCH_DIR, "proof-replay.config.json.template"), "utf8"),

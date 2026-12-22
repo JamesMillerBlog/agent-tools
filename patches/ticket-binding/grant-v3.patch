@@ -1,0 +1,24 @@
+# ADMIN PATCH SPECIFICATION for locked grant files
+# Applies to: src/lib/grant.js, bin/grant-verify.mjs, bin/grant-valid.mjs, relay/worker.js
+#
+# Non-locked verifier & parser live in src/lib/contract-binding.js:
+#   - TICKET_GRANT_PREFIX = 'sdlc-grant-v3'
+#   - ticketGrantPayload(grant)
+#   - ticketGrantChallenge(grant)
+#   - parseTicketGrantLine(line)
+#   - verifyTicketGrant(line, credential, { repo, pr, sha }, now)
+#   - findValidTicketGrant(comments, credential, { repo, pr, sha }, now)
+#
+# Admin edits required on locked paths:
+# 1. src/lib/grant.js:
+#    Re-export TICKET_GRANT_PREFIX, parseTicketGrantLine, verifyTicketGrant from
+#    './contract-binding.js'. Keep GRANT_PREFIX ('sdlc-grant-v2') verification
+#    unchanged for non-enrolled repos.
+# 2. bin/grant-verify.mjs / bin/grant-valid.mjs:
+#    When a PR comment carries `sdlc-grant-v3 `, verify via verifyTicketGrant()
+#    and require contract-gate + proof-replay green for that granted head SHA.
+#    A head-only `sdlc-grant-v2` grant MUST NOT satisfy an enrolled contract PR.
+# 3. relay/worker.js:
+#    Accept lines starting with TICKET_GRANT_PREFIX ('sdlc-grant-v3 ') on POST /grant,
+#    verify via verifyTicketGrant() against env.CREDENTIAL_JSON, and post to the
+#    PR comment thread (same idempotency, CORS, 16 KiB cap, and rate limit rules).

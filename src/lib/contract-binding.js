@@ -2,10 +2,21 @@
 // Single shared contract-binding module used by BOTH the PR 98 contract gate
 // (src/lib/contract-gate.js) and PR 108 trusted CI proof replay.
 //
-// No other module may duplicate ticket binding, trusted-base verification,
-// Linear contract loading, or proof-record-to-contract binding logic.
+// Ticket authority comes ONLY from a valid domain-separated v3 merge grant
+// (`sdlc-grant-v3`) binding (repo, pr, sha, ticket, contractHash, approvedAt, exp).
+// Head-only `sdlc-grant-v2` grants do NOT satisfy ticket binding.
+// PR body `Ticket:` line and `sdlc/<TICKET>/...` branch name are HINTS only:
+// they must agree with the signed grant ticket (disagreement fails closed).
+import {
+  createHash,
+  createPublicKey,
+  timingSafeEqual,
+  verify,
+} from "node:crypto";
+import { ALLOWED_REPOS, MAX_GRANT_LIFETIME_MS } from "./grant.js";
+import { canonicalContract, contractJSON, TICKET } from "./contract-format.js";
 import { canonical } from "./proof-record.js";
-import { parseContract, preworkMessage, TICKET } from "./proof-contract.js";
+import { parseContract, preworkMessage } from "./proof-contract.js";
 import { approvedContract } from "./contract-grant.js";
 import {
   contractAuthority,
@@ -15,6 +26,10 @@ import {
 
 const SHA40 = /^[a-f0-9]{40}$/;
 export const STRICT_ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+export const TICKET_GRANT_PREFIX = "sdlc-grant-v3";
+export const TICKET_GRANT_WAITING = "waiting for grant to bind ticket";
+
+const digest = (bytes) => createHash("sha256").update(bytes).digest();
 
 /** Strict canonical millisecond ISO-8601 UTC timestamp check.
  * @param {any} value @returns {boolean} */
@@ -26,12 +41,230 @@ export function isStrictIso(value) {
   );
 }
 
+const decodeB64Url = (value) => {
+  if (
+    typeof value !== "string" ||
+    !/^[A-Za-z0-9_-]+$/.test(value) ||
+    value.length % 4 === 1
+  )
+    throw new Error("invalid assertion encoding");
+  const bytes = Buffer.from(value, "base64url");
+  if (bytes.toString("base64url") !== value)
+    throw new Error("noncanonical assertion encoding");
+  return bytes;
+};
+
+/** Domain-separated payload for a v3 ticket-binding merge grant.
+ * @param {any} grant */
+export function ticketGrantPayload(grant) {
+  return `${TICKET_GRANT_PREFIX}\n${canonicalContract({
+    kind: grant.kind,
+    repo: grant.repo,
+    pr: grant.pr,
+    sha: grant.sha,
+    ticket: grant.ticket,
+    contractHash: grant.contractHash,
+    approvedAt: grant.approvedAt,
+    exp: grant.exp,
+  })}`;
+}
+
+/** @param {any} grant */
+export function ticketGrantChallenge(grant) {
+  return digest(ticketGrantPayload(grant)).toString("base64url");
+}
+
+/** Test/signing helper producing an encoded `sdlc-grant-v3` line.
+ * @param {any} payload @param {{assert:Function}} authenticator */
+export function encodeTicketGrant(payload, authenticator) {
+  const challenge = ticketGrantChallenge(payload);
+  const assertion = authenticator.assert({
+    entries: [{ repo: payload.repo, pr: payload.pr, sha: payload.sha }],
+    exp: payload.exp,
+    challenge,
+  });
+  const full = {
+    kind: "grant-v3",
+    repo: payload.repo,
+    pr: payload.pr,
+    sha: payload.sha,
+    ticket: payload.ticket,
+    contractHash: payload.contractHash,
+    approvedAt: payload.approvedAt,
+    exp: payload.exp,
+    credId: assertion.credId,
+    authenticatorData: assertion.authenticatorData,
+    clientDataJSON: assertion.clientDataJSON,
+    signature: assertion.signature,
+  };
+  return `${TICKET_GRANT_PREFIX} ${Buffer.from(JSON.stringify(full)).toString("base64url")}`;
+}
+
+const V3_KEYS = [
+  "kind",
+  "repo",
+  "pr",
+  "sha",
+  "ticket",
+  "contractHash",
+  "approvedAt",
+  "exp",
+  "credId",
+  "authenticatorData",
+  "clientDataJSON",
+  "signature",
+]
+  .sort()
+  .join(",");
+
+/** Strict parser for `sdlc-grant-v3` lines (rejects duplicate keys).
+ * @param {string} line */
+export function parseTicketGrantLine(line) {
+  if (
+    typeof line !== "string" ||
+    Buffer.byteLength(line) > 16384 ||
+    !line.startsWith(`${TICKET_GRANT_PREFIX} `)
+  )
+    throw new Error("invalid v3 ticket grant line");
+  let grant;
+  try {
+    grant = contractJSON(
+      decodeB64Url(line.slice(TICKET_GRANT_PREFIX.length + 1).trim()).toString(
+        "utf8",
+      ),
+    );
+  } catch (error) {
+    throw new Error(
+      error instanceof Error && /duplicate/.test(error.message)
+        ? "duplicate v3 grant JSON key"
+        : "malformed v3 ticket grant",
+    );
+  }
+  if (
+    !grant ||
+    Object.keys(grant).sort().join(",") !== V3_KEYS ||
+    grant.kind !== "grant-v3" ||
+    !ALLOWED_REPOS.includes(grant.repo) ||
+    !Number.isSafeInteger(grant.pr) ||
+    grant.pr < 1 ||
+    !SHA40.test(grant.sha ?? "") ||
+    !TICKET.test(grant.ticket ?? "") ||
+    !/^[a-f0-9]{64}$/.test(grant.contractHash ?? "")
+  )
+    throw new Error("invalid v3 ticket grant schema");
+  return grant;
+}
+
+/** Verify a `sdlc-grant-v3` signature bound to (repo, pr, sha).
+ * @param {string} line @param {any} credential
+ * @param {{repo:string, pr:number, sha:string}} expected @param {number} now */
+export function verifyTicketGrant(line, credential, expected, now) {
+  try {
+    const grant = parseTicketGrantLine(line);
+    if (!Number.isFinite(now)) throw new Error("clock unavailable");
+    if (
+      grant.repo !== expected.repo ||
+      grant.pr !== expected.pr ||
+      grant.sha !== expected.sha
+    )
+      throw new Error("v3 grant head identity mismatch");
+    if (!isStrictIso(grant.approvedAt) || !isStrictIso(grant.exp))
+      throw new Error("invalid v3 grant timestamp");
+    const approved = Date.parse(grant.approvedAt);
+    const exp = Date.parse(grant.exp);
+    if (
+      approved > now ||
+      exp <= now ||
+      exp <= approved ||
+      exp - approved > MAX_GRANT_LIFETIME_MS
+    )
+      throw new Error("v3 grant expired or time invalid");
+    if (grant.credId !== credential?.credentialId)
+      throw new Error("unregistered passkey");
+    const jwk = credential?.publicKeyJwk;
+    if (
+      jwk?.kty !== "EC" ||
+      jwk.crv !== "P-256" ||
+      jwk.d !== undefined ||
+      (jwk.alg !== undefined && jwk.alg !== "ES256")
+    )
+      throw new Error("unsupported passkey");
+    const key = createPublicKey({ key: jwk, format: "jwk" });
+    const auth = decodeB64Url(grant.authenticatorData);
+    const client = decodeB64Url(grant.clientDataJSON);
+    const signature = decodeB64Url(grant.signature);
+    if (
+      auth.length < 37 ||
+      !verify("sha256", Buffer.concat([auth, digest(client)]), key, signature)
+    )
+      throw new Error("invalid passkey signature");
+    const cd = JSON.parse(client.toString("utf8"));
+    const want = Buffer.from(ticketGrantChallenge(grant));
+    const got = Buffer.from(typeof cd?.challenge === "string" ? cd.challenge : "");
+    if (
+      cd.type !== "webauthn.get" ||
+      cd.crossOrigin === true ||
+      cd.origin !== credential.origin ||
+      want.length !== got.length ||
+      !timingSafeEqual(want, got)
+    )
+      throw new Error("WebAuthn context mismatch");
+    if (
+      typeof credential.rpId !== "string" ||
+      !auth.subarray(0, 32).equals(digest(credential.rpId)) ||
+      (auth[32] & 5) !== 5
+    )
+      throw new Error("passkey RP, presence or verification mismatch");
+    return {
+      valid: true,
+      ticket: grant.ticket,
+      contractHash: grant.contractHash,
+      approvedAt: grant.approvedAt,
+      grant,
+    };
+  } catch {
+    return {
+      valid: false,
+      reason: "invalid, mismatched or expired v3 ticket grant",
+    };
+  }
+}
+
+/** Find the latest valid unexpired `sdlc-grant-v3` comment for (repo, pr, sha).
+ * Comment authorship is ignored; only the passkey signature counts.
+ * Head-only `sdlc-grant-v2` lines are ignored.
+ * @param {any[]} comments @param {any} credential
+ * @param {{repo:string, pr:number, sha:string}} expected @param {number} now */
+export function findValidTicketGrant(comments, credential, expected, now) {
+  const valid = [];
+  for (const comment of Array.isArray(comments) ? comments : []) {
+    const lines =
+      typeof comment?.body === "string"
+        ? comment.body
+            .split("\n")
+            .filter((line) => line.startsWith(`${TICKET_GRANT_PREFIX} `))
+        : [];
+    if (lines.length !== 1) continue;
+    const verdict = verifyTicketGrant(lines[0], credential, expected, now);
+    if (verdict.valid) valid.push(verdict);
+  }
+  return (
+    valid.sort(
+      (a, b) => Date.parse(b.approvedAt) - Date.parse(a.approvedAt),
+    )[0] ?? null
+  );
+}
+
 /** 1. Trusted ticket binding.
- * Requires EXACTLY ONE `Ticket: [JAM-xxx]` line in the PR body (title ignored)
- * bound to the PR head branch convention `sdlc/<TICKET>/...`.
+ * When `options.comments` and `options.credential` are supplied, ticket authority
+ * comes ONLY from a valid `sdlc-grant-v3` merge grant for (repo, pr, sha).
+ * PR body `Ticket:` line and `sdlc/<TICKET>/...` branch name are HINTS that must
+ * agree with the signed grant ticket (disagreement fails closed).
+ * Without a v3 grant, fails closed with `TICKET_GRANT_WAITING`.
  * @param {any} pr
- * @returns {{ok:true, ticket:string} | {ok:false, reason:string}} */
-export function resolveTrustedTicket(pr) {
+ * @param {{comments?:any[], credential?:any, now?:number}} [options]
+ * @returns {{ok:true, ticket:string, contractHash?:string, grant?:any} | {ok:false, reason:string}} */
+export function resolveTrustedTicket(pr, options) {
   const body = typeof pr?.body === "string" ? pr.body : "";
   const markers = [...body.matchAll(/^Ticket:\s*\[([A-Z][A-Z0-9]*-\d+)\]/gm)];
   if (markers.length !== 1) {
@@ -49,7 +282,7 @@ export function resolveTrustedTicket(pr) {
   if (!branchMatch) {
     return {
       ok: false,
-      reason: `PR head branch '${ref}' must bind ticket via sdlc/<TICKET>/...`,
+      reason: `PR head branch '${ref}' must bind ticket hint via sdlc/<TICKET>/...`,
     };
   }
   if (branchMatch[1] !== bodyTicket) {
@@ -58,13 +291,39 @@ export function resolveTrustedTicket(pr) {
       reason: `PR body ticket ${bodyTicket} does not match branch ticket ${branchMatch[1]}`,
     };
   }
+
+  // Merge-grant authority check (MUST-3): head-only v2 grants never satisfy this.
+  if (options && ("comments" in options || "credential" in options)) {
+    const repo = pr?.base?.repo?.full_name ?? "";
+    const prNumber = pr?.number;
+    const sha = pr?.head?.sha ?? "";
+    const grant = findValidTicketGrant(
+      options.comments ?? [],
+      options.credential,
+      { repo, pr: prNumber, sha },
+      options.now ?? Date.now(),
+    );
+    if (!grant) {
+      return { ok: false, reason: TICKET_GRANT_WAITING };
+    }
+    if (grant.ticket !== bodyTicket) {
+      return {
+        ok: false,
+        reason: `PR body/branch hint ticket ${bodyTicket} disagrees with merge grant ticket ${grant.ticket}`,
+      };
+    }
+    return {
+      ok: true,
+      ticket: grant.ticket,
+      contractHash: grant.contractHash,
+      grant: grant.grant,
+    };
+  }
+
   return { ok: true, ticket: bodyTicket };
 }
 
 /** 2. Trusted base ref check.
- * Trust root files (rules/contract-grants.json, rules/grant-credential.json,
- * .sdlc/protected-paths) MUST be read at the immutable 40-hex commit SHA of the
- * repository default branch, never from a PR head or mutable branch ref.
  * @param {{baseRef?:string, defaultBranch?:string, baseSha?:string}} input
  * @returns {{ok:true, baseRef:string, baseSha:string} | {ok:false, reason:string}} */
 export function verifyTrustedBase({ baseRef, defaultBranch, baseSha }) {
@@ -84,8 +343,6 @@ export function verifyTrustedBase({ baseRef, defaultBranch, baseSha }) {
 }
 
 /** 3. Contract reader (Linear + trusted base authority + passkey grant verification).
- * Network edges are injectable for tests; contract parsing and grant verification
- * always execute the real implementation.
  * @param {{repo:string, ticket:string, trustedSha:string, baseRef?:string, defaultBranch?:string, linearKey?:string, githubToken?:string, now?:number}} input
  * @param {{readLinear?:(ticket:string, token:string)=>Promise<string>, authority?:(repo:string, opts:{base:string, api?:any})=>Promise<any>, fetcher?:typeof fetch}} [deps] */
 export async function loadApprovedContract(input, deps = {}) {
@@ -100,7 +357,9 @@ export async function loadApprovedContract(input, deps = {}) {
     now = Date.now(),
   } = input ?? {};
   if (!TICKET.test(ticket ?? "")) {
-    throw new Error(`invalid ticket identifier (${preworkMessage(ticket || "JAM-xxx")})`);
+    throw new Error(
+      `invalid ticket identifier (${preworkMessage(ticket || "JAM-xxx")})`,
+    );
   }
   if (baseRef !== undefined || defaultBranch !== undefined) {
     const baseCheck = verifyTrustedBase({
@@ -120,7 +379,6 @@ export async function loadApprovedContract(input, deps = {}) {
     const reader =
       deps.readLinear ||
       ((id, token) => readLinearContract(id, token, deps.fetcher));
-    // readLinearContract expects a string token (never an options object).
     description = await reader(ticket, linearKey);
   } catch {
     throw new Error(`contract unavailable (${preworkMessage(ticket)})`);
@@ -130,7 +388,7 @@ export async function loadApprovedContract(input, deps = {}) {
   try {
     const api = githubContractAPI(githubToken, deps.fetcher);
     const loadAuth =
-      deps.authority || ((r, opts) => contractAuthority(r, { api, ...opts }));
+      deps.authority || ((r, opts) => contractAuthority(r, { ...opts, api }));
     authority = await loadAuth(repo, { base: trustedSha, api });
   } catch {
     throw new Error(
@@ -174,9 +432,6 @@ export async function loadApprovedContract(input, deps = {}) {
 }
 
 /** 4. Record-to-contract binding.
- * Enforces exact 1:1 mapping from contract requirements (canonical argv array check)
- * to proof records. Rejects missing, duplicate, extra, mismatched ticket/hash/approvedAt,
- * or non-matching command argv.
  * @param {{repo?:string, ticket:string, hash:string, approvedAt:string, requirements:Array<{id:string, claim:string, check:string[]}>}} contractResult
  * @param {any[]} records
  * @param {{headSha?:string, verifyRecord?:(record:any, expected:any)=>Promise<{ok:boolean,message?:string}>}} [options] */
@@ -214,7 +469,6 @@ export async function bindRecordsToContract(
   const verified = [];
   let failures = 0;
 
-  // Reject unknown/extra requirement IDs not declared in the approved contract.
   for (const record of records) {
     const id = record?.requirement?.id;
     if (typeof id !== "string" || !reqIds.has(id)) {

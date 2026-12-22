@@ -1,18 +1,10 @@
-import { appendFile, readFile } from "node:fs/promises";
-import {
-  productionContractProofAdapters,
-  runContractGate,
-} from "../../src/lib/contract-gate.js";
+import { appendFile } from "node:fs/promises";
+import { runContractGate } from "../../src/lib/contract-gate.js";
 
-const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH || "", "utf8"));
-const adapters = productionContractProofAdapters(event.pull_request?.body || "");
-const result = await runContractGate(
-  { env: process.env },
-  {
-    loadProofs: adapters.loadProofs,
-    verifyRecord: adapters.verifyRecord,
-  },
-);
+// runContractGate fetches the LIVE PR body/head from the GitHub API (never event.pull_request.body),
+// reads trust root files at GITHUB_SHA, verifies the v3 ticket-binding merge grant, and wires
+// productionContractProofAdapters(live.body) automatically.
+const result = await runContractGate({ env: process.env });
 const summaryPath = process.env.GITHUB_STEP_SUMMARY;
 if (summaryPath) {
   const rows = result.checks

@@ -1,5 +1,6 @@
 # ADMIN FILE: install at .github/workflows/contract-gate.yml on main.
-# Runs ONLY reviewed default-branch code (pull_request_target). NEVER checks out or executes PR head code.
+# Runs ONLY reviewed default-branch tip code (github.sha, pull_request_target).
+# NEVER checks out or executes PR head code.
 name: 'SDLC contract gate'
 
 on:
@@ -7,6 +8,7 @@ on:
     types: [opened, synchronize, reopened, edited]
 
 permissions:
+  actions: read
   contents: read
   issues: read
   pull-requests: read
@@ -21,7 +23,7 @@ jobs:
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.sha }}
         run: |
           set -eu
           if [ -z "$DEFAULT_BRANCH" ] || [ "$BASE_REF" != "$DEFAULT_BRANCH" ]; then
@@ -30,18 +32,18 @@ jobs:
           fi
           case "$BASE_SHA" in
             [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-            *) echo "Refusing pull_request_target: invalid base SHA" >&2; exit 1 ;;
+            *) echo "Refusing pull_request_target: invalid default-branch SHA" >&2; exit 1 ;;
           esac
-      - name: 'Check out immutable default-branch base SHA only (never PR head)'
+      - name: 'Check out immutable default-branch tip (github.sha) only (never PR head or stale base.sha)'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: 'Select Node.js version'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - name: 'Verify Linear contract, passkey grant, scope and proofs'
+      - name: 'Verify Linear contract, v3 merge-grant ticket binding, scope and proofs'
         env:
           LINEAR_READ_KEY: ${{ secrets.LINEAR_READ_KEY }}
           GH_TOKEN: ${{ github.token }}

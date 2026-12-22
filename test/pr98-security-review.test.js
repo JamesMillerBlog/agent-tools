@@ -156,7 +156,7 @@ describe("PR 98 security review regressions", () => {
     );
   });
 
-  it("MUST-2: contract-gate.yml.txt checks default branch before secret step and pins base.sha", () => {
+  it("MUST-2: contract-gate.yml.txt checks default branch before secret step and pins github.sha", () => {
     const wf = readFileSync(
       new URL(
         "../patches/proofs-activation-v3/contract-gate.yml.txt",
@@ -165,8 +165,9 @@ describe("PR 98 security review regressions", () => {
       "utf8",
     );
     expect(wf).not.toContain("ref: ${{ github.event.pull_request.base.ref }}");
+    expect(wf).not.toContain("ref: ${{ github.event.pull_request.base.sha }}");
     expect(wf).toContain("github.event.repository.default_branch");
-    expect(wf).toContain("ref: ${{ github.event.pull_request.base.sha }}");
+    expect(wf).toContain("ref: ${{ github.sha }}");
     const guardIdx = wf.indexOf("default_branch");
     const secretIdx = wf.indexOf("LINEAR_READ_KEY");
     expect(guardIdx).toBeGreaterThan(-1);
@@ -218,9 +219,8 @@ describe("PR 98 security review regressions", () => {
         join(dir, "bundle/run-contract-gate.mjs.txt"),
         "utf8",
       );
-      expect(runner).toContain("loadProofs");
-      expect(runner).toContain("verifyRecord");
-      expect(runner).toContain("productionContractProofAdapters");
+      expect(runner).toContain("runContractGate");
+      expect(runner).not.toContain("event.pull_request?.body");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

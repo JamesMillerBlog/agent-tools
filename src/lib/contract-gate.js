@@ -10,7 +10,7 @@ import {
   resolveTrustedTicket,
   verifyTrustedBase,
 } from "./contract-binding.js";
-import { githubContractAPI, pages } from "./contract-authority.js";
+import { contractAuthority, githubContractAPI, pages, readLinearContract } from "./contract-authority.js";
 
 /** @param {{repo:string, ticket:string, prNumber:number, baseSha:string, headSha:string, files:any[], diffEntries?:any[], now?:number}} input
  * @param {{readLinear?:(ticket:string, token?:string)=>Promise<string>, authority?:(repo:string, opts?:any)=>Promise<any>, loadProofs?:(args:any)=>Promise<any[]>, verifyRecord?:(record:any, expected:any)=>Promise<{ok:boolean,message?:string}>}} [deps] */
@@ -161,7 +161,7 @@ export function productionContractProofAdapters(prBody) {
  * Uses LINEAR_READ_KEY from environment "proofs" and GH_TOKEN (read-only) for GitHub API.
  * Never checks out or executes PR head code.
  * @param {{env:NodeJS.ProcessEnv}} context
- * @param {{readFile?:typeof import('node:fs/promises').readFile, api?:any, readLinear?:any, loadProofs?:any, verifyRecord?:any, diffEntries?:any[], now?:number}} [deps] */
+ * @param {{readFile?:typeof import('node:fs/promises').readFile, api?:any, fetcher?:typeof fetch, readLinear?:any, loadProofs?:any, verifyRecord?:any, diffEntries?:any[], now?:number}} [deps] */
 export async function runContractGate(context, deps = {}) {
   const { readFile } = await import("node:fs/promises");
   const reader = deps.readFile || readFile;
@@ -195,10 +195,21 @@ export async function runContractGate(context, deps = {}) {
     };
   }
   const repo = pr.base?.repo?.full_name || context.env.GITHUB_REPOSITORY || "";
-  const api = deps.api || githubContractAPI(context.env.GH_TOKEN || "");
+  const api = deps.api || githubContractAPI(context.env.GH_TOKEN || "", deps.fetcher);
   const live = await api(`/repos/${repo}/pulls/${pr.number}`);
   const files = await pages(api, `/repos/${repo}/pulls/${pr.number}/files`);
-  const ticketRes = resolveTrustedTicket(live);
+  const trustedSha =
+    /^[a-f0-9]{40}$/.test(context.env.GITHUB_SHA ?? "")
+      ? context.env.GITHUB_SHA
+      : baseCheck.baseSha;
+  // Fetch PR comments + trusted credential for v3 merge-grant ticket binding (MUST-3).
+  const authority = await contractAuthority(repo, { base: trustedSha, api });
+  const prComments = await pages(api, `/repos/${repo}/issues/${pr.number}/comments`);
+  const ticketRes = resolveTrustedTicket(live, {
+    comments: prComments,
+    credential: authority.credential,
+    now: deps.now,
+  });
   if (!ticketRes.ok) {
     return {
       ok: false,
@@ -212,7 +223,7 @@ export async function runContractGate(context, deps = {}) {
       repo,
       ticket: ticketRes.ticket,
       prNumber: live.number,
-      baseSha: baseCheck.baseSha,
+      baseSha: trustedSha,
       headSha: live.head.sha,
       files,
       diffEntries: deps.diffEntries,
@@ -221,8 +232,8 @@ export async function runContractGate(context, deps = {}) {
     {
       readLinear:
         deps.readLinear ||
-        ((id) => readLinearContract(id, context.env.LINEAR_READ_KEY || "")),
-      authority: (r, opts) => contractAuthority(r, { api, ...opts }),
+        ((id) => readLinearContract(id, context.env.LINEAR_READ_KEY || "", deps.fetcher)),
+      authority: (r, opts) => contractAuthority(r, { ...opts, api }),
       loadProofs: deps.loadProofs || adapters.loadProofs,
       verifyRecord: deps.verifyRecord || adapters.verifyRecord,
     },

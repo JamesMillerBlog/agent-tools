@@ -1,30 +1,25 @@
-# JAM-359 Verification Proof: Opt-in Contract Gate & Grant Page Enrolment
+# JAM-359 Verification Proof (Round 2: PR #113 Security Review Fixes)
 
 - Branch: `sdlc/JAM-359/contract-gate-enrolment`
+- Previous head: `b0781dcbe15e81d9e4de8909c229c8c50add8f39`
+- New head: `3a927f4`
 - Base: `8424479` (`origin/main`)
-- Head: `b0781dcbe15e81d9e4de8909c229c8c50add8f39`
+
+## Review items addressed (`/tmp/review-pr113.md`)
+
+- **MUST-1**: Removed all `check_run.output.summary` parsing. Split `patches/proofs-activation-v3/contract-gate.yml.txt` into read-only `classify` + `contract-gate-enrolled` (`environment: proofs`) + `contract-gate-not-enrolled` jobs using `classifyEnrollment(live)` from `src/lib/contract-binding.js`. The grant page recomputes enrolment from live PR API data and requires a trusted passing check run of the exact matching name (`contract-gate-enrolled` or `contract-gate-not-enrolled`; the other name never counts). Permissions remain strictly read-only.
+- **MUST-2**: `isFork` now fails closed unless both `head.repo.full_name` and `base.repo.full_name` are non-empty strings matching case-insensitively (`undefined`, `{}`, `null`, missing `base.repo.full_name`, or mismatch => fork/refused) in both `src/lib/contract-binding.js` and `grant-page-contract-check.patch`.
+- **Freshness**: `contract-gate.yml.txt` triggers on `pull_request_target` types `[opened, synchronize, reopened, edited]`. The grant page refuses any trusted run predating `commit.commit.committer.date` or any PR timeline branch/head event (`head_ref_force_pushed`, `base_ref_changed`, `renamed`, `head_ref_deleted`, `head_ref_restored`).
+- **NICE-1**: Case-insensitive `normalizeBotLogin` and `isAppAuthor` in `src/lib/pr-threads.js` and the inlined grant page copy.
+- **NICE-2**: Parity test asserts `SDLC_APP_LOGIN === APP_LOGIN`, `CONTRACT_GATE_ENROLLED_CHECK`, `CONTRACT_GATE_NOT_ENROLLED_CHECK`, and adds mixed-case, fork/missing-repo, branch lookalike, `dependabot[bot]` on `sdlc/`, GraphQL `__typename: 'User'`, and app-authored fork PR vectors.
+- **NICE-3**: Documented the human-token / alternate-app boundary in `patches/proofs-activation-v3/README.md`.
+- **NICE-4**: Left as instructed.
+- **NICE-5**: Replaced raw `head.ref` interpolation in the fork error message with a constant message.
 
 ## Commands run
 
-1. Failing-first tests before implementation:
-   - `npx vitest run test/contract-gate-enrolment.test.js` -> exit 1 (7 failed | 2 passed)
-2. Targeted contract-gate & enrolment tests after implementation:
-   - `npx vitest run test/contract-gate-enrolment.test.js test/round3-review-fixes.test.js test/round4-review-fixes.test.js test/simplified-contract-binding.test.js test/pr98-security-review.test.js test/contract-gate.test.js test/contract-binding.test.js` -> exit 0 (7/7 files, 50/50 tests)
-3. ESLint on changed JS files:
-   - `npx eslint src/lib/contract-binding.js src/lib/contract-gate.js test/contract-gate-enrolment.test.js` -> exit 0
-4. Detached-HEAD clone check (patch apply + full suite):
-   - `git apply --check patches/proofs-activation-v3/grant-page-contract-check.patch` -> exit 0 (`DETACHED_PATCH_APPLY_CHECK_OK`)
-   - `node --test relay/private-page.acceptance.mjs` -> exit 0 (7/7 passed)
-   - `npx vitest run --maxWorkers=2` -> exit 0 (96/96 files; 2046 passed | 73 expected fail | 6 skipped)
-
-## What is verified
-
-- Single deterministic `classifyEnrollment(pr)` in `src/lib/contract-binding.js` using `APP_LOGIN` (`agent-sdlc-tools[bot]`) and `isAppAuthor` from `src/lib/pr-threads.js`.
-- Non-enrolled human and Dependabot PRs pass `runContractGate` with `ok: true`, `exitCode: 0`, `enrolled: false`, `summary: "not enrolled"`, and `run-contract-gate.mjs.txt` writes `"not enrolled"` to `GITHUB_STEP_SUMMARY`.
-- App-authored PRs on non-`sdlc/` branches are enrolled and fail closed.
-- Human PRs on same-repo `sdlc/` branches without a contract fail closed.
-- Fork PRs (`head.repo.full_name !== base.repo.full_name`) and deleted-fork PRs (`head.repo === null`) with `sdlc/` head branches are enrolled-and-failing (never a free pass).
-- Title/body spoof attempts claiming `agent-sdlc-tools[bot]` and `User` accounts mimicking the login have no effect.
-- Regenerated `patches/proofs-activation-v3/grant-page-contract-check.patch` has parity with `classifyEnrollment` across all 11 vectors, skips ticket check for non-enrolled PRs, shows visible `not enrolled` label, still requires the trusted `contract-gate` check run, refuses any explicit `output.summary` disagreement, and re-checks enrolment before signing.
-- `bin/grant-valid.mjs` does not depend on `contract-gate` for non-enrolled PRs and stays strict for enrolled PRs.
-- No locked paths in `.sdlc/protected-paths` were modified.
+- Targeted suite (8 files): `npx vitest run test/contract-gate-enrolment.test.js test/round3-review-fixes.test.js test/round4-review-fixes.test.js test/simplified-contract-binding.test.js test/pr98-security-review.test.js test/contract-gate.test.js test/contract-binding.test.js test/pr-threads.test.js` -> exit 0 after updating `head.repo` mock in `simplified-contract-binding.test.js`.
+- Detached-HEAD clone check on `3a927f4`:
+  - `git apply --check patches/proofs-activation-v3/grant-page-contract-check.patch` -> exit 0 (`DETACHED_HEAD_PATCH_APPLY_OK`)
+  - `node --test relay/private-page.acceptance.mjs` -> exit 0 (7/7 passed)
+  - `npx vitest run --maxWorkers=2` -> exit 0 (96/96 files; 2046 passed | 73 expected fail | 6 skipped)

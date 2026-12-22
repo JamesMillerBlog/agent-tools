@@ -3,7 +3,10 @@ import { spawn } from "node:child_process";
 import { access, mkdir, writeFile, rename, rm, readFile } from "node:fs/promises";
 import { writeSync } from "node:fs";
 import { safeStartupError } from "./computer-startup.mjs";
-import { migrateRootHomeProfile } from "./computer-home.mjs";
+import {
+  cleanupStaleOrcadLock,
+  migrateRootHomeProfile,
+} from "./computer-home.mjs";
 const root = "/opt/sdlc-orca";
 await mkdir("/home/agent/.local/share/orca-computer", {
   recursive: true,
@@ -34,6 +37,11 @@ try {
 if (!/^\d{4,5}$/.test(transportPort)) transportPort = "17678";
 for (;;) {
   await rm("/run/sdlc/computer-ready", { force: true });
+  try {
+    await cleanupStaleOrcadLock("/home/agent/.local/share/orca-computer");
+  } catch {
+    /* Leave untouched if cleanup fails; server startup reports its own error. */
+  }
   const child = spawn(
     `${root}/bin/node`,
     [

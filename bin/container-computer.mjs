@@ -246,6 +246,11 @@ async function syncKeithAuthGuard(exec = run, profile = P) {
     join(root, "bin/keith-auth-tmpfs.mjs"),
     `${profile.container}:/opt/sdlc-orca/keith-auth-tmpfs.mjs`,
   ]);
+  await exec("docker", [
+    "cp",
+    join(root, "bin/lib/keith-observe.mjs"),
+    `${profile.container}:/opt/sdlc-orca/keith-observe.mjs`,
+  ]);
 }
 async function installKeith(kin) {
   await writeKeithConfig(kin);
@@ -526,7 +531,11 @@ export async function startBridge(state, profile = P, deps = {}) {
 // Lifecycle-owned scripts are re-synced on every restart so fixes reach an
 // already-installed computer without a full runtime reinstall.
 export async function syncScripts() {
-  for (const file of ["computer-supervisor.mjs", "computer-home.mjs"])
+  for (const file of [
+    "computer-supervisor.mjs",
+    "computer-home.mjs",
+    "computer-startup.mjs",
+  ])
     await run("docker", [
       "cp",
       join(root, "bin/lib", file),

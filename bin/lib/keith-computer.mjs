@@ -261,6 +261,35 @@ export function planComputer(input) {
 const sameSet = (a, b) =>
   a.length === b.length && new Set(a).size === a.length && b.every((x) => a.includes(x));
 
+function isValidRunSdlcAuth(auth) {
+  if (!auth || typeof auth !== "object") return false;
+  if (
+    auth.exists !== true ||
+    auth.error === true ||
+    auth.readError === true ||
+    auth.isSymbolicLink === true ||
+    auth.isDirectory !== true ||
+    auth.fsType !== "tmpfs" ||
+    auth.mode !== 0o700 ||
+    auth.uid !== AGENT_UID ||
+    !Array.isArray(auth.entries)
+  )
+    return false;
+  if (auth.entries.length === 0) return true;
+  if (auth.entries.length > 1) return false;
+  const entry = auth.entries[0];
+  return (
+    entry &&
+    typeof entry === "object" &&
+    entry.error !== true &&
+    entry.name === "credential" &&
+    entry.isSymbolicLink !== true &&
+    entry.isFile === true &&
+    entry.mode === 0o600 &&
+    entry.uid === AGENT_UID
+  );
+}
+
 function evaluateCredentials(o) {
   const bad = (why) => refuse("CREDENTIAL_BOUNDARY", `Credential boundary violated: ${why}`);
   const t = o.appToken || {};
@@ -277,9 +306,13 @@ function evaluateCredentials(o) {
   if (!/^0+$/.test(o.effectiveCaps || "x") || !/^0+$/.test(o.boundingCaps || "x"))
     return bad("capability sets not empty");
   if (o.keyringAvailable !== false) return bad("keyring available");
-  const extra = (o.runSdlcEntries ?? []).filter((n) => !RUN_SDLC_ALLOWED.includes(n));
+  const extra = (o.runSdlcEntries ?? []).filter(
+    (n) => !RUN_SDLC_ALLOWED.includes(n) && n !== "auth",
+  );
   if (!Array.isArray(o.runSdlcEntries) || extra.length)
     return bad(`unapproved credential file in /run/sdlc: ${extra.join(",") || "unobserved"}`);
+  if (o.runSdlcEntries.includes("auth") && !isValidRunSdlcAuth(o.runSdlcAuth))
+    return bad("invalid /run/sdlc/auth directory or entry metadata");
   const names = (o.envNames || []).filter((n) => FORBIDDEN_ENV_NAMES.includes(n));
   if (names.length || !Array.isArray(o.envNames)) return bad(`ambient env name ${names.join(",") || "unobserved"}`);
   if (!Array.isArray(o.forbiddenPaths) || o.forbiddenPaths.length)

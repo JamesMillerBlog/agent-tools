@@ -64,11 +64,60 @@ function connect(host, port, family = 4) {
   });
 }
 
+const observeRunSdlcAuth = () => {
+  const dirPath = "/run/sdlc/auth";
+  let st;
+  try {
+    st = fs.lstatSync(dirPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return undefined;
+    return { exists: true, error: true };
+  }
+  const dir = {
+    exists: true,
+    isDirectory: st.isDirectory(),
+    isSymbolicLink: st.isSymbolicLink(),
+    fsType: (() => {
+      try {
+        return fs.statfsSync(dirPath).type === TMPFS_MAGIC ? "tmpfs" : "other";
+      } catch {
+        return "other";
+      }
+    })(),
+    mode: st.mode & 0o777,
+    uid: st.uid,
+    entries: [],
+  };
+  if (st.isDirectory() && !st.isSymbolicLink()) {
+    try {
+      dir.entries = fs.readdirSync(dirPath).map((name) => {
+        const entryPath = `${dirPath}/${name}`;
+        try {
+          const est = fs.lstatSync(entryPath);
+          return {
+            name,
+            isFile: est.isFile(),
+            isSymbolicLink: est.isSymbolicLink(),
+            mode: est.mode & 0o777,
+            uid: est.uid,
+          };
+        } catch {
+          return { name, error: true };
+        }
+      });
+    } catch {
+      dir.readError = true;
+    }
+  }
+  return dir;
+};
+
 async function observe(args) {
   const relay = args[args.indexOf("--relay") + 1];
   const slack = args.includes("--slack");
   const token = { ...meta("/run/sdlc/token"), repo: read("/run/sdlc/repo") };
   const claude = meta(CREDENTIAL);
+  const runSdlcAuth = observeRunSdlcAuth();
   const hosts = (read("/etc/sdlc/egress-allow") || "")
     .split("\n")
     .map((l) => l.replace(/#.*/, ""))
@@ -98,6 +147,7 @@ async function observe(args) {
         return [];
       }
     })(),
+    ...(runSdlcAuth ? { runSdlcAuth } : {}),
     forbiddenPaths: FORBIDDEN_PATHS_IN_CONTAINER.filter((p) => fs.existsSync(p)),
     envNames: envNames(),
     keyringAvailable:

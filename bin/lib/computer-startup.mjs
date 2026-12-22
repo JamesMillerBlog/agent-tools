@@ -44,16 +44,25 @@ export async function artifactVersion(root, manifest, target) {
   return `0.1.0+${digest.digest("hex").slice(0, 12)}`;
 }
 
+const SAFE_LOCK_ERROR_CODES = Object.freeze([
+  "orcad_instance_lock_holder_unverifiable",
+]);
+
 // Only the startup error title can reach logs/proof. Raw stderr, causes, URLs,
 // tokens and pairing offers are never persisted. No model/tool output belongs here.
 export function safeStartupError(line) {
   const value = line.trim();
-  if (!/^orcad: failed (?:to start|to launch):/.test(value)) return null;
+  const isTitle = /^orcad: failed (?:to start|to launch):/.test(value);
+  const lockCode = SAFE_LOCK_ERROR_CODES.find((code) =>
+    new RegExp(`\\b${code}\\b`).test(value),
+  );
+  if (!isTitle && !lockCode) return null;
   if (
     /pair|token|secret|password|credential|api.?key|authorization|bearer|(?:https?|wss?|orca):\/\//i.test(
       value,
     )
   )
     return "orcad: failed to start: sensitive diagnostic withheld";
+  if (lockCode && !isTitle) return `orcad: failed to start: ${lockCode}`;
   return value.slice(0, 2048);
 }

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const PATCH_PATH = join(
@@ -62,17 +63,7 @@ describe("contract-gate-mjs-fix", () => {
     expect(wf).toBe(tpl);
     expect(wf).not.toContain("node patches/proofs-activation-v3/run-contract-gate.mjs.txt");
 
-    const parsedJson = execFileSync(
-      "ruby",
-      [
-        "-ryaml",
-        "-rjson",
-        "-e",
-        "puts JSON.generate(YAML.load(STDIN.read))",
-      ],
-      { input: wf, encoding: "utf8" },
-    );
-    const parsed = JSON.parse(parsedJson);
+    const parsed = parse(wf);
     for (const jobId of ["contract-gate-enrolled", "contract-gate-not-enrolled"]) {
       const steps = parsed.jobs[jobId].steps;
       const runStep = steps[steps.length - 1];

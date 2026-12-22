@@ -3,6 +3,7 @@ import {
   cpSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -128,5 +129,31 @@ describe("contract-gate-mjs-fix", () => {
       if (existsSync(mjsPath)) rmSync(mjsPath, { force: true });
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("self-gate runs package.json npm test and no test spawns ruby/python/perl", () => {
+    const selfGate = parse(
+      readFileSync(join(REPO_ROOT, ".github/workflows/self-gate.yml"), "utf8"),
+    );
+    const pkg = JSON.parse(
+      readFileSync(join(REPO_ROOT, "package.json"), "utf8"),
+    );
+    expect(typeof pkg.scripts?.test).toBe("string");
+    expect(pkg.scripts.test.length).toBeGreaterThan(0);
+    expect(selfGate.jobs?.sdlc?.with?.["test-command"]).toBe(
+      "npm ci && npm test",
+    );
+
+    const forbidden = new RegExp(
+      "\\b(spawnSync|execFileSync|execSync)\\s*\\(\\s*[\"'`](ruby|python3?|perl)[\"'`]",
+    );
+    const testDir = join(REPO_ROOT, "test");
+    const offenders = [];
+    for (const entry of readdirSync(testDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(m?js)$/.test(entry.name)) continue;
+      const src = readFileSync(join(testDir, entry.name), "utf8");
+      if (forbidden.test(src)) offenders.push(entry.name);
+    }
+    expect(offenders).toEqual([]);
   });
 });

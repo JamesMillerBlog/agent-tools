@@ -33,7 +33,7 @@ html_handling = "none"
 ALLOWED_ORIGIN = "https://grant.jamesmiller.blog"
 # Mirrors rules/grant-credential.json (drift-tested). deploy-private.mjs overrides it with the
 # new-origin credential once the admin patch + passkey registration land.
-CREDENTIAL_JSON = '{"credentialId":"N0ZCMEJBQTktMEY0RS00QkQ0LThFMzMtQ0IxRTA0Q0VDNzVD","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"4syY74Nq1cTD9YrLrY2e_Em3kGfsiFKzkLQLJvJGHrY","y":"TDxdEBN7070lRi6oL39H8uobcfHmw0ust9Fh3reVvks","alg":"ES256"},"rpId":"james-miller-blog.github.io","origin":"https://james-miller-blog.github.io","registeredAt":"2026-12-20T14:10:13Z"}'
+CREDENTIAL_JSON = '{"credentialId":"NGMxNWUyZmYtOTYxMi00ZWY3LThiODctMjFjYjYxMjlkYTA2","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"XvJWFVilwFC-LcScTdCQTLlsw80pm28eaLXhBogNhxk","y":"5k5iuDmnGfro9if6r_anif1jZyynyDUUjif4bnDokb4","alg":"ES256"},"rpId":"grant.jamesmiller.blog","origin":"https://grant.jamesmiller.blog","registeredAt":"2026-12-22T10:13:02Z"}'
 # GitHub App id of sdlc-grant-relay (public).
 APP_ID = "6317207"
 # Installation id per repo (public). One installation covers all JamesMillerBlog repos;

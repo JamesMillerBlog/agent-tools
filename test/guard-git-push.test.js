@@ -173,4 +173,102 @@ describe('guard-git-push (JAM-354)', () => {
     expect(sh('bash', [guard, '--check']).status).toBe(2);
     expect(sh('bash', [guard, '--wat', scratch]).status).toBe(2);
   }, 30000);
+
+  it('apply is immune to an inherited GIT_DIR pointing at another repo', () => {
+    const { work } = makeRepo('env-git-dir');
+    const other = join(scratch, 'other-repo');
+    sh('git', ['init', '-q', other]);
+
+    const result = sh('bash', [guard, work], {
+      env: { ...hostEnv, GIT_DIR: join(other, '.git') },
+    });
+
+    expect(result.status).toBe(0);
+    expect(check([work]).status).toBe(0);
+    expect(existsSync(join(other, '.git', 'hooks', 'pre-push'))).toBe(false);
+  }, 30000);
+
+  it('fails when the local config is locked instead of reporting guarded', async () => {
+    const { work } = makeRepo('config-lock');
+    await writeFile(join(GIT_DIR(work), 'config.lock'), '');
+
+    const result = apply(work);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('credential.helper');
+    expect(check([work]).status).not.toBe(0);
+  }, 30000);
+
+  it('expands a ~ core.hooksPath so the original hooks keep running', async () => {
+    const { work } = makeRepo('tilde');
+    const home = join(scratch, 'home');
+    const marker = join(scratch, 'tilde-marker');
+    await mkdir(join(home, 'hks'), { recursive: true });
+    await writeFile(join(home, 'hks', 'pre-commit'), `#!/bin/sh\necho ran > "${marker}"\n`, {
+      mode: 0o755,
+    });
+    git(work, ['config', 'core.hooksPath', '~/hks']);
+
+    const result = sh('bash', [guard, work], {
+      env: { ...hostEnv, HOME: home },
+    });
+
+    expect(result.status).toBe(0);
+    expect(git(work, [...IDENTITY, 'commit', '-q', '--allow-empty', '-m', 'third']).status).toBe(0);
+    expect(existsSync(marker)).toBe(true);
+    expect(check([work]).status).toBe(0);
+  }, 30000);
+
+  it('refuses to chain the guard onto itself and reports a repair error', () => {
+    const { work } = makeRepo('self-chain');
+    git(work, ['config', 'core.hooksPath', '.git/sdlc-guard-hooks']);
+
+    const result = apply(work);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('recoverable');
+    expect(existsSync(join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-push'))).toBe(false);
+    expect(check([work]).status).not.toBe(0);
+  }, 30000);
+
+  it('--check reports an original hook added after apply (missing shim)', async () => {
+    const { work } = makeRepo('late-hook');
+    await mkdir(join(work, '.husky/_'), { recursive: true });
+    git(work, ['config', 'core.hooksPath', '.husky/_']);
+    expect(apply(work).status).toBe(0);
+    expect(check([work]).status).toBe(0);
+
+    await writeFile(join(work, '.husky/_', 'post-merge'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+
+    const result = check([work]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('shim');
+    expect(apply(work).status).toBe(0);
+    expect(check([work]).status).toBe(0);
+  }, 30000);
+
+  it('a shim is a no-op when the original hook is not executable', async () => {
+    const { work } = makeRepo('disabled-hook');
+    const marker = join(scratch, 'disabled-marker');
+    await mkdir(join(work, '.husky/_'), { recursive: true });
+    await writeFile(join(work, '.husky/_', 'pre-commit'), `#!/bin/sh\necho ran > "${marker}"\n`, {
+      mode: 0o755,
+    });
+    git(work, ['config', 'core.hooksPath', '.husky/_']);
+    expect(apply(work).status).toBe(0);
+    sh('chmod', ['-x', join(work, '.husky/_', 'pre-commit')]);
+
+    expect(git(work, [...IDENTITY, 'commit', '-q', '--allow-empty', '-m', 'third']).status).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+  }, 30000);
+
+  it('--check rejects a non-executable guard hook', () => {
+    const { work } = makeRepo('noexec-guard');
+    expect(apply(work).status).toBe(0);
+    sh('chmod', ['-x', join(GIT_DIR(work), 'hooks', 'pre-push')]);
+
+    const result = check([work]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('executable');
+  }, 30000);
 });

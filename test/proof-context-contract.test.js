@@ -1,13 +1,18 @@
 // @ts-check
 import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPair, issueCert } from "../src/lib/attest.js";
 import { run as proofRun } from "../src/commands/proof.js";
 import { canonical, verifyRecord } from "../src/lib/proof-record.js";
-import { loadContext, validateContext } from "../src/lib/proof-runtime.js";
+import {
+  CONTEXT_PATH,
+  loadContext,
+  validateContext,
+} from "../src/lib/proof-runtime.js";
 import { parseContract } from "../src/lib/proof-contract.js";
 import {
   contractChallenge,
@@ -196,8 +201,16 @@ describe("validateContext optional contract field", () => {
     ).toThrow();
   });
 
-  it("loadContext fails closed when /run/sdlc/proof-context.json is absent", async () => {
-    await expect(loadContext({ cwd: process.cwd(), env: {} })).rejects.toThrow();
+  it("loadContext fails closed when /run/sdlc/proof-context.json is absent, or validates when provisioned", async () => {
+    if (!existsSync(CONTEXT_PATH)) {
+      await expect(
+        loadContext({ cwd: process.cwd(), env: {} }),
+      ).rejects.toThrow();
+    } else {
+      const loaded = await loadContext({ cwd: process.cwd(), env: {} });
+      expect(loaded.head).toMatch(/^[a-f0-9]{40}$/);
+      expect(loaded.contract?.ticket).toBe(loaded.ticket);
+    }
   });
 });
 

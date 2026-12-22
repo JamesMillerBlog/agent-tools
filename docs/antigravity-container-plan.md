@@ -88,12 +88,20 @@ baked into the image, a volume, a repo, or a `docker run` argument.
   `--tmpfs /run/sdlc:rw,noexec,nosuid,size=1m,mode=0700`
   (`dockerRunArgs` in [src/commands/recipe.js](../src/commands/recipe.js)).
   The Antigravity credential lands at `/run/sdlc/antigravity/credential`
-  (dir `0700`, file `0400`, uid 1001), written through the existing
-  tmpfs-checked `SECRET_WRITE` idiom: the value is piped over
-  `docker exec -i ... sh -c SECRET_WRITE write-secret` stdin, an atomic
-  `mktemp` + `mv`, refusing to run unless `stat -f -c %T /run/sdlc` reports
-  `tmpfs`. `noexec,nosuid` and the 1m size stay. When the container exits,
-  the tmpfs is destroyed with it: no credential file exists on any disk.
+  (dir `0700`, file `0400`, uid 1001), written by a **dedicated tmpfs-checked
+  writer modeled on `CLAUDE_WRITE`** (`src/lib/recipe.js` /
+  `bin/lib/keith-host.mjs`), not by `SECRET_WRITE`: `SECRET_WRITE` only
+  writes flat `/run/sdlc/<name>` files at mode `0600`, so on a fresh
+  container it would fail at `mv` into the missing
+  `/run/sdlc/antigravity` directory, and even with the directory created it
+  would fail the `0400` check. Like `CLAUDE_WRITE`, the new writer pipes the
+  value over `docker exec -i` stdin, verifies `stat -f -c %T` reports `tmpfs`
+  on both `/run/sdlc` and the target directory, creates the `0700` dir
+  owned `1001:1001` with `install -d` first, then does the atomic
+  `mktemp` + `chmod 0400` + `chown 1001:1001` + `mv`, and leaves a
+  mode-`0444` delivery marker. `noexec,nosuid` and the 1m size stay. When
+  the container exits, the tmpfs is destroyed with it: no credential file
+  exists on any disk.
 - **Re-injected by the host injector.** At `recipe create` and at every
   `refresh`, the host reads the credential from the macOS Keychain with
   `/usr/bin/security find-generic-password -s sdlc-antigravity-credential -w`
@@ -122,11 +130,19 @@ baked into the image, a volume, a repo, or a `docker run` argument.
   repo change.
 - **On expiry.** Nothing falls back and nothing is written to disk: the
   contained Antigravity CLI simply fails its next request with its auth
-  error (fail closed), the failed refresh is visible at the transport
-  `/status` endpoint exactly like the App-token refresh failures in
-  [docs/computer.md](computer.md), and the watcher's next successful
-  re-injection restores service. A dead credential never degrades into an
-  unauthenticated host run.
+  error (fail closed) and each failed refresh is visible at the transport
+  `/status` endpoint and in the timestamps-and-outcomes-only `.refresh.log`
+  exactly like the App-token refresh failures in
+  [docs/computer.md](computer.md). While the watcher is running, its next
+  successful re-injection restores service; but the existing `watchToken`
+  loop ([src/lib/refresh-watch.js](../src/lib/refresh-watch.js)) retries
+  every 60 seconds and **stops permanently after 5 consecutive failures**
+  (`{stopped: "failures"}`), so after a stop the recovery is manual: fix or
+  rotate the Keychain item, then run `sdlc recipe refresh-token <container>`
+  which re-injects immediately and restarts the detached watcher. The build
+  ticket decides whether Keychain-read failures get their own non-stopping
+  retry policy or keep this stop condition; either way a dead credential
+  never degrades into an unauthenticated host run.
 
 The provider/model configuration handed to the contained CLI is
 credential-free like Pi's
@@ -149,14 +165,23 @@ a DNS resolver entry that resolves nothing is a startup failure, and a
 ### Egress allowlist
 
 The Antigravity entry is added **with its own scope, not shared with
-Pi/GLM**. Pi's `opencode.ai` line in [image/egress-allow](../image/egress-allow)
-is the model: one new per-container mechanism, not a new line in the shared
-file. `dockerRunArgs` gains an instance-keyed value passed as
-`-e SDLC_EGRESS_ALLOW_HOSTS=<hosts>` only for containers placed with the
-Antigravity harness — the entrypoint already merges
-`SDLC_EGRESS_ALLOW_HOSTS` into the allowlist at start, so no entrypoint change
-is needed. Pi/GLM containers never see these hosts, and an Antigravity
-container never sees `opencode.ai`.
+Pi/GLM**, and this requires more than the per-container env var: the
+entrypoint always resolves hosts from the shared
+[image/egress-allow](../image/egress-allow) **and then** merges
+`SDLC_EGRESS_ALLOW_HOSTS`, and that shared file already contains
+`opencode.ai` — so env-only extension cannot remove OpenCode from an
+Antigravity container. Slice C therefore adds an instance-keyed base
+selection: `dockerRunArgs` passes
+`-e SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity` only for containers
+placed with the Antigravity harness, and
+[recipes/mac-docker/entrypoint.sh](../recipes/mac-docker/entrypoint.sh)
+reads its base file from `SDLC_EGRESS_BASE` (default
+`/etc/sdlc/egress-allow`, so Pi/GLM containers are unchanged) before merging
+`SDLC_EGRESS_ALLOW_HOSTS` as today. The new `image/egress-allow-antigravity`
+file keeps the shared baseline minus `opencode.ai` plus the Antigravity
+hosts below. Both separation directions are behaviourally tested (Slice C):
+an Antigravity container cannot reach `opencode.ai`, and a Pi/GLM container
+cannot reach the Antigravity hosts.
 
 Candidate hosts (to be confirmed before landing — see
 [Open questions](#open-questions), I could not verify these from inside this
@@ -208,10 +233,13 @@ start with an error naming the field, never a silent default):
   `claude` (the existing `ALLOWED_AGENTS` in
   [src/lib/sdlc-config.js](../src/lib/sdlc-config.js)); an unknown harness
   exits nonzero with `harness must be one of antigravity, pi, claude`.
-- `model` must match the per-harness allowlist regex; for a contained
-  Antigravity entry, `/^gemini-[a-z0-9._-]+$/` (the existing host
-  Antigravity rule), so `gemini-helium` and `gemini-neon` pass and anything
-  else fails naming the field.
+- `model` must be an exact member of a frozen approved-model list (an
+  explicit enumeration in code, starting with `gemini-helium` and adding
+  `gemini-neon` only after Open question 4 confirms it); an unknown model
+  fails closed naming the field. The existing
+  `/^gemini-[a-z0-9._-]+$/` shape regex stays only as a first-stage shape
+  check — by itself it would admit `gemini-unknown`, so membership in the
+  approved list, not the regex, is what fails closed.
 - `role` must be exactly one of `planner`, `builder`, `reviewer`, `watcher`,
   `fix-planner`, `fix-builder`; unknown roles fail closed (no fallback role).
 - `placement` must be exactly `host` or `container`; anything else fails
@@ -245,9 +273,15 @@ Behavioural, run from a built candidate image before any pin bump:
    container has no filesystem left; the check asserts, in the live container
    before exit, that `/run/sdlc/antigravity/credential` is on tmpfs
    (`stat -f -c %T` reports `tmpfs`) and that no credential file exists under
-   `/home/agent`, `/work`, or the image layers (the existing
-   `scanBotHome` credential-name/shape scan from
-   [bin/lib/keith-host.mjs](../bin/lib/keith-host.mjs) is reused for this).
+   `/home/agent`, `/work`, or the image layers. The `scanBotHome`
+   credential scan from [bin/lib/keith-host.mjs](../bin/lib/keith-host.mjs)
+   is the base, but it must be extended first (Slice E): today its
+   `CREDENTIAL_NAME` matches `credentials*` filenames, not the singular
+   `credential`, and its `CREDENTIAL_SHAPE` covers Claude, GitHub and
+   private-key shapes, not an Antigravity token — so a copied credential
+   would pass. Slice E adds the exact `credential` filename and the
+   confirmed Antigravity token shape to both patterns, still reporting only
+   existence, never content.
 4. **Host Keychain untouched.** The injector only ever reads the Keychain
    (`find-generic-password`); the smoke test verifies the
    `sdlc-antigravity-credential` item's modification timestamp is unchanged
@@ -284,28 +318,34 @@ install script makes the build fail (exit nonzero, no CLI installed).
 
 | File | Change |
 | --- | --- |
-| `src/commands/recipe.js` | `credentialPlan` gains the Antigravity branch; Keychain read `sdlc-antigravity-credential`; stdin `SECRET_WRITE` to `/run/sdlc/antigravity/credential` at create and in the refresh watcher |
+| `src/commands/recipe.js` | `credentialPlan` gains the Antigravity branch; Keychain read `sdlc-antigravity-credential`; dedicated `CLAUDE_WRITE`-style tmpfs writer to `/run/sdlc/antigravity/credential` (dir `0700`, file `0400`, uid 1001) at create and in the refresh watcher |
 | `bin/lib/computer-provider.mjs` (or new `bin/lib/antigravity-provider.mjs`) | credential-free Antigravity provider/model config resolving the tmpfs path at request time |
 | `bin/keith-inject-credential.mjs` style operator script (new) | stdin-only setup-token injector, never a lifecycle path |
 
-Proposed contract: REQ-CRED-1 inject then assert the file is tmpfs `0400`
-uid 1001 at that path (live `docker exec` check); REQ-CRED-2 the
-`scanBotHome` scan finds no credential file anywhere in `/home/agent` or
-`/work`; REQ-CRED-3 an OAuth JSON blob piped to the injector is refused
-(exit nonzero, nothing written).
+Proposed contract: REQ-CRED-1 inject into a fresh container then assert
+the file is tmpfs `0400` uid 1001 at that path with its directory `0700`
+(live `docker exec` check, exercising the fresh-container path); REQ-CRED-2
+the extended `scanBotHome` scan (Slice E) finds no credential file anywhere
+in `/home/agent` or `/work`; REQ-CRED-3 an OAuth JSON blob piped to the
+injector is refused (exit nonzero, nothing written); REQ-CRED-4 after 5
+consecutive failed refreshes the watcher reports `{stopped: "failures"}`
+and a manual `sdlc recipe refresh-token` run re-injects and restores
+service (the stop condition is observable, not silent).
 
 **Slice C — egress scope (build ticket C).**
 
 | File | Change |
 | --- | --- |
-| `src/commands/recipe.js` | `dockerRunArgs` passes `-e SDLC_EGRESS_ALLOW_HOSTS=<confirmed hosts>` only for Antigravity-placed containers |
-| `recipes/mac-docker/entrypoint.sh` | no change (already merges `SDLC_EGRESS_ALLOW_HOSTS`) |
-| `recipes/mac-docker/containment-test.sh` | negative probe: an Antigravity container cannot reach a dropped host; a Pi container cannot reach the Antigravity hosts |
+| `src/commands/recipe.js` | `dockerRunArgs` passes `-e SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity` and `-e SDLC_EGRESS_ALLOW_HOSTS=<confirmed hosts>` only for Antigravity-placed containers |
+| `recipes/mac-docker/entrypoint.sh` | read the base allowlist file from `SDLC_EGRESS_BASE` (default `/etc/sdlc/egress-allow` — Pi/GLM containers unchanged) before the existing `SDLC_EGRESS_ALLOW_HOSTS` merge |
+| `image/egress-allow-antigravity` (new) | the shared baseline minus `opencode.ai`, plus the confirmed Antigravity hosts |
+| `recipes/mac-docker/containment-test.sh` | negative probes both ways: an Antigravity container cannot reach `opencode.ai` or any dropped host; a Pi/GLM container cannot reach the Antigravity hosts |
 
 Proposed contract: REQ-EG-1 from inside an Antigravity container each
-allowlisted host's TCP 443 connects and one non-allowlisted host is dropped;
-REQ-EG-2 the same probe from a Pi/GLM container shows the Antigravity hosts
-dropped (scope separation is real, not configured-by-convention).
+allowlisted host's TCP 443 connects, while `opencode.ai` and one
+non-allowlisted public host are dropped; REQ-EG-2 the same probe from a
+Pi/GLM container shows the Antigravity hosts dropped (scope separation is
+real, not configured-by-convention).
 
 **Slice D — fail-closed config and launcher (build ticket D).**
 
@@ -330,6 +370,7 @@ placement command.
 | --- | --- |
 | `image/test-image.sh` | step 1 of [Smoke test](#smoke-test) |
 | `recipes/mac-docker/containment-test.sh` | steps 2–4 (one-prompt answer, no on-disk credential, Keychain timestamps unchanged) |
+| `bin/lib/keith-host.mjs` | extend `CREDENTIAL_NAME`/`CREDENTIAL_SHAPE` (see [Smoke test](#smoke-test) step 3) with the exact `credential` filename and the confirmed Antigravity token shape — existence-only reporting, never content |
 | `docs/computer.md` | runbook section for contained Antigravity roles |
 
 Proposed contract: REQ-SMOKE-1 the full smoke sequence exits 0 end to end with

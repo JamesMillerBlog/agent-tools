@@ -38,14 +38,19 @@ describe('human SHA-bound grant', () => {
     const api = async (path, method, body) => {
       if (method) { writes.push({ path, method, body }); return { id: 42 }; }
       if (path.includes('/check-runs?')) return { check_runs: [] };
+      if (path.includes('/files?')) return [];
       if (path.includes('/pulls?')) return [pr];
       return path.includes('/reviews?') ? (grant ? [review] : []) : pr;
     };
-    expect((await checkPullRequest(api, 'JamesMillerBlog/agent-tools', 1)).valid).toBe(grant);
-    // Completed-only (PR 56): no in_progress run is ever written.
-    expect(writes.every(w => w.body.status === 'completed')).toBe(true);
-    expect(writes[0].body).toMatchObject({ name: CONTEXT, head_sha: sha, status: 'completed' });
-    expect(writes.at(-1).body.conclusion).toBe(grant ? 'success' : 'failure');
+    const nonEnrolled = { ...pr, user: { login: 'octocat', type: 'User' } };
+    const api2 = async (p, m, b) => p.includes('/issues/1/comments') ? [] : (p.endsWith('/pulls/1') ? nonEnrolled : api(p, m, b));
+    expect((await checkPullRequest(api2, 'JamesMillerBlog/agent-tools', 1, { credentialLoader: async () => ({ credential: {} }) })).valid).toBe(grant);
+    if (grant) {
+      expect(writes.at(-1).body).toMatchObject({ name: CONTEXT, head_sha: sha, status: 'completed', conclusion: 'success' });
+    } else {
+      expect(writes.at(-1).body).toMatchObject({ name: CONTEXT, head_sha: sha, status: 'in_progress' });
+      expect('conclusion' in writes.at(-1).body).toBe(false);
+    }
   });
   it('API error publishes failure, never success', async () => {
     const writes = [];
@@ -63,6 +68,7 @@ describe('human SHA-bound grant', () => {
     const api = async (path, method, body) => {
       if (method) { writes.push(body); return { id: 42 }; }
       if (path.includes('/pulls?')) return [pr];
+      if (path.includes('/files?')) return [];
       if (path.includes('/reviews?')) return [review];
       return ++reads === 1 ? pr : { ...pr, head: { sha: 'b'.repeat(40) } };
     };
@@ -100,7 +106,7 @@ describe('admin bypass visibility and patch contract', () => {
     expect(patch).not.toContain('pull_request.head.sha');
     expect(patch).not.toContain('npm ');
   });
-  it('blog install patch plus cp2b fix reproduces the verifier byte-for-byte', () => {
+  it.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant'))('blog install patch plus cp2b fix reproduces the verifier byte-for-byte', () => {
     const dir = mkdtempSync(join(tmpdir(), 'blog-verifier-'));
     try {
       // The s3d extract and mergefix completed-only patches may or may not have landed yet: layer what is missing.

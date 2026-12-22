@@ -34,6 +34,7 @@ function fakeGh({ prs, runs = [[run(1)]], comments = [], credential = auth.crede
     if (args[0] === 'api' && args[1] === 'graphql') { const r = prs[Math.min(gi++, prs.length - 1)]; return ok(r); }
     if (j.includes('/check-runs?')) return ok({ check_runs: runs[Math.min(ri++, runs.length - 1)] });
     if (j.includes('grant-credential.json')) return ok(credential);
+    if (j.includes('/pulls/') && j.includes('/files')) return ok([]);
     if (j.includes('/issues/') && j.includes('/comments')) return ok(comments);
     if (j.includes('/rules/branches/main')) return ok([{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }, { context: 'sdlc / grant-valid' }] } }]);
     if (j.includes('/commits?sha=main')) return ok([{}, {}]);
@@ -57,7 +58,7 @@ const MERGED = gql({ prState: 'MERGED' });
 
 describe('merge-pr', () => {
   it('CLEAN merges squash, pinned to head sha, no bypass flags, logs freshness', async () => {
-    const f = fakeGh({ prs: [gql(), MERGED] });
+    const f = fakeGh({ prs: [gql(), MERGED], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }] });
     const r = await go([REPO, '7'], f);
     expect(r.code).toBe(0);
     expect(merged(f)).toEqual([['pr', 'merge', '7', '-R', REPO, '--squash', '--match-head-commit', H1]]);
@@ -88,12 +89,11 @@ describe('merge-pr', () => {
     expect(merged(f)).toHaveLength(1);
   });
 
-  it('BLOCKED while a refresh run is in progress at start: waits, then decides (dispatch) instead of timing out', async () => {
-    const f = fakeGh({ prs: [gql({ state: 'BLOCKED' }), gql({ state: 'BLOCKED' }), gql({ state: 'BLOCKED' }), gql({ state: 'CLEAN' }), MERGED],
-      runs: [[run(1, 'in_progress', null)], [run(1)]], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }] });
+  it('BLOCKED while a refresh run is in progress at start: exits 1 immediately (no wait)', async () => {
+    const f = fakeGh({ prs: [gql({ state: 'BLOCKED' })], runs: [[run(1, 'in_progress', null)]], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }] });
     const r = await go([REPO, '7'], f, { now: () => NOW + NOW_SHIFT.v });
-    expect(r.code).toBe(0);
-    expect(dispatches(f)).toHaveLength(1);
+    expect(r.code).toBe(1);
+    expect(dispatches(f)).toHaveLength(0);
   });
 
   it('required context missing from the rollup: no dispatch, exit 1', async () => {
@@ -140,11 +140,11 @@ describe('merge-pr', () => {
     expect(merged(f)).toHaveLength(0);
   });
 
-  it('waits while a grant-valid run is not completed, even when CLEAN', async () => {
-    const f = fakeGh({ prs: [gql(), gql(), gql(), MERGED], runs: [[run(1, 'in_progress', null)], [run(1, 'in_progress', null)], [run(1)]] });
+  it('exits 1 immediately while a grant-valid run is not completed, even when CLEAN', async () => {
+    const f = fakeGh({ prs: [gql()], runs: [[run(1, 'in_progress', null)]] });
     const r = await go([REPO, '7'], f, { now: () => NOW + NOW_SHIFT.v });
-    expect(r.err).toContain('not completed yet');
-    expect(r.code).toBe(0);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/Waiting for grant|in_progress/i);
     expect(dispatches(f)).toHaveLength(0);
   });
 
@@ -155,7 +155,7 @@ describe('merge-pr', () => {
     expect(spawned).toBe(0);
     await g(['pr', 'merge', '1', '--squash']);
     expect(spawned).toBe(1);
-    const f = fakeGh({ prs: [gql(), MERGED] });
+    const f = fakeGh({ prs: [gql(), MERGED], comments: [{ id: 1, body: `<!-- ${grantLine()} -->` }] });
     await go([REPO, '7'], f); // fakeGh asserts on every argv
     expect(merged(f)).toHaveLength(1);
   });
@@ -189,11 +189,17 @@ describe('merge-pr', () => {
     const log = join(dir, 'argv.log');
     writeFileSync(join(dir, 'resp.json'), JSON.stringify(gql()));
     writeFileSync(join(dir, 'merged.json'), JSON.stringify(MERGED));
+    const freshLine = encodeGrant(auth.assert({ entries: [{ repo: REPO, pr: 7, sha: H1 }], exp: new Date(Date.now() + 3600_000).toISOString() }));
+    writeFileSync(join(dir, 'cred.json'), JSON.stringify(auth.credential));
+    writeFileSync(join(dir, 'comments.json'), JSON.stringify([{ id: 1, body: `<!-- ${freshLine} -->` }]));
     writeFileSync(join(dir, 'gh'), `#!/bin/sh
 echo "$*" >> "${log}"
 case "$1 $2" in
   "api graphql") if grep -q "pr merge" "${log}"; then cat "${dir}/merged.json"; else cat "${dir}/resp.json"; fi;;
   "pr merge") ;;
+  "api repos/"*grant-credential.json*) cat "${dir}/cred.json";;
+  "api repos/"*/comments*) cat "${dir}/comments.json";;
+  "api repos/"*/check-runs*) echo '{"check_runs":[]}';;
   *) echo '[]';;
 esac
 `);

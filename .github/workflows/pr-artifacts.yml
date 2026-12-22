@@ -24,16 +24,40 @@ concurrency:
 jobs:
   publish:
     # Same-repo PRs only: fork PRs get a read-only token and must not publish.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # On `edited`, skip immediately when the PR body did not change (e.g. title/base edits).
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'edited' || github.event.changes.body.from != null)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: 'Check if relevant PR body fields changed'
+        id: body-guard
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const out = process.env.GITHUB_OUTPUT;
+          const emit = val => appendFileSync(out, `run=${val}\n`);
+          if (event.action !== 'edited') { emit('true'); process.exit(0); }
+          const prev = typeof event.changes?.body?.from === 'string' ? event.changes.body.from : '';
+          const next = typeof event.pull_request?.body === 'string' ? event.pull_request.body : '';
+          const extract = text => {
+            const attest = (text.match(/<!--\s*sdlc:attest[\s\S]*?(?:-->|$)/g) ?? []).join('\n');
+            const tickets = (text.match(/^Ticket:[ \t]*.*$/gm) ?? []).join('\n');
+            const proofs = (text.match(/https?:\/\/\S*sdlc-proofs\S*/g) ?? []).join('\n');
+            return `${attest}\n--\n${tickets}\n--\n${proofs}`;
+          };
+          emit(extract(prev) !== extract(next) ? 'true' : 'false');
+          JS
       - name: 'Check out trusted tools from the PR base'
+        if: steps.body-guard.outputs.run == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - name: 'Fetch the uploaded proofs (data only, never executed)'
+        if: steps.body-guard.outputs.run == 'true'
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
@@ -50,6 +74,7 @@ jobs:
             git checkout -q FETCH_HEAD -- "${PR_NUMBER}" 2>/dev/null && cp -R "${PR_NUMBER}/." "$RUNNER_TEMP/proofs/" || true
           fi
       - name: 'Publish as a PR artifact bound to the head commit'
+        if: steps.body-guard.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}

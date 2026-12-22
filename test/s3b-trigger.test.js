@@ -100,8 +100,9 @@ describe('verifier behind the comment trigger', () => {
       if (path.includes('/check-runs?')) return { check_runs: [] };
       if (path.includes('/pulls?')) return [];
       if (/pulls\/1\/reviews\?/.test(path)) return [];
+      if (/pulls\/1\/files\?/.test(path)) return [];
       if (/issues\/1\/comments\?/.test(path)) return /page=1/.test(path) ? comments : [];
-      if (/pulls\/1$/.test(path)) return { number: 1, state: 'open', base: { ref: 'main' }, head: { sha: head }, user: { login: 'agent-sdlc-tools[bot]', type: 'Bot' } };
+      if (/pulls\/1$/.test(path)) return { number: 1, state: 'open', base: { ref: 'main' }, head: { sha: head }, user: { login: 'octocat', type: 'User' } };
       throw new Error(`unexpected ${path}`);
     };
     return { api, writes };
@@ -112,10 +113,11 @@ describe('verifier behind the comment trigger', () => {
     expect((await checkPullRequest(f.api, REPO, 1, { now: () => NOW })).valid).toBe(true);
     expect(f.writes.at(-1).conclusion).toBe('success');
   });
-  it('a comment grant for a stale head stays red after a push', async () => {
+  it('a comment grant for a stale head stays waiting (in_progress) after a push', async () => {
     const f = fake({ head: sha('b'), comments: [{ id: 1, body: line(sha('a')), user: { login: 'x', type: 'User' } }] });
     const r = await checkPullRequest(f.api, REPO, 1, { now: () => NOW });
     expect(r.valid).toBe(false);
-    expect(f.writes.at(-1).conclusion).toBe('failure');
+    expect(f.writes.at(-1).status).toBe('in_progress');
+    expect('conclusion' in f.writes.at(-1)).toBe(false);
   });
 });

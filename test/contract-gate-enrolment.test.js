@@ -841,6 +841,7 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
         if (method) return { id: 99 };
         if (path.includes("/check-runs?")) return { check_runs: [] };
         if (path.includes("/issues/121/comments")) return [makeGrantComment(121)];
+        if (path.includes("/pulls/121/files")) return [];
         if (path.includes("/pulls?state=open")) return [humanPr];
         return humanPr;
       },

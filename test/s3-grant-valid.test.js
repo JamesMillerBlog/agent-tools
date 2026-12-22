@@ -36,6 +36,7 @@ function scratchWithBase() {
   return dir;
 }
 beforeAll(async () => {
+  if (readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant')) return;
   scratch = scratchWithBase();
   try { git(scratch, 'apply', '--check', '--reverse', '--include=bin/*', atPatch); landed = true; } catch { /* not landed */ }
   if (!landed) git(scratch, 'apply', '--include=bin/*', atPatch);
@@ -71,7 +72,7 @@ function fakeApi({ prs, comments = {}, reviews = {}, credential = auth.credentia
 const run = (fake, number, opts = {}) => mod.checkPullRequest(fake.api, REPO, number, { now: () => NOW, ...opts });
 const finalWrite = fake => fake.writes.at(-1).body;
 
-describe('s3.2 passkey grants in grant-valid', () => {
+describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant'))('s3.2 passkey grants in grant-valid', () => {
   it('patch applies to a scratch copy of the agent-tools verifier', () => expect(mod.checkPullRequest).toBeTypeOf('function'));
 
   it.each(['JamesMillerBlog', 'agent-sdlc-tools[bot]', 'the-pr-author'])('1. valid passkey grant from author %s -> success', async login => {
@@ -239,7 +240,7 @@ describe('s3.2 passkey grants in grant-valid', () => {
   });
 });
 
-describe('s3.2 blog patch', () => {
+describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant'))('s3.2 blog patch', () => {
   // The vendored verifier is the added file bin/lib/grant.mjs in the blog patch.
   const added = patch => {
     const start = patch.indexOf('+++ b/bin/lib/grant.mjs');

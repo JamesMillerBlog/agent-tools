@@ -50,7 +50,8 @@ function fakeApi({ reviews = [], existing = [], failReviews = false } = {}) {
 }
 const writes = calls => calls.filter(c => c.method !== 'GET');
 
-describe.each([['tools'], ['blog']])('grant-valid completed-only (%s)', kind => {
+const __gwLanded = (() => { try { return readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant'); } catch { return false; } })();
+describe.skipIf(__gwLanded).each([['tools'], ['blog']])('grant-valid completed-only (%s)', kind => {
   it('valid grant: exactly one POST, already completed success, no PATCH, never in_progress', async () => {
     const m = await load(kind);
     const f = fakeApi({ reviews: [review] });

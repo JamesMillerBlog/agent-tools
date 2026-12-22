@@ -255,11 +255,21 @@ describe("simplified PR 98 contract-binding (no sdlc-grant-v3)", () => {
 
     const scratch = mkdtempSync(join(tmpdir(), "gp-patch-"));
     try {
+      const resolveRef = (candidate) => {
+        const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", candidate], {
+          encoding: "utf8",
+        });
+        return r.status === 0 ? r.stdout.trim() : null;
+      };
+      const baseSha = resolveRef("origin/main") ?? resolveRef("main") ?? resolveRef("HEAD");
       const clone = spawnSync("git", ["clone", "--no-hardlinks", ".", scratch], {
         stdio: "pipe",
       });
       expect(clone.status, clone.stderr.toString()).toBe(0);
-      spawnSync("git", ["-C", scratch, "checkout", "origin/main"], { stdio: "pipe" });
+      const co = spawnSync("git", ["-C", scratch, "checkout", /** @type {string} */ (baseSha)], {
+        stdio: "pipe",
+      });
+      expect(co.status, co.stderr.toString()).toBe(0);
       const check = spawnSync(
         "git",
         [

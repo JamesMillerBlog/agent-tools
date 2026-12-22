@@ -27,22 +27,38 @@ describe("round-4 review fixes", () => {
     expect(patchText).not.toContain("\\\\  async function loadItem");
     expect(patchText).toContain("\\\\$&");
 
-    // Apply test on BOTH origin/main AND PR 98 HEAD tree
-    for (const ref of ["origin/main", "HEAD"]) {
+    // Resolve base ref safely (works in CI detached-HEAD checkouts with no local main/origin/main)
+    const resolveRef = (candidate) => {
+      const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", candidate], {
+        encoding: "utf8",
+      });
+      return r.status === 0 ? r.stdout.trim() : null;
+    };
+    const baseSha = resolveRef("origin/main") ?? resolveRef("main") ?? resolveRef("HEAD");
+    const headSha = resolveRef("HEAD");
+    expect(baseSha).toBeTruthy();
+    expect(headSha).toBeTruthy();
+
+    // Apply test on BOTH base tree AND PR 98 HEAD tree
+    const targets = [
+      { label: "base", sha: /** @type {string} */ (baseSha) },
+      { label: "HEAD", sha: /** @type {string} */ (headSha) },
+    ];
+    for (const { label, sha } of targets) {
       const scratch = mkdtempSync(join(tmpdir(), "r4-gp-"));
       try {
         const clone = spawnSync("git", ["clone", "--no-hardlinks", ".", scratch], {
           stdio: "pipe",
         });
         expect(clone.status, clone.stderr.toString()).toBe(0);
-        const co = spawnSync("git", ["-C", scratch, "checkout", ref], { stdio: "pipe" });
+        const co = spawnSync("git", ["-C", scratch, "checkout", sha], { stdio: "pipe" });
         expect(co.status, co.stderr.toString()).toBe(0);
         const apply = spawnSync("git", ["-C", scratch, "apply", patchPath], {
           stdio: "pipe",
         });
         expect(apply.status, apply.stderr.toString()).toBe(0);
 
-        if (ref === "origin/main") {
+        if (label === "base") {
           const grantMod = await import(
             pathToFileURL(join(scratch, "grant-page-src/grant.js")).href
           );

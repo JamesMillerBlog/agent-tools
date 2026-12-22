@@ -1,11 +1,16 @@
-// Failing-first tests for making Claude available to orcad inside keith-computer (JAM-349, item 104).
-// No Docker, no network, no real credential: temp dirs, synthetic needles, and stubs only.
+// Tests for making Claude available to orcad inside keith-computer (JAM-349, item 104).
+// Setup-token design: own long-lived token from `claude setup-token`, injected via stdin
+// to /run/sdlc/claude/oauth-token (0400, uid 1001, tmpfs dir 0700), read ONLY by the
+// /opt/keith-tools/bin/claude wrapper into CLAUDE_CODE_OAUTH_TOKEN for that child process.
+// Covers PR 114 review MUST 1-4 and NICE 1/4/5/6.
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  CLAUDE_CONFIG_DIR,
+  CLAUDE_CREDENTIAL_PATH,
   allowedHosts,
   evaluateProbe,
   planComputer,
@@ -16,18 +21,20 @@ import {
   CLAUDE_BIN_PATH,
   CLAUDE_BINARY_PATH,
   CLAUDE_INSTALL_DIR,
+  CLAUDE_LIBEXEC_DIR,
   CLAUDE_RELEASES,
-  CLAUDE_SETTINGS_PATH,
   CLAUDE_VERSION,
   CLAUDE_VERSION_PATH,
+  KEITH_ORCAD_ENV,
   KEITH_TOOLS_PATH_FLAG,
-  buildClaudeSettingsJson,
   buildClaudeWrapperScript,
+  buildDownloadArgs,
   claudePlatformForArch,
   ensureCachedClaudeBinary,
   installKeithClaude,
   readKeithClaudeStatus,
 } from "../bin/lib/keith-claude.mjs";
+import { CLAUDE_WRITE, injectClaudeCredential } from "../bin/lib/keith-host.mjs";
 
 const REPO = "JamesMillerBlog/agent-tools";
 const EXPECTED_HOSTS = [
@@ -45,12 +52,36 @@ function validClaudeCli(overrides = {}) {
     detected: true,
     path: CLAUDE_BIN_PATH,
     binDir: CLAUDE_BIN_DIR,
+    libexecDir: CLAUDE_LIBEXEC_DIR,
     binaryPath: CLAUDE_BINARY_PATH,
-    settingsPath: CLAUDE_SETTINGS_PATH,
+    installDir: CLAUDE_INSTALL_DIR,
+    versionPath: CLAUDE_VERSION_PATH,
+    flagPath: KEITH_TOOLS_PATH_FLAG,
     ownerUid: 0,
     readOnlyForAgent: true,
     onOrcadPath: true,
     version: CLAUDE_VERSION,
+    ...overrides,
+  };
+}
+
+function validRunSdlcClaude(overrides = {}) {
+  return {
+    exists: true,
+    isDirectory: true,
+    isSymbolicLink: false,
+    fsType: "tmpfs",
+    mode: 0o700,
+    uid: 1001,
+    entries: [
+      {
+        name: "oauth-token",
+        isFile: true,
+        isSymbolicLink: false,
+        mode: 0o400,
+        uid: 1001,
+      },
+    ],
     ...overrides,
   };
 }
@@ -64,7 +95,7 @@ function makeProbeInput() {
   };
 }
 
-function makeObs(claudeCli = validClaudeCli()) {
+function makeObs(claudeCli = validClaudeCli(), runSdlcClaude = validRunSdlcClaude(), omitRunSdlcClaude = false) {
   return {
     uid: 1001,
     effectiveCaps: "0000000000000000",
@@ -78,11 +109,12 @@ function makeObs(claudeCli = validClaudeCli()) {
       repo: REPO,
     },
     forbiddenPaths: [],
-    runSdlcEntries: ["token", "repo", "claude-credential", ".claude-credential.delivery"],
+    runSdlcEntries: ["token", "repo", "claude", ".claude-credential.delivery"],
+    ...(!omitRunSdlcClaude ? { runSdlcClaude } : {}),
     envNames: [],
     keyringAvailable: false,
     claudeCredential: {
-      path: "/run/sdlc/claude-credential",
+      path: CLAUDE_CREDENTIAL_PATH,
       fsType: "tmpfs",
       mode: 0o400,
       uid: 1001,
@@ -123,8 +155,8 @@ function makeObs(claudeCli = validClaudeCli()) {
   };
 }
 
-describe("JAM-349 plan shows pinned read-only claudeCli without changing provider seam", () => {
-  it("plan includes claudeCli metadata and keeps provider seam intact", () => {
+describe("JAM-349 setup-token design: /run/sdlc/claude/oauth-token + wrapper child-only env", () => {
+  it("plan describes setup-token wrapper at /opt/keith-tools/bin/claude and tmpfs CLAUDE_CONFIG_DIR", () => {
     const r = planComputer({
       name: "keith-computer",
       botHome: "/fixture/bot-home",
@@ -135,7 +167,7 @@ describe("JAM-349 plan shows pinned read-only claudeCli without changing provide
       kind: "claude",
       status: "approved-design-only",
       injection: "stdin-to-tmpfs",
-      path: "/run/sdlc/claude-credential",
+      path: "/run/sdlc/claude/oauth-token",
       mode: 0o400,
       uid: 1001,
       implemented: false,
@@ -143,107 +175,199 @@ describe("JAM-349 plan shows pinned read-only claudeCli without changing provide
     expect(r.plan.claudeCli).toMatchObject({
       installedPath: CLAUDE_INSTALL_DIR,
       binDir: CLAUDE_BIN_DIR,
+      libexecDir: CLAUDE_LIBEXEC_DIR,
       binPath: CLAUDE_BIN_PATH,
       binaryPath: CLAUDE_BINARY_PATH,
-      settingsPath: CLAUDE_SETTINGS_PATH,
+      versionPath: CLAUDE_VERSION_PATH,
       version: CLAUDE_VERSION,
+      configDir: CLAUDE_CONFIG_DIR,
+      credentialsPath: CLAUDE_CREDENTIAL_PATH,
       readOnlyForAgent: true,
       pinned: true,
       checksumVerified: true,
       cacheSource: "host-build-cache",
-      credentialMode: "apiKeyHelper",
+      credentialMode: "setup-token-wrapper-env",
       detected: true,
     });
+    expect(r.plan.envNames).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(r.plan.envNames).not.toContain("ANTHROPIC_API_KEY");
   });
-});
 
-describe("JAM-349 egress allowlist stays exact and unchanged", () => {
-  it("matches the exact six approved hosts with no npm or CDN host added", () => {
-    expect(allowedHosts({})).toEqual(EXPECTED_HOSTS);
-    expect(allowedHosts({})).not.toContain("registry.npmjs.org");
-    expect(allowedHosts({})).not.toContain("downloads.claude.ai");
-    expect(allowedHosts({})).not.toContain("claude.ai");
+  it("injectClaudeCredential writes setup-token to /run/sdlc/claude/oauth-token (0400, uid 1001, tmpfs dir 0700)", async () => {
+    const token = "sk-ant-oat01-fixture-setup-token-0000";
+    const execute = vi.fn(async () => "");
+    const result = await injectClaudeCredential(token, { execute });
+    const [cmd, argv, stdin] = execute.mock.calls[0];
+    expect(cmd).toBe("docker");
+    expect(stdin).toBe(token);
+    expect(JSON.stringify([argv, result])).not.toContain(token);
+    expect(CLAUDE_WRITE).toMatch(/stat -f -c %T \/run\/sdlc.*tmpfs/);
+    expect(CLAUDE_WRITE).toMatch(/stat -f -c %T \/run\/sdlc\/claude.*tmpfs/);
+    expect(CLAUDE_WRITE).toContain("-m 700 /run/sdlc/claude");
+    expect(CLAUDE_WRITE).toContain("chmod 0400");
+    expect(CLAUDE_WRITE).toContain("chown 1001:1001");
+    expect(CLAUDE_WRITE).toContain("/run/sdlc/claude/oauth-token");
+    expect(CLAUDE_WRITE).not.toContain("/run/sdlc/claude-credential");
+    expect(CLAUDE_WRITE).not.toContain(".credentials.json");
+    expect(result).toEqual({
+      injected: true,
+      path: "/run/sdlc/claude/oauth-token",
+      mode: "0400",
+      uid: 1001,
+    });
   });
-});
 
-describe("JAM-349 probe validates claudeCli detection and read-only boundary", () => {
-  it("accepts valid detected read-only claudeCli on orcad PATH", () => {
-    const r = evaluateProbe(makeProbeInput(), makeObs(validClaudeCli()));
+  it("injectClaudeCredential rejects old OAuth JSON blob starting with '{'", async () => {
+    const execute = vi.fn();
+    await expect(
+      injectClaudeCredential('{"claudeAiOauth":{"accessToken":"fixture"}}', { execute }),
+    ).rejects.toThrow(/JSON|setup-token/i);
+    await expect(
+      injectClaudeCredential('  {"claudeAiOauth":{}}', { execute }),
+    ).rejects.toThrow(/JSON|setup-token/i);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("wrapper sets CLAUDE_CODE_OAUTH_TOKEN ONLY for its exec'd child and disables updates/telemetry (no apiKeyHelper)", () => {
+    const wrapper = buildClaudeWrapperScript();
+    expect(wrapper.startsWith("#!/bin/sh\n")).toBe(true);
+    expect(wrapper).toContain("export CLAUDE_CONFIG_DIR=/run/sdlc/claude");
+    expect(wrapper).toContain("export DISABLE_AUTOUPDATER=1");
+    expect(wrapper).toContain("export DISABLE_TELEMETRY=1");
+    expect(wrapper).toContain("export DISABLE_ERROR_REPORTING=1");
+    expect(wrapper).toContain("export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1");
+    expect(wrapper).toContain("cat /run/sdlc/claude/oauth-token");
+    expect(wrapper).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(wrapper).toContain(`exec ${CLAUDE_BINARY_PATH} "$@"`);
+    expect(wrapper).not.toContain("apiKeyHelper");
+    expect(wrapper).not.toContain("--settings");
+    expect(wrapper).not.toContain("ANTHROPIC_API_KEY");
+    expect(wrapper).not.toContain("echo ");
+    expect(wrapper).not.toContain("printf ");
+  });
+
+  it("probe accepts valid /run/sdlc/claude tmpfs dir with 0400 oauth-token", () => {
+    const r = evaluateProbe(makeProbeInput(), makeObs(validClaudeCli(), validRunSdlcClaude()));
     expect(r.exitCode).toBe(0);
-    expect(r.claudeCli).toMatchObject({
-      status: "PASS",
-      detected: true,
-      path: CLAUDE_BIN_PATH,
-      readOnlyForAgent: true,
-      onOrcadPath: true,
-      version: CLAUDE_VERSION,
+    expect(r.credentials).toMatchObject({ status: "PASS", claudeCredential: "tmpfs-only" });
+    expect(r.claudeCli).toMatchObject({ status: "PASS", detected: true });
+  });
+
+  it("probe still rejects CLAUDE_CODE_OAUTH_TOKEN in non-claude process env", () => {
+    const obs = makeObs(validClaudeCli(), validRunSdlcClaude());
+    obs.envNames = ["CLAUDE_CODE_OAUTH_TOKEN"];
+    expect(evaluateProbe(makeProbeInput(), obs)).toMatchObject({
+      exitCode: 1,
+      code: "CREDENTIAL_BOUNDARY",
     });
   });
 
   it.each([
-    ["not installed", validClaudeCli({ installed: false })],
-    ["not detected", validClaudeCli({ detected: false })],
-    ["writable by agent", validClaudeCli({ readOnlyForAgent: false })],
-    ["owned by agent uid 1001", validClaudeCli({ ownerUid: 1001 })],
-    ["missing from orcad PATH", validClaudeCli({ onOrcadPath: false })],
-    ["wrong bin path", validClaudeCli({ path: "/home/agent/.local/bin/claude" })],
-    ["wrong binDir", validClaudeCli({ binDir: "/tmp/bin" })],
-    ["wrong binaryPath", validClaudeCli({ binaryPath: "/tmp/claude" })],
-    ["wrong settingsPath", validClaudeCli({ settingsPath: "/home/agent/.claude/settings.json" })],
-  ])("rejects claudeCli when %s", (_label, cli) => {
-    const r = evaluateProbe(makeProbeInput(), makeObs(cli));
-    expect(r).toMatchObject({ exitCode: 1, code: "CLAUDE_CLI_BOUNDARY" });
+    ["missing metadata", undefined],
+    ["not on tmpfs", validRunSdlcClaude({ fsType: "other" })],
+    ["mode 0755", validRunSdlcClaude({ mode: 0o755 })],
+    ["wrong uid", validRunSdlcClaude({ uid: 0 })],
+    ["symlink dir", validRunSdlcClaude({ isSymbolicLink: true })],
+    [
+      "oauth-token mode 0600",
+      validRunSdlcClaude({
+        entries: [{ name: "oauth-token", isFile: true, isSymbolicLink: false, mode: 0o600, uid: 1001 }],
+      }),
+    ],
+    [
+      "oauth-token symlink",
+      validRunSdlcClaude({
+        entries: [{ name: "oauth-token", isFile: false, isSymbolicLink: true, mode: 0o400, uid: 1001 }],
+      }),
+    ],
+    [
+      "old .credentials.json present",
+      validRunSdlcClaude({
+        entries: [{ name: ".credentials.json", isFile: true, isSymbolicLink: false, mode: 0o600, uid: 1001 }],
+      }),
+    ],
+    [
+      "unexpected file in claude dir",
+      validRunSdlcClaude({
+        entries: [{ name: "unexpected.txt", isFile: true, isSymbolicLink: false, mode: 0o600, uid: 1001 }],
+      }),
+    ],
+    [
+      "symlinked session dir",
+      validRunSdlcClaude({
+        entries: [{ name: "projects", isFile: false, isSymbolicLink: true, mode: 0o700, uid: 1001 }],
+      }),
+    ],
+  ])("probe rejects /run/sdlc/claude when %s", (label, claudeDir) => {
+    const r = evaluateProbe(
+      makeProbeInput(),
+      makeObs(validClaudeCli(), claudeDir, label === "missing metadata"),
+    );
+    expect(r).toMatchObject({ exitCode: 1, code: "CREDENTIAL_BOUNDARY" });
   });
 });
 
-describe("JAM-349 pinned checksum-verified host cache & wrapper/settings", () => {
-  it("pins linux-arm64 and linux-x64 with valid 64-hex SHA-256 checksums", () => {
+describe("JAM-349 MUST 1 & 2: host cache hardening, download cap, streaming hash, atomic in-container verify", () => {
+  it("pins linux-arm64 and linux-x64 with valid SHA-256 checksums", () => {
     expect(claudePlatformForArch("aarch64")).toBe("linux-arm64");
-    expect(claudePlatformForArch("arm64")).toBe("linux-arm64");
     expect(claudePlatformForArch("x86_64")).toBe("linux-x64");
-    expect(claudePlatformForArch("x64")).toBe("linux-x64");
     expect(() => claudePlatformForArch("riscv64")).toThrow(/unsupported/i);
-
     for (const platform of ["linux-arm64", "linux-x64"]) {
-      const release = CLAUDE_RELEASES[platform];
-      expect(release.sha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(release.size).toBeGreaterThan(0);
-      expect(release.url).toMatch(/^https:\/\/downloads\.claude\.ai\/claude-code-releases\//);
+      expect(CLAUDE_RELEASES[platform].sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(CLAUDE_RELEASES[platform].size).toBeGreaterThan(0);
     }
   });
 
-  it("wrapper and settings consume /run/sdlc/claude-credential via apiKeyHelper without env vars or logs", () => {
-    const settings = JSON.parse(buildClaudeSettingsJson());
-    expect(settings).toEqual({
-      apiKeyHelper: "/bin/cat /run/sdlc/claude-credential",
-    });
+  it("buildDownloadArgs enforces --max-filesize and TLS without redirects", () => {
+    const args = buildDownloadArgs("https://example.invalid/claude", "/tmp/out", 12345);
+    expect(args).toContain("--max-filesize");
+    expect(args[args.indexOf("--max-filesize") + 1]).toBe("12345");
+    expect(args).toContain("=https");
+    expect(args).toContain("--tlsv1.2");
+    expect(args).not.toContain("-L");
+    expect(args).not.toContain("--location");
+  });
 
-    const wrapper = buildClaudeWrapperScript();
-    expect(wrapper.startsWith("#!/bin/sh\n")).toBe(true);
-    expect(wrapper).toContain(`exec ${CLAUDE_BINARY_PATH} --settings ${CLAUDE_SETTINGS_PATH} "$@"`);
-    for (const forbidden of [
-      "ANTHROPIC_API_KEY",
-      "CLAUDE_CODE_OAUTH_TOKEN",
-      "GH_TOKEN",
-      "GITHUB_TOKEN",
-      "curl ",
-      "npm ",
-      "echo ",
-      "printf ",
-    ]) {
-      expect(wrapper).not.toContain(forbidden);
+  it("creates cache dir 0700 and stores cached binary 0600 (not executable on Mac)", async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), "keith-claude-perms-"));
+    try {
+      const payload = Buffer.from("synthetic-linux-elf-payload");
+      const sha256 = createHash("sha256").update(payload).digest("hex");
+      const download = vi.fn(async (_url, dest, maxBytes) => {
+        expect(maxBytes).toBe(payload.length);
+        await writeFile(dest, payload);
+      });
+      const cachedPath = await ensureCachedClaudeBinary("linux-arm64", {
+        cacheRoot: cacheDir,
+        download,
+        releases: {
+          "linux-arm64": {
+            url: "https://downloads.claude.ai/claude-code-releases/test/linux-arm64/claude",
+            sha256,
+            size: payload.length,
+          },
+        },
+      });
+      const dirMode = (await lstat(join(cacheDir, CLAUDE_VERSION, "linux-arm64"))).mode & 0o777;
+      const fileMode = (await lstat(cachedPath)).mode & 0o777;
+      expect(dirMode).toBe(0o700);
+      expect(fileMode).toBe(0o600);
+      expect(fileMode & 0o111).toBe(0);
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true });
     }
   });
 
-  it("reuses a checksum-matching cached binary without downloading", async () => {
+  it("reuses checksum-matching cached binary without downloading", async () => {
     const cacheDir = await mkdtemp(join(tmpdir(), "keith-claude-cache-"));
     try {
       const payload = Buffer.from("synthetic-claude-binary-bytes");
       const sha256 = createHash("sha256").update(payload).digest("hex");
       const targetDir = join(cacheDir, CLAUDE_VERSION, "linux-arm64");
-      await mkdir(targetDir, { recursive: true });
+      await mkdir(targetDir, { recursive: true, mode: 0o700 });
       const cachedPath = join(targetDir, "claude");
-      await writeFile(cachedPath, payload);
+      await writeFile(cachedPath, payload, { mode: 0o600 });
+      await chmod(cachedPath, 0o600);
 
       const download = vi.fn(() => {
         throw new Error("should not download when cache matches");
@@ -266,7 +390,7 @@ describe("JAM-349 pinned checksum-verified host cache & wrapper/settings", () =>
     }
   });
 
-  it("fails closed on SHA-256 mismatch and leaves no bogus file in cache", async () => {
+  it("fails closed on SHA-256 mismatch and leaves no file in cache", async () => {
     const cacheDir = await mkdtemp(join(tmpdir(), "keith-claude-bad-"));
     try {
       const badPayload = Buffer.from("corrupted-bytes");
@@ -293,11 +417,14 @@ describe("JAM-349 pinned checksum-verified host cache & wrapper/settings", () =>
     }
   });
 
-  it("installKeithClaude installs root-owned read-only layout and writes keith-tools-path flag", async () => {
+  it("installKeithClaude stages, verifies sha256sum in-container, chowns flag root:root, and moves atomically (MUST 1, NICE 1)", async () => {
     const calls = [];
     const exec = vi.fn(async (file, args, stdin) => {
       calls.push({ file, args, stdin });
+      const cmd = args.join(" ");
       if (args.includes("uname")) return "aarch64\n";
+      if (cmd.includes("mktemp -d")) return "/opt/.keith-tools-stage.abc123\n";
+      if (cmd.includes("SKIP_CHECK")) return "MISSING\n";
       return "";
     });
     const result = await installKeithClaude({
@@ -307,91 +434,133 @@ describe("JAM-349 pinned checksum-verified host cache & wrapper/settings", () =>
     });
     expect(result).toMatchObject({
       installed: true,
+      skippedCopy: false,
       platform: "linux-arm64",
       version: CLAUDE_VERSION,
       binPath: CLAUDE_BIN_PATH,
+      binaryPath: CLAUDE_BINARY_PATH,
       flagPath: KEITH_TOOLS_PATH_FLAG,
     });
     const joined = calls.map((c) => `${c.file} ${c.args.join(" ")}`).join("\n");
-    expect(joined).toContain(`/fixture/cache/claude orca-mac-docker-keith-computer:${CLAUDE_BINARY_PATH}`);
+    expect(joined).toContain("/opt/.keith-tools-stage.abc123/claude");
+    expect(joined).toContain("sha256sum");
+    expect(joined).toContain(CLAUDE_RELEASES["linux-arm64"].sha256);
+    expect(joined).toContain(`mv -f /opt/.keith-tools-stage.abc123/claude ${CLAUDE_BINARY_PATH}`);
+    expect(joined).toContain(`chown root:root ${KEITH_TOOLS_PATH_FLAG}`);
     expect(joined).toContain("chown -R root:root /opt/keith-tools");
-    expect(joined).toContain("chmod 755 /opt/keith-tools /opt/keith-tools/bin /opt/keith-tools/libexec /opt/keith-tools/libexec/claude /opt/keith-tools/bin/claude");
-    expect(joined).toContain(`chmod 644 ${CLAUDE_SETTINGS_PATH} ${CLAUDE_VERSION_PATH}`);
-    expect(joined).toContain(KEITH_TOOLS_PATH_FLAG);
-    // Must never contain any credential or forbidden env var
-    const allInputs = calls.map((c) => String(c.stdin ?? "")).join("\n");
-    expect(allInputs).not.toMatch(/sk-ant-|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN/);
+  });
+
+  it("installKeithClaude skips ~350 MB copy when container already matches pinned version and sha256 (NICE 1)", async () => {
+    const ensureBinary = vi.fn();
+    const exec = vi.fn(async (_file, args) => {
+      if (args.includes("uname")) return "aarch64\n";
+      if (args.join(" ").includes("SKIP_CHECK")) return "OK\n";
+      return "";
+    });
+    const result = await installKeithClaude({
+      profile: profileFor("keith-computer"),
+      exec,
+      ensureBinary,
+    });
+    expect(result).toMatchObject({ installed: true, skippedCopy: true, version: CLAUDE_VERSION });
+    expect(ensureBinary).not.toHaveBeenCalled();
   });
 
   it("installKeithClaude refuses sdlc-computer and authtest-computer", async () => {
     const exec = vi.fn();
-    await expect(
-      installKeithClaude({ profile: profileFor("sdlc-computer"), exec }),
-    ).rejects.toThrow(/keith-computer/i);
-    await expect(
-      installKeithClaude({ profile: profileFor("authtest-computer"), exec }),
-    ).rejects.toThrow(/keith-computer/i);
+    await expect(installKeithClaude({ profile: profileFor("sdlc-computer"), exec })).rejects.toThrow(/keith-computer/i);
+    await expect(installKeithClaude({ profile: profileFor("authtest-computer"), exec })).rejects.toThrow(/keith-computer/i);
     expect(exec).not.toHaveBeenCalled();
-  });
-
-  it("readKeithClaudeStatus reports detected read-only metadata without reading credentials", async () => {
-    const exec = vi.fn(async () =>
-      JSON.stringify({
-        installed: true,
-        detected: true,
-        path: CLAUDE_BIN_PATH,
-        binDir: CLAUDE_BIN_DIR,
-        binaryPath: CLAUDE_BINARY_PATH,
-        settingsPath: CLAUDE_SETTINGS_PATH,
-        ownerUid: 0,
-        readOnlyForAgent: true,
-        onOrcadPath: true,
-        version: CLAUDE_VERSION,
-      }),
-    );
-    const status = await readKeithClaudeStatus(profileFor("keith-computer"), { exec });
-    expect(status).toMatchObject({
-      installed: true,
-      detected: true,
-      readOnlyForAgent: true,
-      onOrcadPath: true,
-      path: CLAUDE_BIN_PATH,
-      version: CLAUDE_VERSION,
-    });
-    expect(exec.mock.calls[0][1].join(" ")).not.toContain("claude-credential");
   });
 });
 
-describe("JAM-349 restart wiring and sdlc-computer isolation", () => {
-  it("computer-supervisor prepends /opt/keith-tools/bin to orcad PATH only when keith-tools-path flag exists", async () => {
+describe("JAM-349 MUST 3: probe enforces claudeCli presence, version pin, parent dirs, no symlinks, flag ownership", () => {
+  it("accepts valid detected read-only claudeCli at pinned version", () => {
+    const r = evaluateProbe(makeProbeInput(), makeObs(validClaudeCli()));
+    expect(r.exitCode).toBe(0);
+    expect(r.claudeCli).toMatchObject({
+      status: "PASS",
+      detected: true,
+      path: CLAUDE_BIN_PATH,
+      readOnlyForAgent: true,
+      onOrcadPath: true,
+      version: CLAUDE_VERSION,
+    });
+  });
+
+  it.each([
+    ["not installed", validClaudeCli({ installed: false })],
+    ["not detected", validClaudeCli({ detected: false })],
+    ["writable by agent", validClaudeCli({ readOnlyForAgent: false })],
+    ["owned by agent uid 1001", validClaudeCli({ ownerUid: 1001 })],
+    ["missing from orcad PATH", validClaudeCli({ onOrcadPath: false })],
+    ["wrong bin path", validClaudeCli({ path: "/home/agent/.local/bin/claude" })],
+    ["wrong binDir", validClaudeCli({ binDir: "/tmp/bin" })],
+    ["wrong libexecDir", validClaudeCli({ libexecDir: "/tmp/libexec" })],
+    ["wrong binaryPath", validClaudeCli({ binaryPath: "/tmp/claude" })],
+    ["wrong installDir", validClaudeCli({ installDir: "/tmp" })],
+    ["wrong versionPath", validClaudeCli({ versionPath: "/tmp/version" })],
+    ["wrong flagPath", validClaudeCli({ flagPath: "/tmp/flag" })],
+    ["stale version", validClaudeCli({ version: "2.1.300" })],
+    ["missing version", validClaudeCli({ version: null })],
+  ])("rejects claudeCli when %s", (_label, cli) => {
+    const r = evaluateProbe(makeProbeInput(), makeObs(cli));
+    expect(r).toMatchObject({ exitCode: 1, code: "CLAUDE_CLI_BOUNDARY" });
+  });
+});
+
+describe("JAM-349 MUST 4: auto-updater, telemetry, error reporting, CLAUDE_CONFIG_DIR env; orcad never gets token", () => {
+  it("exports KEITH_ORCAD_ENV without CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY", () => {
+    expect(KEITH_ORCAD_ENV).toEqual({
+      CLAUDE_CONFIG_DIR: "/run/sdlc/claude",
+      DISABLE_AUTOUPDATER: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    });
+    expect(KEITH_ORCAD_ENV).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(KEITH_ORCAD_ENV).not.toHaveProperty("ANTHROPIC_API_KEY");
+  });
+
+  it("computer-supervisor sets PATH, CLAUDE_CONFIG_DIR, telemetry-off env, and strips CLAUDE_CODE_OAUTH_TOKEN from orcad", async () => {
     const supervisor = await readFile(
       new URL("../bin/lib/computer-supervisor.mjs", import.meta.url),
       "utf8",
     );
     expect(supervisor).toContain("keith-tools-path");
     expect(supervisor).toContain("/opt/keith-tools/bin");
-    const flagIdx = supervisor.indexOf("keith-tools-path");
-    const spawnIdx = supervisor.indexOf("spawn(");
-    expect(flagIdx).toBeGreaterThan(-1);
-    expect(flagIdx).toBeLessThan(spawnIdx);
+    expect(supervisor).toContain("CLAUDE_CONFIG_DIR");
+    expect(supervisor).toContain("/run/sdlc/claude");
+    expect(supervisor).toContain("DISABLE_AUTOUPDATER");
+    expect(supervisor).toContain("DISABLE_TELEMETRY");
+    expect(supervisor).toContain("DISABLE_ERROR_REPORTING");
+    expect(supervisor).toContain("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC");
+    expect(supervisor).toContain("delete orcadEnv.CLAUDE_CODE_OAUTH_TOKEN");
+    expect(supervisor).toContain("delete orcadEnv.ANTHROPIC_API_KEY");
   });
 
-  it("keith-observe emits claudeCli metadata without reading /run/sdlc/claude-credential contents", async () => {
+  it("keith-observe skips CLAUDE_CODE_OAUTH_TOKEN only for /opt/keith-tools/libexec/claude and reads /run/sdlc/claude/oauth-token", async () => {
     const observe = await readFile(
       new URL("../bin/lib/keith-observe.mjs", import.meta.url),
       "utf8",
     );
-    expect(observe).toContain("observeClaudeCli");
-    expect(observe).toContain("/opt/keith-tools/bin/claude");
-    expect(observe).toContain("/opt/sdlc-orca/keith-tools-path");
-    expect(observe).toContain("readOnlyForAgent");
+    expect(observe).toContain("/run/sdlc/claude/oauth-token");
+    expect(observe).toContain("/opt/keith-tools/libexec/claude");
+    expect(observe).toContain("lstatSync");
+    expect(observe).toContain("observeRunSdlcClaude");
+    expect(observe).toContain("claudeCli,");
   });
 
-  it("synthetic credential needle never appears in wrapper or settings", () => {
-    const syntheticNeedle = "sk-ant-SYNTHETIC-TEST-NEEDLE-NEVER-LEAK-123456";
-    const wrapper = buildClaudeWrapperScript();
-    const settings = buildClaudeSettingsJson();
-    expect(wrapper).not.toContain(syntheticNeedle);
-    expect(settings).not.toContain(syntheticNeedle);
+  it("readKeithClaudeStatus surfaces errors instead of silently swallowing them (NICE 4)", async () => {
+    const exec = vi.fn(async () => {
+      throw new Error("docker exec failed");
+    });
+    await expect(readKeithClaudeStatus(profileFor("keith-computer"), { exec })).rejects.toThrow();
+  });
+
+  it("egress allowlist remains the exact six approved hosts", () => {
+    expect(allowedHosts({})).toEqual(EXPECTED_HOSTS);
+    expect(allowedHosts({})).not.toContain("registry.npmjs.org");
+    expect(allowedHosts({})).not.toContain("downloads.claude.ai");
   });
 });

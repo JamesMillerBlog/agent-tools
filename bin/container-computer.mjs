@@ -822,7 +822,9 @@ export async function main(args, deps = {}) {
   if (P.kind === "keith" && info.State.Running) {
     try {
       claudeCli = await readKeithClaudeStatus(P, { exec: run });
-    } catch {}
+    } catch {
+      claudeCli = { installed: false, detected: false, error: "claude status probe failed" };
+    }
   }
   return {
     name: P.name,

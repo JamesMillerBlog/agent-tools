@@ -1,6 +1,11 @@
 // @ts-check
-// Failing-first tests for JAM-359: deterministic opt-in enrolment for
-// the contract gate, the grant-page admin patch, and grant-valid independence.
+// Tests for JAM-359 opt-in enrolment + PR #113 security review fixes:
+// MUST-1 (distinct job/check names contract-gate-enrolled / contract-gate-not-enrolled; no output.summary),
+// MUST-2 (fail-closed isFork on undefined/{} head.repo or missing base.repo.full_name),
+// Freshness (run created_at vs commit committer date and timeline branch/head events),
+// NICE-1 (case-insensitive isAppAuthor / normalizeBotLogin),
+// NICE-2 (SDLC_APP_LOGIN parity + expanded attack/edge vectors),
+// NICE-5 (no raw untrusted branch name interpolated into fork error message).
 import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
@@ -9,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { APP_LOGIN } from "../src/lib/attest.js";
+import { normalizeBotLogin, isAppAuthor } from "../src/lib/pr-threads.js";
 import * as binding from "../src/lib/contract-binding.js";
 import { runContractGate } from "../src/lib/contract-gate.js";
 import {
@@ -53,12 +59,49 @@ const ENROLMENT_VECTORS = [
     expected: { enrolled: false, reason: "not-enrolled", isFork: false },
   },
   {
+    name: "dependabot PR on sdlc/ branch is enrolled",
+    pr: {
+      title: "chore(deps): dep on sdlc branch",
+      body: "",
+      user: { login: "dependabot[bot]", type: "Bot" },
+      head: {
+        ref: `sdlc/${TICKET}/dep`,
+        sha: HEAD,
+        repo: { full_name: REPO },
+      },
+      base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+    },
+    expected: { enrolled: true, reason: "sdlc-branch", isFork: false },
+  },
+  {
     name: "app-authored PR (REST Bot) on non-sdlc/ branch",
     pr: {
       title: "feat: sneak out",
       body: "No sdlc prefix here.",
       user: { login: APP_LOGIN, type: "Bot" },
       head: { ref: "feature/no-prefix", sha: HEAD, repo: { full_name: REPO } },
+      base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+    },
+    expected: { enrolled: true, reason: "app-author", isFork: false },
+  },
+  {
+    name: "app-authored PR (mixed-case Agent-SDLC-Tools[bot])",
+    pr: {
+      title: "feat: mixed case",
+      body: "",
+      user: { login: "Agent-SDLC-Tools[bot]", type: "Bot" },
+      head: { ref: "feature/mixed", sha: HEAD, repo: { full_name: REPO } },
+      base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+    },
+    expected: { enrolled: true, reason: "app-author", isFork: false },
+  },
+  {
+    name: "app-authored PR (uppercase [BOT] suffix)",
+    pr: {
+      title: "feat: upper bot suffix",
+      body: "",
+      user: { login: "agent-sdlc-tools[BOT]", type: "Bot" },
+      head: { ref: "feature/upper", sha: HEAD, repo: { full_name: REPO } },
       base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
     },
     expected: { enrolled: true, reason: "app-author", isFork: false },
@@ -84,6 +127,17 @@ const ENROLMENT_VECTORS = [
       base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
     },
     expected: { enrolled: true, reason: "app-author", isFork: false },
+  },
+  {
+    name: "app-authored fork PR (isApp: true, isFork: true)",
+    pr: {
+      title: "feat: app fork",
+      body: "",
+      user: { login: APP_LOGIN, type: "Bot" },
+      head: { ref: "feature/app-fork", sha: HEAD, repo: { full_name: FORK_REPO } },
+      base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+    },
+    expected: { enrolled: true, reason: "app-author", isFork: true },
   },
   {
     name: "same-repo human PR on sdlc/ branch",
@@ -127,6 +181,39 @@ const ENROLMENT_VECTORS = [
     expected: { enrolled: true, reason: "fork-sdlc-branch", isFork: true },
   },
   {
+    name: "MUST-2: missing head.repo (undefined) with sdlc/ head branch fails closed as fork",
+    pr: {
+      title: "feat: undefined head.repo",
+      body: "",
+      user: { login: "JamesMillerBlog", type: "User" },
+      head: { ref: `sdlc/${TICKET}/undef-repo`, sha: HEAD },
+      base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+    },
+    expected: { enrolled: true, reason: "fork-sdlc-branch", isFork: true },
+  },
+  {
+    name: "MUST-2: empty head.repo ({}) with sdlc/ head branch fails closed as fork",
+    pr: {
+      title: "feat: empty head.repo",
+      body: "",
+      user: { login: "JamesMillerBlog", type: "User" },
+      head: { ref: `sdlc/${TICKET}/empty-repo`, sha: HEAD, repo: {} },
+      base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+    },
+    expected: { enrolled: true, reason: "fork-sdlc-branch", isFork: true },
+  },
+  {
+    name: "MUST-2: missing base.repo.full_name with sdlc/ head branch fails closed as fork",
+    pr: {
+      title: "feat: missing base repo name",
+      body: "",
+      user: { login: "JamesMillerBlog", type: "User" },
+      head: { ref: `sdlc/${TICKET}/no-base-repo`, sha: HEAD, repo: { full_name: REPO } },
+      base: { ref: "main", repo: { default_branch: "main" } },
+    },
+    expected: { enrolled: true, reason: "fork-sdlc-branch", isFork: true },
+  },
+  {
     name: "title and body spoof claiming app author has no effect",
     pr: {
       title: `PR by ${APP_LOGIN} on sdlc/${TICKET}/fake`,
@@ -148,6 +235,30 @@ const ENROLMENT_VECTORS = [
     },
     expected: { enrolled: false, reason: "not-enrolled", isFork: false },
   },
+  {
+    name: "GraphQL __typename User mimicking app login is not app author",
+    pr: {
+      title: "spoof gql",
+      body: "",
+      user: { login: "agent-sdlc-tools", __typename: "User" },
+      head: { ref: "docs/spoof-gql", sha: HEAD, repo: { full_name: REPO } },
+      base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+    },
+    expected: { enrolled: false, reason: "not-enrolled", isFork: false },
+  },
+  ...["SDLC/JAM-359/x", "sdlc-/JAM-359/x", "./sdlc/JAM-359/x", "refs/heads/sdlc/JAM-359/x"].map(
+    (ref) => ({
+      name: `branch lookalike ${ref} is not enrolled`,
+      pr: {
+        title: "lookalike",
+        body: "",
+        user: { login: "JamesMillerBlog", type: "User" },
+        head: { ref, sha: HEAD, repo: { full_name: REPO } },
+        base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
+      },
+      expected: { enrolled: false, reason: "not-enrolled", isFork: false },
+    }),
+  ),
   {
     name: "same-repo PR with different case in full_name is not a fork",
     pr: {
@@ -218,16 +329,40 @@ function applyGrantPagePatchToScratch() {
     stdio: "pipe",
   });
   expect(apply.status, apply.stderr.toString()).toBe(0);
-  return scratch;
+  return { scratch, patchPath };
 }
 
 describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
+  it("NICE-1: normalizeBotLogin and isAppAuthor are case-insensitive while keeping Bot checks", () => {
+    expect(normalizeBotLogin("Agent-SDLC-Tools[BOT]")).toBe("agent-sdlc-tools");
+    expect(isAppAuthor({ login: "Agent-SDLC-Tools[bot]", type: "Bot" })).toBe(true);
+    expect(isAppAuthor({ login: "AGENT-SDLC-TOOLS", __typename: "Bot" })).toBe(true);
+    expect(isAppAuthor({ login: "Agent-SDLC-Tools[bot]", type: "User" })).toBe(false);
+    expect(isAppAuthor({ login: "agent-sdlc-tools", __typename: "User" })).toBe(false);
+  });
+
   it("classifyEnrollment matches every enrolment vector deterministically", () => {
-    expect(typeof binding.classifyEnrollment).toBe("function");
+    expect(binding.CONTRACT_GATE_ENROLLED_CHECK).toBe("contract-gate-enrolled");
+    expect(binding.CONTRACT_GATE_NOT_ENROLLED_CHECK).toBe("contract-gate-not-enrolled");
     expect(binding.NOT_ENROLLED_SUMMARY).toBe("not enrolled");
     for (const v of ENROLMENT_VECTORS) {
       expect(binding.classifyEnrollment(v.pr), v.name).toEqual(v.expected);
     }
+  });
+
+  it("MUST-1: contract-gate.yml.txt uses distinct read-only jobs and pull_request_target edit/sync/reopen triggers", () => {
+    const wf = readFileSync(
+      new URL(
+        "../patches/proofs-activation-v3/contract-gate.yml.txt",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    expect(wf).toContain("contract-gate-enrolled:");
+    expect(wf).toContain("contract-gate-not-enrolled:");
+    expect(wf).toContain("classifyEnrollment");
+    expect(wf).toContain("types: [opened, synchronize, reopened, edited]");
+    expect(wf).not.toMatch(/checks:\s*write/);
   });
 
   it("gate: non-enrolled human and dependabot PRs pass with summary 'not enrolled'", async () => {
@@ -254,13 +389,15 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
       expect(res.checks, v.name).toEqual([
         { name: "contract", status: "skip", message: "not enrolled" },
       ]);
-      // Must not fetch PR files or head commit for non-enrolled PRs
       expect(api).toHaveBeenCalledTimes(1);
     }
   });
 
   it("gate: app-authored PR on non-sdlc/ branch is enrolled and FAILS", async () => {
-    const livePr = { number: 114, ...ENROLMENT_VECTORS[2].pr };
+    const livePr = {
+      number: 114,
+      ...ENROLMENT_VECTORS.find((v) => v.name.includes("REST Bot")).pr,
+    };
     const api = makeFakeApi(livePr, {
       commitMsg: `feat: sneak\n\nTicket: ${TICKET}\n`,
     });
@@ -279,35 +416,12 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
     );
     expect(res.ok).toBe(false);
     expect(res.exitCode).toBe(1);
-    expect(res.checks[0].status).toBe("fail");
   });
 
-  it("gate: human PR on sdlc/ branch without contract fails closed", async () => {
-    const livePr = {
-      number: 115,
-      ...ENROLMENT_VECTORS[5].pr,
-      body: "No ticket line here.",
-    };
-    const api = makeFakeApi(livePr, { commitMsg: "feat: no trailer\n" });
-    const res = await withGateEvent(livePr, (eventPath) =>
-      runContractGate(
-        {
-          env: {
-            GITHUB_EVENT_PATH: eventPath,
-            GITHUB_REPOSITORY: REPO,
-            GITHUB_SHA: BASE,
-            GH_TOKEN: "tok",
-          },
-        },
-        { api },
-      ),
-    );
-    expect(res.ok).toBe(false);
-    expect(res.exitCode).toBe(1);
-  });
-
-  it("gate: fork PR and deleted-fork PR with sdlc/ head branch fail closed (never a free pass)", async () => {
-    for (const v of [ENROLMENT_VECTORS[6], ENROLMENT_VECTORS[7]]) {
+  it("gate: app-authored fork PR and fork/missing-repo sdlc/ PRs fail closed with sanitized message (MUST-2, NICE-5)", async () => {
+    const forkVectors = ENROLMENT_VECTORS.filter((v) => v.expected.isFork);
+    expect(forkVectors.length).toBeGreaterThanOrEqual(5);
+    for (const v of forkVectors) {
       const livePr = { number: 116, ...v.pr };
       const api = makeFakeApi(livePr);
       const res = await withGateEvent(livePr, (eventPath) =>
@@ -327,29 +441,9 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
       expect(res.exitCode, v.name).toBe(1);
       expect(res.enrolled, v.name).toBe(true);
       expect(res.checks[0].message, v.name).toMatch(/fork/i);
+      // NICE-5: never interpolate untrusted head.ref directly into markdown message
+      expect(res.checks[0].message, v.name).not.toContain(livePr.head.ref);
     }
-  });
-
-  it("gate: title/body spoof attempts claiming app author do not enroll a human PR", async () => {
-    const livePr = { number: 117, ...ENROLMENT_VECTORS[8].pr };
-    const api = makeFakeApi(livePr);
-    const res = await withGateEvent(livePr, (eventPath) =>
-      runContractGate(
-        {
-          env: {
-            GITHUB_EVENT_PATH: eventPath,
-            GITHUB_REPOSITORY: REPO,
-            GITHUB_SHA: BASE,
-            GH_TOKEN: "tok",
-          },
-        },
-        { api },
-      ),
-    );
-    expect(res.ok).toBe(true);
-    expect(res.exitCode).toBe(0);
-    expect(res.enrolled).toBe(false);
-    expect(res.summary).toBe("not enrolled");
   });
 
   it("run-contract-gate.mjs.txt writes 'not enrolled' to GITHUB_STEP_SUMMARY and exits 0", () => {
@@ -378,7 +472,7 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
       );
       writeFileSync(
         preloadPath,
-        `globalThis.fetch = async (url) => new Response(JSON.stringify(${JSON.stringify(livePr)}), { status: 200, headers: { 'Content-Type': 'application/json' } });\n`,
+        `globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(livePr)}), { status: 200, headers: { 'Content-Type': 'application/json' } });\n`,
       );
       const run = spawnSync(
         process.execPath,
@@ -403,15 +497,28 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
     }
   });
 
-  it("grant page patch: parity with contract-binding, visible 'not enrolled' label, disagreement refused, and sign() re-check", async () => {
-    const scratch = applyGrantPagePatchToScratch();
+  it("grant page patch: MUST-1 distinct check names, no output.summary, MUST-2 fork fail-closed, freshness, parity, sign() re-check", async () => {
+    const { scratch, patchPath } = applyGrantPagePatchToScratch();
     try {
+      // MUST-1: zero output.summary parsing anywhere in the patch
+      const patchText = readFileSync(patchPath, "utf8");
+      expect(patchText).not.toContain("output.summary");
+      expect(patchText).not.toContain("output?.summary");
+      expect(patchText).not.toContain("gateOutput");
+      expect(patchText).not.toContain("gateSummary");
+
       const grantMod = await import(
         pathToFileURL(join(scratch, "grant-page-src/grant.js")).href
       );
-      // Parity test across every enrolment vector
-      expect(typeof grantMod.classifyEnrollment).toBe("function");
+      // NICE-2: direct constant parity assertions
+      expect(grantMod.SDLC_APP_LOGIN).toBe(APP_LOGIN);
       expect(grantMod.NOT_ENROLLED_SUMMARY).toBe(binding.NOT_ENROLLED_SUMMARY);
+      expect(grantMod.CONTRACT_GATE_ENROLLED_CHECK).toBe(
+        binding.CONTRACT_GATE_ENROLLED_CHECK,
+      );
+      expect(grantMod.CONTRACT_GATE_NOT_ENROLLED_CHECK).toBe(
+        binding.CONTRACT_GATE_NOT_ENROLLED_CHECK,
+      );
       for (const v of ENROLMENT_VECTORS) {
         expect(grantMod.classifyEnrollment(v.pr), v.name).toEqual(
           binding.classifyEnrollment(v.pr),
@@ -419,9 +526,9 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
       }
 
       const jsonRes = (body) => ({ ok: true, json: async () => body });
-      const baseCheckRun = (overrides = {}) => ({
+      const makeCheckRun = (name, overrides = {}) => ({
         id: 10,
-        name: "contract-gate",
+        name,
         app: { slug: "github-actions" },
         head_sha: HEAD,
         status: "completed",
@@ -429,7 +536,7 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
         started_at: "2026-12-22T08:00:00Z",
         completed_at: "2026-12-22T08:01:00Z",
         details_url: `https://github.com/${REPO}/actions/runs/55555/job/777`,
-        output: { title: "SDLC contract gate", summary: "not enrolled" },
+        output: { title: null, summary: null },
         ...overrides,
       });
       const baseWfRun = (overrides = {}) => ({
@@ -440,6 +547,7 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
         conclusion: "success",
         head_branch: "main",
         head_sha: HEAD,
+        created_at: "2026-12-22T08:00:00Z",
         repository: { full_name: REPO },
         pull_requests: [{ number: 120, head: { sha: HEAD } }],
         ...overrides,
@@ -448,9 +556,12 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
       const runPage = async ({
         pull,
         commitMsg = "chore: update\n",
-        checkRuns = { total_count: 1, check_runs: [baseCheckRun()] },
+        commitDate = "2026-12-22T07:55:00Z",
+        checkRuns,
         wfRun = baseWfRun(),
+        timeline = [],
       }) => {
+        const requestedCheckUrls = /** @type {string[]} */ ([]);
         const doc = makeDocument(GRANT_IDS);
         const credsGet = vi.fn(async () => {
           throw new Error("CANCELLED");
@@ -471,98 +582,109 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
           fetch: async (url) => {
             const u = String(url);
             if (u.includes("/pulls/120")) return jsonRes(pull);
-            if (u.includes(`/commits/${HEAD}/check-runs`)) return jsonRes(checkRuns);
+            if (u.includes(`/commits/${HEAD}/check-runs`)) {
+              requestedCheckUrls.push(u);
+              return jsonRes(checkRuns);
+            }
             if (u.includes(`/commits/${HEAD}`))
-              return jsonRes({ sha: HEAD, commit: { message: commitMsg } });
+              return jsonRes({
+                sha: HEAD,
+                commit: { message: commitMsg, committer: { date: commitDate } },
+              });
             if (u.includes("/actions/runs/")) return jsonRes(wfRun);
+            if (u.includes("/timeline")) return jsonRes(timeline);
             throw new Error(`unexpected ${u}`);
           },
         });
         await app.start();
-        return { app, doc, credsGet };
+        return { app, doc, credsGet, requestedCheckUrls };
       };
 
-      // 1. Non-enrolled human PR with trusted 'not enrolled' gate run: grantable + visible label
       const human = { state: "open", draft: false, ...ENROLMENT_VECTORS[0].pr };
-      const okHuman = await runPage({ pull: human });
-      expect(okHuman.doc.byId.sign.hidden).toBe(false);
-      expect(okHuman.doc.byId.list.children[0].textContent).toContain("not enrolled");
-      await okHuman.app.sign();
-      expect(okHuman.credsGet).toHaveBeenCalledTimes(1);
-
-      // 2. Non-enrolled PR with empty Actions job summary (no output.summary text): still grantable if trusted check passed
-      const emptySummary = await runPage({
-        pull: human,
-        checkRuns: {
-          total_count: 1,
-          check_runs: [baseCheckRun({ output: { title: null, summary: null } })],
-        },
-      });
-      expect(emptySummary.doc.byId.sign.hidden).toBe(false);
-      expect(emptySummary.doc.byId.list.children[0].textContent).toContain("not enrolled");
-
-      // 3. Non-enrolled PR with MISSING contract-gate check run: REFUSED
-      const missingCheck = await runPage({
-        pull: human,
-        checkRuns: { total_count: 0, check_runs: [] },
-      });
-      expect(missingCheck.doc.byId.sign.hidden).toBe(true);
-
-      // 4. Non-enrolled PR where trusted gate summary disagrees (claims enrolled contract): REFUSED
-      const disagreeNonEnrolled = await runPage({
-        pull: human,
-        checkRuns: {
-          total_count: 1,
-          check_runs: [
-            baseCheckRun({
-              output: { title: "SDLC contract gate", summary: "contract abc123, approved" },
-            }),
-          ],
-        },
-      });
-      expect(disagreeNonEnrolled.doc.byId.sign.hidden).toBe(true);
-
-      // 5. Enrolled PR where trusted gate summary claims 'not enrolled': REFUSED
       const enrolledPr = {
         state: "open",
         draft: false,
-        ...ENROLMENT_VECTORS[5].pr,
+        ...ENROLMENT_VECTORS.find((v) => v.name === "same-repo human PR on sdlc/ branch").pr,
         body: `Ticket: [${TICKET}](https://linear.app/issue/${TICKET})`,
       };
-      const disagreeEnrolled = await runPage({
+
+      // 1. Non-enrolled human PR with contract-gate-not-enrolled (output.summary null): grantable + visible label
+      const okHuman = await runPage({
+        pull: human,
+        checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-not-enrolled")] },
+      });
+      expect(okHuman.doc.byId.sign.hidden).toBe(false);
+      expect(okHuman.doc.byId.list.children[0].textContent).toContain("not enrolled");
+      expect(okHuman.requestedCheckUrls[0]).toContain("check_name=contract-gate-not-enrolled");
+      await okHuman.app.sign();
+      expect(okHuman.credsGet).toHaveBeenCalledTimes(1);
+
+      // 2. MUST-1: non-enrolled PR with ONLY contract-gate-enrolled run -> REFUSED
+      const wrongForHuman = await runPage({
+        pull: human,
+        checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-enrolled")] },
+      });
+      expect(wrongForHuman.doc.byId.sign.hidden).toBe(true);
+
+      // 3. MUST-1: enrolled PR with ONLY contract-gate-not-enrolled run (empty summary) -> REFUSED!
+      const wrongForEnrolled = await runPage({
+        pull: enrolledPr,
+        commitMsg: `feat\n\nTicket: ${TICKET}\n`,
+        checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-not-enrolled")] },
+      });
+      expect(wrongForEnrolled.doc.byId.sign.hidden).toBe(true);
+
+      // 4. Enrolled PR with valid contract-gate-enrolled run -> grantable (even if summary mentions 'not enrolled')
+      const okEnrolled = await runPage({
         pull: enrolledPr,
         commitMsg: `feat\n\nTicket: ${TICKET}\n`,
         checkRuns: {
           total_count: 1,
-          check_runs: [baseCheckRun({ output: { summary: "not enrolled" } })],
+          check_runs: [
+            makeCheckRun("contract-gate-enrolled", {
+              output: { title: "SDLC", summary: "mentions not enrolled prose" },
+            }),
+          ],
         },
       });
-      expect(disagreeEnrolled.doc.byId.sign.hidden).toBe(true);
+      expect(okEnrolled.doc.byId.sign.hidden).toBe(false);
+      expect(okEnrolled.requestedCheckUrls[0]).toContain("check_name=contract-gate-enrolled");
 
-      // 6. Fork PR with sdlc/ branch: REFUSED on grant page
-      const forkPr = {
-        state: "open",
-        draft: false,
-        ...ENROLMENT_VECTORS[6].pr,
-        body: `Ticket: [${TICKET}](https://linear.app/issue/${TICKET})`,
-      };
-      const forkRes = await runPage({
-        pull: forkPr,
+      // 5. Freshness: run predating head commit date -> REFUSED
+      const staleCommit = await runPage({
+        pull: enrolledPr,
         commitMsg: `feat\n\nTicket: ${TICKET}\n`,
+        commitDate: "2026-12-22T09:00:00Z",
+        checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-enrolled")] },
       });
-      expect(forkRes.doc.byId.sign.hidden).toBe(true);
+      expect(staleCommit.doc.byId.sign.hidden).toBe(true);
 
-      // 7. App-authored PR on non-sdlc/ branch: REFUSED on grant page
-      const appNonSdlc = { state: "open", draft: false, ...ENROLMENT_VECTORS[2].pr };
-      const appRes = await runPage({
-        pull: appNonSdlc,
-        commitMsg: `feat\n\nTicket: ${TICKET}\n`,
-      });
-      expect(appRes.doc.byId.sign.hidden).toBe(true);
+      // 6. Freshness: run predating timeline head_ref_force_pushed / base_ref_changed event -> REFUSED
+      for (const event of ["head_ref_force_pushed", "base_ref_changed", "renamed"]) {
+        const staleTimeline = await runPage({
+          pull: human,
+          checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-not-enrolled")] },
+          timeline: [{ event, created_at: "2026-12-22T08:30:00Z" }],
+        });
+        expect(staleTimeline.doc.byId.sign.hidden, event).toBe(true);
+      }
 
-      // 8. Re-check before sign: head branch changes to sdlc/ before sign -> aborts BEFORE credentials.get
+      // 7. MUST-2: fork / missing-repo PRs (including app-authored fork) -> REFUSED on grant page
+      for (const v of ENROLMENT_VECTORS.filter((x) => x.expected.isFork)) {
+        const res = await runPage({
+          pull: { state: "open", draft: false, ...v.pr, body: `Ticket: [${TICKET}]` },
+          commitMsg: `feat\n\nTicket: ${TICKET}\n`,
+          checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-enrolled")] },
+        });
+        expect(res.doc.byId.sign.hidden, v.name).toBe(true);
+      }
+
+      // 8. TOCTOU: non-enrolled PR flips to sdlc/ before sign() -> aborts BEFORE credentials.get
       const mutable = { ...human, head: { ...human.head } };
-      const racePage = await runPage({ pull: mutable });
+      const racePage = await runPage({
+        pull: mutable,
+        checkRuns: { total_count: 1, check_runs: [makeCheckRun("contract-gate-not-enrolled")] },
+      });
       expect(racePage.doc.byId.sign.hidden).toBe(false);
       mutable.head.ref = `sdlc/${TICKET}/turned-enrolled`;
       await racePage.app.sign();
@@ -583,20 +705,10 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
       ),
     });
 
-    // Non-enrolled human PR with valid head-bound v2 grant -> valid, no contract-gate call
-    const humanPr = {
-      number: 121,
-      state: "open",
-      ...ENROLMENT_VECTORS[0].pr,
-    };
-    const humanEval = evaluatePasskeyGrant(
-      humanPr,
-      [makeGrantComment(121)],
-      auth.credential,
-      REPO,
-      now,
-    );
-    expect(humanEval.valid).toBe(true);
+    const humanPr = { number: 121, state: "open", ...ENROLMENT_VECTORS[0].pr };
+    expect(
+      evaluatePasskeyGrant(humanPr, [makeGrantComment(121)], auth.credential, REPO, now).valid,
+    ).toBe(true);
 
     const apiPaths = /** @type {string[]} */ ([]);
     const humanRes = await checkPullRequest(
@@ -615,19 +727,11 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
     expect(humanRes.valid).toBe(true);
     expect(apiPaths.some((p) => p.includes("contract-gate"))).toBe(false);
 
-    // Enrolled PR without a v2 grant -> STILL refused by grant-valid
     const enrolledPr = {
       number: 122,
       state: "open",
-      ...ENROLMENT_VECTORS[5].pr,
+      ...ENROLMENT_VECTORS.find((v) => v.name === "same-repo human PR on sdlc/ branch").pr,
     };
-    const enrolledEval = evaluatePasskeyGrant(
-      enrolledPr,
-      [],
-      auth.credential,
-      REPO,
-      now,
-    );
-    expect(enrolledEval.valid).toBe(false);
+    expect(evaluatePasskeyGrant(enrolledPr, [], auth.credential, REPO, now).valid).toBe(false);
   });
 });

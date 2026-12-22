@@ -274,7 +274,7 @@ export async function runContractGate(context, deps = {}) {
           status: "fail",
           message:
             enrollment.reason === "fork-sdlc-branch"
-              ? `fork PR head branch '${live.head?.ref ?? ""}' cannot use sdlc/ prefix`
+              ? "fork PR head branch cannot use sdlc/ prefix"
               : "fork PR authored by sdlc app is refused",
         },
       ],

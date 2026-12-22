@@ -203,13 +203,13 @@ describe("round-3 review fixes", () => {
         state: "open",
         draft: false,
         body: `Ticket: [${TICKET}](https://linear.app/issue/${TICKET})`,
-        head: { sha: HEAD, ref: `sdlc/${TICKET}/fix` },
+        head: { sha: HEAD, ref: `sdlc/${TICKET}/fix`, repo: { full_name: REPO } },
         base: { ref: "main", repo: { full_name: REPO, default_branch: "main" } },
         ...overrides,
       });
       const baseCheckRun = (overrides = {}) => ({
         id: 2,
-        name: "contract-gate",
+        name: "contract-gate-enrolled",
         app: { slug: "github-actions" },
         head_sha: HEAD,
         status: "completed",
@@ -227,6 +227,7 @@ describe("round-3 review fixes", () => {
         conclusion: "success",
         head_branch: "main",
         head_sha: HEAD,
+        created_at: "2026-12-21T12:00:00Z",
         repository: { full_name: REPO },
         pull_requests: [{ number: 98, head: { sha: HEAD } }],
         ...overrides,
@@ -246,6 +247,7 @@ describe("round-3 review fixes", () => {
           if (String(url).includes(`/commits/${HEAD}`))
             return jsonRes({ sha: HEAD, commit: { message: commitMsg } });
           if (String(url).includes("/actions/runs/")) return jsonRes(wfRun);
+          if (String(url).includes("/timeline")) return jsonRes([]);
           throw new Error(`unexpected ${url}`);
         });
         await app.start();
@@ -255,7 +257,7 @@ describe("round-3 review fixes", () => {
       // Valid case: offers signing and displays ticket
       const good = await runCase();
       expect(good.doc.byId.sign.hidden).toBe(false);
-      expect(good.urls.some((u) => u.includes("check_name=contract-gate"))).toBe(true);
+      expect(good.urls.some((u) => u.includes("check_name=contract-gate-enrolled"))).toBe(true);
       expect(good.doc.byId.list.children[0].textContent).toContain(TICKET);
 
       // MUST-2: stale success #1 + newer failure #2 -> MUST refuse signing

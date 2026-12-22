@@ -1,17 +1,21 @@
 diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
-index 05c1a2c..974d159 100644
+index 05c1a2c..13023c2 100644
 --- a/grant-page-src/grant.js
 +++ b/grant-page-src/grant.js
-@@ -5,6 +5,34 @@ import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './ch
+@@ -5,6 +5,38 @@ import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './ch
  import { createContractApp } from '../relay/contract-page.js';
  
  export const MAX_ENTRIES = 10;
 +export const SDLC_APP_LOGIN = 'agent-sdlc-tools[bot]';
 +export const SDLC_BRANCH_PREFIX = 'sdlc/';
 +export const NOT_ENROLLED_SUMMARY = 'not enrolled';
++export const CONTRACT_GATE_ENROLLED_CHECK = 'contract-gate-enrolled';
++export const CONTRACT_GATE_NOT_ENROLLED_CHECK = 'contract-gate-not-enrolled';
++
++const FRESHNESS_EVENTS = new Set(['head_ref_force_pushed', 'base_ref_changed', 'renamed', 'head_ref_deleted', 'head_ref_restored']);
 +
 +function normalizeBotLogin(login) {
-+  return login.replace(/\[bot\]$/, '');
++  return login.replace(/\[bot\]$/i, '').toLowerCase();
 +}
 +
 +function isAppAuthor(author, appLogin = SDLC_APP_LOGIN) {
@@ -19,7 +23,7 @@ index 05c1a2c..974d159 100644
 +  if (normalizeBotLogin(author.login) !== normalizeBotLogin(appLogin)) return false;
 +  if (author.__typename !== undefined) return author.__typename === 'Bot';
 +  if (author.type !== undefined) return author.type === 'Bot';
-+  return author.login === appLogin;
++  return author.login.toLowerCase() === appLogin.toLowerCase();
 +}
 +
 +export function classifyEnrollment(pr) {
@@ -28,7 +32,7 @@ index 05c1a2c..974d159 100644
 +  const isApp = isAppAuthor(pr?.user, SDLC_APP_LOGIN);
 +  const baseRepo = typeof pr?.base?.repo?.full_name === 'string' ? pr.base.repo.full_name : '';
 +  const headRepo = typeof pr?.head?.repo?.full_name === 'string' ? pr.head.repo.full_name : '';
-+  const isFork = pr?.head?.repo === null || (headRepo !== '' && baseRepo !== '' && headRepo.toLowerCase() !== baseRepo.toLowerCase());
++  const isFork = headRepo === '' || baseRepo === '' || headRepo.toLowerCase() !== baseRepo.toLowerCase();
 +  if (isSdlcBranch && isFork) return { enrolled: true, reason: 'fork-sdlc-branch', isFork: true };
 +  if (isApp) return { enrolled: true, reason: 'app-author', isFork };
 +  if (isSdlcBranch) return { enrolled: true, reason: 'sdlc-branch', isFork: false };
@@ -37,7 +41,7 @@ index 05c1a2c..974d159 100644
  // Less than the verifier's 24h cap so a few minutes of clock skew cannot trip exp_too_far.
  export const EXP_MS = 23 * 60 * 60 * 1000;
  const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-@@ -98,6 +126,104 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -98,6 +130,130 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      return pull;
    }
  
@@ -61,6 +65,7 @@ index 05c1a2c..974d159 100644
 +
 +  async function verifyContractGateAndTicket(ref, pull, sha) {
 +    const enrollment = classifyEnrollment(pull);
++    const expectedCheck = enrollment.enrolled ? CONTRACT_GATE_ENROLLED_CHECK : CONTRACT_GATE_NOT_ENROLLED_CHECK;
 +    const out = { checks: [], checksError: false, ticket: '', enrolled: enrollment.enrolled, notEnrolled: !enrollment.enrolled, refused: '' };
 +    const defaultBranch = typeof pull?.base?.repo?.default_branch === 'string' ? pull.base.repo.default_branch : '';
 +    if (!defaultBranch) { out.refused = 'Repository default branch missing.'; return out; }
@@ -72,13 +77,19 @@ index 05c1a2c..974d159 100644
 +      return out;
 +    }
 +    try {
++      let commitDateMs = 0;
 +      if (enrollment.enrolled) {
 +        const commit = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${sha}`);
 +        const tRes = parseStrictTicket(pull, commit?.commit?.message);
 +        if (!tRes.ok) { out.refused = tRes.reason; return out; }
 +        out.ticket = tRes.ticket;
++        const rawCommitDate = commit?.commit?.committer?.date;
++        if (typeof rawCommitDate === 'string') {
++          const parsed = Date.parse(rawCommitDate);
++          if (Number.isFinite(parsed)) commitDateMs = parsed;
++        }
 +      }
-+      const runs = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${sha}/check-runs?check_name=contract-gate&per_page=100`);
++      const runs = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(expectedCheck)}&per_page=100`);
 +      const allRuns = Array.isArray(runs?.check_runs) ? runs.check_runs : [];
 +      out.checks = allRuns.map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion ?? r?.status ?? 'unknown') }));
 +      if (Number(runs?.total_count ?? allRuns.length) > allRuns.length) {
@@ -86,25 +97,25 @@ index 05c1a2c..974d159 100644
 +        return out;
 +      }
 +      const candidates = allRuns
-+        .filter(r => r?.name === 'contract-gate' && r?.app?.slug === 'github-actions' && r?.head_sha === sha)
++        .filter(r => r?.name === expectedCheck && r?.app?.slug === 'github-actions' && r?.head_sha === sha)
 +        .sort((a, b) => {
 +          const ta = Date.parse(a?.completed_at || a?.started_at || '') || 0;
 +          const tb = Date.parse(b?.completed_at || b?.started_at || '') || 0;
 +          if (tb !== ta) return tb - ta;
 +          return Number(b?.id ?? 0) - Number(a?.id ?? 0);
 +        });
-+      if (!candidates.length) { out.refused = 'Trusted contract-gate check missing for this head.'; return out; }
++      if (!candidates.length) { out.refused = `Trusted ${expectedCheck} check missing for this head.`; return out; }
 +      const latest = candidates[0];
 +      if (latest?.status !== 'completed' || latest?.conclusion !== 'success') {
-+        out.refused = 'Latest contract-gate check is not completed/success.';
++        out.refused = `Latest ${expectedCheck} check is not completed/success.`;
 +        return out;
 +      }
 +      let detailsUrl;
-+      try { detailsUrl = new URL(String(latest?.details_url ?? '')); } catch { out.refused = 'Invalid contract-gate details URL.'; return out; }
++      try { detailsUrl = new URL(String(latest?.details_url ?? '')); } catch { out.refused = `Invalid ${expectedCheck} details URL.`; return out; }
 +      const escapedRepo = ref.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 +      const runMatch = new RegExp(`^/${escapedRepo}/actions/runs/(\\d+)(?:/|$)`).exec(detailsUrl.pathname);
 +      if (detailsUrl.protocol !== 'https:' || detailsUrl.hostname !== 'github.com' || !runMatch) {
-+        out.refused = 'contract-gate details URL is not bound to this repository.';
++        out.refused = `${expectedCheck} details URL is not bound to this repository.`;
 +        return out;
 +      }
 +      const wfRun = await getJson(`${cfg.apiBase}/repos/${ref.repo}/actions/runs/${runMatch[1]}`);
@@ -119,22 +130,41 @@ index 05c1a2c..974d159 100644
 +        // Fails closed if GitHub returns pull_requests: [] for a pull_request_target run with mismatched head_sha.
 +        (!boundToPr && wfRun?.head_sha !== sha)
 +      ) {
-+        out.refused = 'contract-gate workflow run failed trust or PR/head binding checks.';
++        out.refused = `${expectedCheck} workflow run failed trust or PR/head binding checks.`;
 +        return out;
 +      }
-+      const gateOutput = latest?.output && typeof latest.output === 'object' ? latest.output : null;
-+      const gateSummary = typeof gateOutput?.summary === 'string' ? gateOutput.summary.trim().toLowerCase() : '';
-+      if (!enrollment.enrolled && gateSummary && !gateSummary.includes(NOT_ENROLLED_SUMMARY)) {
-+        out.refused = 'Enrolment mismatch: PR is not enrolled, but contract-gate summary disagrees.';
++      const runTs = Date.parse(wfRun?.created_at || latest?.started_at || latest?.completed_at || '');
++      if (commitDateMs > 0 && Number.isFinite(runTs) && runTs < commitDateMs) {
++        out.refused = `${expectedCheck} workflow run predates the head commit.`;
 +        return out;
 +      }
-+      if (enrollment.enrolled && gateSummary.includes(NOT_ENROLLED_SUMMARY)) {
-+        out.refused = 'Enrolment mismatch: PR is enrolled, but contract-gate reported not enrolled.';
-+        return out;
++      let timeline;
++      try {
++        timeline = await getJson(`${cfg.apiBase}/repos/${ref.repo}/issues/${ref.pr}/timeline?per_page=100`);
++      } catch (err) {
++        if (!/HTTP 404/.test(String(err?.message ?? ''))) {
++          out.refused = 'Could not verify PR timeline freshness.';
++          return out;
++        }
++      }
++      if (Array.isArray(timeline)) {
++        if (!Number.isFinite(runTs)) {
++          out.refused = `${expectedCheck} workflow run timestamp missing for freshness check.`;
++          return out;
++        }
++        for (const ev of timeline) {
++          if (FRESHNESS_EVENTS.has(ev?.event) && typeof ev?.created_at === 'string') {
++            const evTs = Date.parse(ev.created_at);
++            if (Number.isFinite(evTs) && evTs > runTs) {
++              out.refused = `${expectedCheck} workflow run predates the latest PR branch or head change.`;
++              return out;
++            }
++          }
++        }
 +      }
 +    } catch {
 +      out.checksError = true;
-+      out.refused = 'Could not verify trusted contract-gate check or head commit ticket.';
++      out.refused = `Could not verify trusted ${expectedCheck} check or head commit ticket.`;
 +    }
 +    return out;
 +  }
@@ -142,7 +172,7 @@ index 05c1a2c..974d159 100644
    async function loadItem(ref) {
      const item = { ...ref, title: '', sha: '', state: '', draft: false, checks: [], refused: null };
      if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
-@@ -111,10 +237,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -111,10 +267,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      else if (item.draft) item.refused = 'Pull request is a draft.';
      else if (!SHA40.test(item.sha)) item.refused = 'Head commit is not a valid sha.';
      if (SHA40.test(item.sha)) {
@@ -160,7 +190,7 @@ index 05c1a2c..974d159 100644
      }
      return item;
    }
-@@ -126,6 +255,16 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -126,6 +285,16 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        const card = el('section', undefined, it.refused ? 'pr refused' : 'pr');
        card.append(el('h2', it.title || '(no title)'));
        card.append(el('p', `${it.repo} #${it.pr}`, 'ref'));
@@ -177,7 +207,7 @@ index 05c1a2c..974d159 100644
        if (it.sha) card.append(el('p', it.sha, 'sha'));
        card.append(el('p', it.refused ? `REFUSED: ${it.refused}` : `State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
        const ul = el('ul', undefined, 'checks');
-@@ -188,7 +327,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -188,7 +357,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        for (const it of grantable) {
          let pull;
          try { pull = await fetchHead(it); } catch { changed = true; continue; }

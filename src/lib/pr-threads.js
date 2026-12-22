@@ -4,11 +4,11 @@ import { APP_LOGIN } from './attest.js'
 import { findMarkedComment } from './coderabbit-tag.js'
 import { GitHubError } from './github.js'
 
-/** Normalize bot login by stripping GitHub's REST "[bot]" suffix.
+/** Normalize bot login by stripping GitHub's REST "[bot]" suffix and lowercasing.
  * @param {string} login
  */
 export function normalizeBotLogin(login) {
-  return login.replace(/\[bot\]$/, '')
+  return login.replace(/\[bot\]$/i, '').toLowerCase()
 }
 
 /** GraphQL omits "[bot]" on Bot logins; require __typename === "Bot" when present (or type === "Bot" on REST).
@@ -20,7 +20,7 @@ export function isAppAuthor(author, appLogin = APP_LOGIN) {
   if (normalizeBotLogin(author.login) !== normalizeBotLogin(appLogin)) return false
   if (author.__typename !== undefined) return author.__typename === 'Bot'
   if (author.type !== undefined) return author.type === 'Bot'
-  return author.login === appLogin
+  return author.login.toLowerCase() === appLogin.toLowerCase()
 }
 
 /** Hidden retry key scoped to canonical thread and exact UTF-8 body, never caller IDs.

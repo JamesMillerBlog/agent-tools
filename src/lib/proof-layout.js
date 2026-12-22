@@ -149,16 +149,26 @@ function isRecordUrl(url, repo) {
   );
 }
 
-/** One short plain title for the artifact tab. @param {any} record */
+/** One short plain title for the artifact tab (gh pr-artifact rules: [A-Za-z0-9 ._-],
+ * alphanumeric edges, <= 64 chars, requirement ID first). @param {any} record */
 export function artifactName(record) {
-  const id = record.requirement.id;
+  const id = String(record.requirement.id);
+  const maxWords = 64 - id.length - 1;
+  if (maxWords <= 0) return id.slice(0, 64).replace(/[^A-Za-z0-9]+$/, "");
   const words = String(record.requirement.text)
-    .replace(/[^A-Za-z0-9 ,.:-]+/g, " ")
+    .replace(/[^A-Za-z0-9 ._-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/[.,:\s-]+$/, "");
-  const cut = words.length > 60 ? words.slice(0, 60).replace(/\s+\S*$/, "") : words;
-  return `${id} ${cut}`.trim();
+    .replace(/^[^A-Za-z0-9]+/, "")
+    .replace(/[^A-Za-z0-9]+$/, "");
+  if (!words) return id;
+  let cut = words;
+  if (cut.length > maxWords) {
+    const sliced = cut.slice(0, maxWords);
+    cut = cut[maxWords] === " " ? sliced : sliced.replace(/\s+\S*$/, "");
+    cut = cut.replace(/[^A-Za-z0-9]+$/, "");
+  }
+  return cut ? `${id} ${cut}` : id;
 }
 /** @param {string} text */
 const fenced = (text) => {

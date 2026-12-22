@@ -194,10 +194,38 @@ describe("generated artifact: 7 parts, verdict first", () => {
     expect(hostile).toContain("![shot.png](./shot.png)");
     expect(hostile).toContain("[run.mp4](./run.mp4)");
   });
-  it("artifact name is the REQ id plus a short plain title", () => {
-    expect(artifactName(record())).toBe("REQ-PROOF-8 The layout is enforced by tools, never by convention");
-    expect(artifactName(record({ requirement: { id: "REQ-A-1", text: "x".repeat(200) } })).length).toBeLessThanOrEqual(80);
-    expect(artifactName(record({ requirement: { id: "REQ-A-1", text: "<b>hi</b> `rm`; $(x)" } }))).toMatch(/^REQ-A-1 [A-Za-z0-9 ,.:-]+$/);
+  it("artifact name is the REQ id plus a short plain title accepted by gh pr-artifact", () => {
+    const valid = (/** @type {string} */ n) =>
+      n.length <= 64 && /^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$/.test(n);
+    const q = String.fromCharCode(34);
+    const name = artifactName(record());
+    expect(name).toBe("REQ-PROOF-8 The layout is enforced by tools never by convention");
+    expect(valid(name)).toBe(true);
+    const texts = [
+      "validateContext accepts a well-formed contract block, and rejects extra keys, a ticket mismatch, a bad hash",
+      `x < y && ${q}quoted${q} \`tick\` $(cmd) <script>`,
+      "a".repeat(300),
+      "comma, colon: semi; slash/ back",
+      "   ...   ",
+      "Fix: end-to-end (recipe create) wiring; done.",
+      "---!!!---",
+      "word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11",
+    ];
+    for (const text of texts) {
+      const n = artifactName(record({ requirement: { id: "REQ-PCC-1", text } }));
+      expect(valid(n), JSON.stringify(n)).toBe(true);
+      expect(n.startsWith("REQ-PCC-1")).toBe(true);
+    }
+    const longWords = artifactName(
+      record({
+        requirement: {
+          id: "REQ-PCC-1",
+          text: "alpha bravo charlie delta echo foxtrot golf hotel india juliet",
+        },
+      }),
+    );
+    expect(valid(longWords)).toBe(true);
+    expect(longWords).toBe("REQ-PCC-1 alpha bravo charlie delta echo foxtrot golf hotel");
   });
 });
 

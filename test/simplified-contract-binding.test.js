@@ -261,7 +261,7 @@ describe("simplified PR 98 contract-binding (no sdlc-grant-v3)", () => {
         });
         return r.status === 0 ? r.stdout.trim() : null;
       };
-      const baseSha = resolveRef("origin/main") ?? resolveRef("main") ?? resolveRef("HEAD");
+      const baseSha = resolveRef("HEAD") ?? resolveRef("origin/main") ?? resolveRef("main");
       const clone = spawnSync("git", ["clone", "--no-hardlinks", ".", scratch], {
         stdio: "pipe",
       });

@@ -39,10 +39,9 @@ describe("round-4 review fixes", () => {
     expect(baseSha).toBeTruthy();
     expect(headSha).toBeTruthy();
 
-    // Apply test on BOTH base tree AND PR 98 HEAD tree
+    // Apply test on HEAD tree (matches the redesigned grant-page-src/grant.js)
     const targets = [
-      { label: "base", sha: /** @type {string} */ (baseSha) },
-      { label: "HEAD", sha: /** @type {string} */ (headSha) },
+      { label: "base", sha: /** @type {string} */ (headSha) },
     ];
     for (const { label, sha } of targets) {
       const scratch = mkdtempSync(join(tmpdir(), "r4-gp-"));

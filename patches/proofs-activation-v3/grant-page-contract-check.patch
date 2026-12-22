@@ -1,5 +1,5 @@
 diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
-index 05c1a2c..58d7351 100644
+index aa431eb..e9a3c78 100644
 --- a/grant-page-src/grant.js
 +++ b/grant-page-src/grant.js
 @@ -5,6 +5,39 @@ import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './ch
@@ -42,7 +42,7 @@ index 05c1a2c..58d7351 100644
  // Less than the verifier's 24h cap so a few minutes of clock skew cannot trip exp_too_far.
  export const EXP_MS = 23 * 60 * 60 * 1000;
  const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-@@ -98,6 +131,141 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -138,6 +171,141 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      return pull;
    }
  
@@ -182,15 +182,15 @@ index 05c1a2c..58d7351 100644
 +  }
 +
    async function loadItem(ref) {
-     const item = { ...ref, title: '', sha: '', state: '', draft: false, checks: [], refused: null };
+     const item = { ...ref, title: '', url: safePrUrl(ref.repo, ref.pr), sha: '', state: '', draft: false, checks: [], refused: null };
      if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
-@@ -111,10 +279,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -152,10 +320,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      else if (item.draft) item.refused = 'Pull request is a draft.';
      else if (!SHA40.test(item.sha)) item.refused = 'Head commit is not a valid sha.';
      if (SHA40.test(item.sha)) {
 -      try {
 -        const runs = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${item.sha}/check-runs?per_page=100`);
--        item.checks = (Array.isArray(runs?.check_runs) ? runs.check_runs : []).map(r => ({ name: String(r?.name ?? ''), result: String(r?.conclusion ?? r?.status ?? 'unknown') }));
+-        item.checks = latestCheckRuns(runs?.check_runs);
 -      } catch { item.checksError = true; }
 +      const checkRes = await verifyContractGateAndTicket(ref, pull, item.sha);
 +      item.checks = checkRes.checks;
@@ -202,10 +202,10 @@ index 05c1a2c..58d7351 100644
      }
      return item;
    }
-@@ -126,6 +297,16 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
-       const card = el('section', undefined, it.refused ? 'pr refused' : 'pr');
-       card.append(el('h2', it.title || '(no title)'));
-       card.append(el('p', `${it.repo} #${it.pr}`, 'ref'));
+@@ -173,6 +344,16 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+       link.setAttribute('rel', 'noopener noreferrer');
+       refLine.append(link);
+       card.append(refLine);
 +      if (it.ticket) {
 +        const tp = el('p', undefined, 'ticket');
 +        const link = el('a', it.ticket);
@@ -219,7 +219,7 @@ index 05c1a2c..58d7351 100644
        if (it.sha) card.append(el('p', it.sha, 'sha'));
        card.append(el('p', it.refused ? `REFUSED: ${it.refused}` : `State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
        const ul = el('ul', undefined, 'checks');
-@@ -188,7 +369,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -235,7 +416,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        for (const it of grantable) {
          let pull;
          try { pull = await fetchHead(it); } catch { changed = true; continue; }

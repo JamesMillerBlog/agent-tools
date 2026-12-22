@@ -1366,3 +1366,86 @@ test("REQ-GVP-2 merge grant page shows only the newest run per check name includ
     ],
   );
 });
+
+test("REQ-GVP-1 rejects already_granted without valid future exp and handles needs_exception_grant / contract_gate_failed", async () => {
+  const { createApp } = await import("../grant-page-src/grant.js");
+  const repo = "JamesMillerBlog/agent-tools";
+  const sha = "4".repeat(40);
+  const nowMs = Date.parse("2026-12-22T15:00:00Z");
+
+  for (const statusPayload of [
+    { state: "already_granted", headSha: sha, grantedAt: "2026-12-22T14:30:00Z" },
+    { state: "already_granted", headSha: sha, grantedAt: "2026-12-22T14:30:00Z", exp: "" },
+    { state: "already_granted", headSha: sha, grantedAt: "2026-12-22T14:30:00Z", exp: "not-a-date" },
+    { state: "already_granted", headSha: sha, grantedAt: "2026-12-22T14:30:00Z", exp: "2026-12-22T14:59:59Z" },
+    { state: "needs_exception_grant", headSha: sha, exceptionPaths: ["bin/merge-pr.mjs"] },
+    { state: "contract_gate_failed", headSha: sha, reason: "contract_gate_failed" },
+  ]) {
+    const doc = makeFakeDoc();
+    const app = createApp({
+      document: doc,
+      now: () => nowMs,
+      config: {
+        origin,
+        rpId: "grant.jamesmiller.blog",
+        allowedRepos: [repo],
+        apiBase: "/api/github",
+        relayUrl: "",
+      },
+      location: { origin, search: `?pr=${encodeURIComponent(`${repo}#50`)}`, hash: "" },
+      credentials: { get: async () => { throw new Error("unused"); } },
+      fetch: async (url) => {
+        if (url.endsWith("/pulls/50")) {
+          return {
+            ok: true,
+            json: async () => ({ title: "Security edge case PR", state: "open", draft: false, head: { sha } }),
+          };
+        }
+        if (url.endsWith("/pulls/50/grant-status")) {
+          return { ok: true, json: async () => statusPayload };
+        }
+        return { ok: true, json: async () => ({ check_runs: [] }) };
+      },
+    });
+    await app.start();
+    const card = doc.byId.list.children[0];
+    assert.ok(
+      !card.className.split(/\s+/).includes("already-granted"),
+      `must not mark already-granted for ${JSON.stringify(statusPayload)}`,
+    );
+    assert.doesNotMatch(
+      card.textContent,
+      /Already granted/i,
+      `must not display Already granted for ${JSON.stringify(statusPayload)}`,
+    );
+    assert.equal(doc.byId.sign.hidden, false);
+    if (statusPayload.state === "needs_exception_grant") {
+      assert.match(card.textContent, /exception grant/i);
+    } else if (statusPayload.state === "contract_gate_failed") {
+      assert.match(card.textContent, /contract gate/i);
+    }
+  }
+});
+
+test("REQ-GVP-2 falls back from empty completed_at to started_at", async () => {
+  const { latestCheckRuns } = await import("../grant-page-src/grant.js");
+  const runs = latestCheckRuns([
+    {
+      id: 1,
+      name: "sdlc / grant-valid",
+      status: "completed",
+      conclusion: "failure",
+      completed_at: "2026-12-22T10:00:00Z",
+      started_at: "2026-12-22T09:59:00Z",
+    },
+    {
+      id: 2,
+      name: "sdlc / grant-valid",
+      status: "in_progress",
+      conclusion: "",
+      completed_at: "",
+      started_at: "2026-12-22T10:05:00Z",
+    },
+  ]);
+  assert.deepEqual(runs, [{ name: "sdlc / grant-valid", result: "in_progress" }]);
+});

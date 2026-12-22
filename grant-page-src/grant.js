@@ -89,7 +89,7 @@ function safePrUrl(repo, pr, htmlUrl) {
 }
 
 function checkRunTime(r) {
-  const t = Date.parse(r?.completed_at ?? r?.started_at ?? '');
+  const t = Date.parse(r?.completed_at || r?.started_at || '');
   return Number.isFinite(t) ? t : null;
 }
 
@@ -182,18 +182,27 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
       const data = await getJson(`${cfg.apiBase}/repos/${ref.repo}/pulls/${ref.pr}/grant-status`);
       if (data?.state === 'already_granted') {
         const shaOk = typeof data.headSha === 'string' && SHA40.test(data.headSha) && data.headSha === expectedSha;
-        const expMs = data.exp ? Date.parse(data.exp) : null;
-        const expOk = expMs === null || (Number.isFinite(expMs) && expMs > now());
+        const expMs = typeof data.exp === 'string' && data.exp.length > 0 ? Date.parse(data.exp) : NaN;
+        const expOk = Number.isFinite(expMs) && expMs > now();
         if (shaOk && expOk) {
           return {
             state: 'already_granted',
             headSha: data.headSha,
             grantedAt: typeof data.grantedAt === 'string' ? data.grantedAt : '',
-            exp: typeof data.exp === 'string' ? data.exp : '',
+            exp: data.exp,
             author: typeof data.author === 'string' ? data.author : '',
           };
         }
         return { state: 'not_granted' };
+      }
+      if (data?.state === 'needs_exception_grant') {
+        const exceptionPaths = Array.isArray(data.exceptionPaths)
+          ? data.exceptionPaths.filter(p => typeof p === 'string' && p.length > 0).slice(0, 64)
+          : [];
+        return { state: 'needs_exception_grant', exceptionPaths };
+      }
+      if (data?.state === 'contract_gate_failed') {
+        return { state: 'contract_gate_failed' };
       }
       if (data?.state === 'stale_head' && typeof data.grantedHeadSha === 'string' && SHA40.test(data.grantedHeadSha)) {
         return { state: 'stale_head', grantedHeadSha: data.grantedHeadSha };
@@ -254,6 +263,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
         let detail = parts.join(' — ');
         if (it.grantStatus.author) detail += ` (posted by ${it.grantStatus.author}; signature is authority)`;
         card.append(el('p', detail, 'state grant-already-detail'));
+      } else if (gs === 'needs_exception_grant') {
+        card.append(el('span', 'Waiting', 'grant-badge waiting-badge'));
+        const list = it.grantStatus.exceptionPaths?.length ? ` (${it.grantStatus.exceptionPaths.join(', ')})` : '';
+        card.append(el('p', `Passkey grant present, but a separate exception grant (sdlc-grant-exception-v1) is required${list}. Waiting.`, 'state'));
+      } else if (gs === 'contract_gate_failed') {
+        card.append(el('span', 'Waiting', 'grant-badge waiting-badge'));
+        card.append(el('p', 'Passkey grant present, but contract gate (contract-gate-enrolled) is not passing on the current head. Waiting.', 'state'));
       } else if (gs === 'stale_head') {
         card.append(el('span', 'Waiting', 'grant-badge waiting-badge'));
         card.append(el('p', `Grant for older head ${it.grantStatus.grantedHeadSha.slice(0, 7)} is void (current head is ${it.sha.slice(0, 7)}). Waiting for grant.`, 'state'));

@@ -1,6 +1,6 @@
 # JAM-373 Design: Waiting (`in_progress`) State for `sdlc / grant-valid` & Already-Granted Display
 
-**Status:** Design revision 2 (addresses all 6 MUST and 6 NICE findings from PR #122 review at `6392dd0`; awaiting re-review before build)
+**Status:** Design revision 3 (expired grants now complete as `failure` with `code: 'expired'`; **no build step is blocked on a live experiment**; awaiting re-review)
 **Ticket:** JAM-373
 **Repositories:** `JamesMillerBlog/agent-tools` (`main`) and `JamesMillerBlog/blog` (`main`)
 **Required check name (MUST NOT CHANGE):** `sdlc / grant-valid` (GitHub Actions app `integration_id: 15368`)
@@ -109,7 +109,7 @@ On `JamesMillerBlog/agent-tools` PR #121 (head `bcaaa706e6bc765521fba7c3ab7a5396
 **Historical caution (`patches/grant-job/README.md`, 2026-12-21 & `docs/pr-blocked-investigation.md`):**
 - On 2026-12-21, PR #69 had an API-created synthetic `sdlc / grant-valid` check run appended into the `pr-artifacts` Actions suite after suite completion. GraphQL reported rollup `SUCCESS`, yet GitHub's merge box reported `mergeStateStatus=BLOCKED` with `sdlc / grant-valid: Expected`. The root cause of that GitHub merge-box discrepancy was **unproven**.
 - On PR #61, two failed `sdlc / gate` runs in separate suites blocked merge despite a third passing suite.
-- Therefore, **designing Option A requires mandatory live throwaway-PR acceptance** (no merge) verifying both `in_progress` → `CLEAN` (after `success`) **and** `completed/success` → new `in_progress` → `BLOCKED` (MUST-3) before building/rolling out to `blog`.
+- Therefore, **after build**, rollout still includes throwaway-PR acceptance (no merge) verifying `in_progress` → `CLEAN` (after `success`) before rolling out to `blog`. **No build step is blocked on a pre-build experiment** (see Decision 2 record in §3).
 
 ### GitHub Docs References
 
@@ -155,7 +155,7 @@ On `JamesMillerBlog/agent-tools` PR #121 (head `bcaaa706e6bc765521fba7c3ab7a5396
 | `pull_request_target` needed? | **No** (`workflow_run` + `issue_comment` + `schedule`) | No | No | No |
 | Re-run on grant comment (`created`/`edited`/`deleted`)? | **Yes** (matches both `comment.body` and `changes.body.from`) | Yes | Needs external cancel/poll | Yes |
 | New head SHA after success | **Resets to `in_progress`** (Decision 1: waiting) | Resets to `pending` | Resets on new run | Unsafe |
-| Expiry (`exp`) before merge | **Decision 2:** `POST` new `in_progress` run (fallback: `completed/failure` `expired`) **AND** `bin/merge-pr.mjs` re-verifies `exp > now` inside `doMerge()` even when `CLEAN` | Same | Same | Unsafe |
+| Expiry (`exp`) before merge | **Decision 2:** `POST` `completed/failure` (`code: 'expired'`) **AND** `bin/merge-pr.mjs` re-verifies `exp > now` inside `doMerge()` even when `CLEAN` | Same | Same | Unsafe |
 | Races / concurrency | Explicit re-read before mutation + precedence rule (MUST-4) | POST appends new status | High contention | Unsafe |
 | Stale success on old head | Check runs attach to commit SHA; old head's `success` never applies to new head | Same | Same | Unsafe |
 | Runner cost / timeouts | **Low** (job exits in ~10s leaving check run `in_progress`) | Low | **Unacceptable** (6h max, billed idle) | Low |
@@ -180,7 +180,8 @@ stateDiagram-v2
     Pending --> Evaluating: issue_comment / workflow_run / cron
     Pending --> Pending: New head SHA (old SHA stays untouched)
     Success --> Pending: New head SHA pushed (evaluated on new SHA)
-    Success --> Pending: Grant expired before merge (POST new in_progress; fallback Failure code=expired — Decision 2 / MUST-3)
+    Success --> Failure: Grant expired before merge (POST completed/failure code=expired — Decision 2)
+    Failure --> Success: New valid grant comment posted (POST new completed/success)
     Failure --> Evaluating: New grant comment posted/edited/deleted or cron
     Failure --> Pending: New head SHA pushed (if no bad grant candidates for new head)
 ```
@@ -195,8 +196,10 @@ Today `evaluatePasskeyGrant()` returns `{ valid: false, reason: 'no current-head
    - **Recommended / locked (Decision 1):** Treat as `state: 'pending'`, `title: 'Waiting for grant'`, `summary: 'Waiting for grant: PR changed since grant for older head <old7>.'` (fail-closed: still blocks merge).
    - *Trade-off noted:* A wrong-SHA grant explicitly posted *after* a new commit looks identical to a normal `synchronize` waiting state rather than flagging `sha_mismatch` as `failure`. Still blocks merge.
 4. **Expired grant (`expired`) with no newer valid grant:**
-   - **Decision 2 (locked with fallback):** Treat as `state: 'pending'`, `code: 'expired'`, `title: 'Waiting for grant'`, `summary: 'Waiting for grant: previous grant expired at <exp>.'` — **using `POST` (not `PATCH`)** when flipping from `completed/success`.
-   - **Fallback (MUST-3):** If the mandatory live throwaway-PR experiment shows that an older `completed/success` + newer `in_progress` on the same SHA still reports `mergeStateStatus === 'CLEAN'`, switch expiry transition to **`POST` `status: 'completed', conclusion: 'failure'`, `code: 'expired'`**.
+   - **Decision 2 (locked):** Treat as `state: 'invalid'`, `conclusion: 'failure'`, `code: 'expired'`, `title: 'Grant expired'`, `summary: 'Passkey grant expired at <exp>. Approve again on the grant page.'`
+   - When the existing run is `completed/success` (or no run exists), **POST** a new `completed/failure` run; when the existing run is `in_progress`, **PATCH** it to `completed/failure`.
+   - When a **new valid grant** is posted later, `issue_comment` triggers `grant-valid.yml`, which **POSTs** a new `completed/success` check run on the same SHA (a `completed` run is terminal and cannot be `PATCH`ed).
+   - **No `completed` → `in_progress` transition is ever used after success.** `in_progress` is strictly reserved for (a) no grant comment exists yet, and (b) only an older-head grant exists (Decision 1).
 5. **Real errors** (`bad_signature`, `malformed`, `credential_id_mismatch`, `origin_mismatch`, `challenge_mismatch`, `rpid_hash_mismatch`, `user_not_present`, `user_not_verified`, `repo_mismatch`, `pr_mismatch`, `exp_too_far`, `duplicate_entries`, `unsorted_entries`, `input_too_large`, `too_many_entries`, `ambiguous_head`, `credential_unavailable`, `api_error`, `verification_limit`) → `state: 'invalid'`, `conclusion: 'failure'` with exact structured reason code.
 
 ### Junk-Comment DoS Protection (MUST-5)
@@ -213,24 +216,24 @@ In current `bin/grant-valid.mjs:33, 70-79`, comments are sorted newest-first and
 
 ### Check-Run Lifecycle & Concurrency Race Mitigation (MUST-3, MUST-4, NICE-2)
 
-GitHub's Checks API treats `completed` check runs as **terminal**: you can `PATCH` an `in_progress` run to `completed`, or update an `in_progress` run's output, but transitioning `completed` → `in_progress` **MUST use `POST`** to create a new check run on the same SHA.
+GitHub's Checks API treats `completed` check runs as **terminal**: you can `PATCH` an `in_progress` run to `completed` (or update its output), but you cannot `PATCH` a `completed` run back to `in_progress` or re-open it — any transition out of `completed` **MUST use `POST`**. Under Decision 2, we **never** transition `completed/success` back to `in_progress`: expiry completes as `completed/failure` (`code: 'expired'`), and a new valid grant later `POST`s a new `completed/success` run.
 
 **Operations table:**
 
 | Existing Latest Run (`app.id === 15368`) | New Computed State | API Operation |
 |---|---|---|
-| None | `pending` | `POST` `status: 'in_progress'`, `output: { title: 'Waiting for grant', summary }` |
+| None | `pending` (no grant or older-head grant only) | `POST` `status: 'in_progress'`, `output: { title: 'Waiting for grant', summary }` |
 | `in_progress` | `pending` | `PATCH` output only if summary changed; else no-op |
-| `completed/success` | `pending` (expiry — Decision 2) | **`POST`** new `status: 'in_progress'` (or `POST completed/failure` `code: 'expired'` under MUST-3 fallback) |
+| `completed/success` | `pending` (new head SHA only — never same SHA) | N/A (new head has no runs yet; `POST` `in_progress` on new SHA) |
 | `completed/failure` | `pending` (new head / cleared bad comment) | `POST` new `status: 'in_progress'` |
 | None | `valid` | `POST` `status: 'completed', conclusion: 'success'` |
 | `in_progress` | `valid` | `PATCH` to `status: 'completed', conclusion: 'success'` |
 | `completed/success` | `valid` | No-op |
-| `completed/failure` | `valid` | `POST` `status: 'completed', conclusion: 'success'` |
-| None | `invalid` | `POST` `status: 'completed', conclusion: 'failure'` |
-| `in_progress` | `invalid` | `PATCH` to `status: 'completed', conclusion: 'failure'` |
-| `completed/failure` | `invalid` | `POST` only if summary changed; else no-op |
-| `completed/success` | `invalid` | Re-read comments & `newestRun()` first; only `POST` failure if grant truly invalid/missing/expired |
+| `completed/failure` (`expired` or other) | `valid` (new valid grant posted) | **`POST`** new `status: 'completed', conclusion: 'success'` |
+| None | `invalid` (incl. `expired`) | `POST` `status: 'completed', conclusion: 'failure'` |
+| `in_progress` | `invalid` (incl. `expired`) | `PATCH` to `status: 'completed', conclusion: 'failure'` |
+| `completed/failure` | `invalid` (incl. `expired`) | `POST` only if summary changed; else no-op |
+| `completed/success` | `invalid` (incl. `expired`) | Re-read comments & `newestRun()` first; **`POST`** new `status: 'completed', conclusion: 'failure'` |
 
 **Concurrency (`pr-<n>` vs `sweep` — MUST-4):**
 Because `issue_comment` runs in slot `pr-<n>` while `schedule`/`workflow_run`/`workflow_dispatch` run in slot `sweep`, both can execute concurrently on the same PR:
@@ -239,25 +242,16 @@ Because `issue_comment` runs in slot `pr-<n>` while `schedule`/`workflow_run`/`w
 3. Prefer a single check-run mutation path keyed by `external_id: grant-valid:${number}:${sha}` so `bin/grant-valid.mjs` detects any unexpected competing run on the same SHA.
 4. **Crashed/cancelled workflow recovery (NICE-2):** If `grant-valid.yml` crashes or is cancelled after creating `in_progress`, the check remains `in_progress` (fail-closed, blocks merge) until the next 5-minute `schedule` sweep completes it.
 
-### MUST-3 Mandatory Live Throwaway-PR Experiment (BLOCKED — Required Before Build)
+### Decision Record (MUST-3): Why Expiry Uses `completed/failure` (`code: 'expired'`) Instead of Flipping Back to `in_progress`
 
-**Status as of 2026-12-22T11:55Z: BLOCKED (cannot be executed by worker without prohibited actions).**
+**Decision (Patricia / James, 2026-12-22): Skip the live `completed/success` → `in_progress` experiment. No build step is blocked on an experiment.**
 
-- **What must be proved live before build:** On a throwaway PR against `main` with ruleset `30002657` active and all other required checks green, verify what GitHub reports for GraphQL `mergeStateStatus` when commit SHA `X` has:
-  1. An **older** `completed / success` check run named `sdlc / grant-valid` (`app.id = 15368`), AND
-  2. A **newer** `in_progress` check run named `sdlc / grant-valid` (`app.id = 15368`) created via `POST /repos/.../check-runs`.
-  - If `mergeStateStatus === 'BLOCKED'`: Decision 2 (`POST in_progress` on expiry) is **confirmed**.
-  - If `mergeStateStatus === 'CLEAN'`: Decision 2 **fails closed rule** → must use the **fallback**: `POST completed / failure` with `code: 'expired'`.
-- **Why this worker could NOT run it now:**
-  - Ruleset `30002657` requires `sdlc / grant-valid` from **`integration_id: 15368` (GitHub Actions)**. Only a GitHub Actions workflow using `GITHUB_TOKEN` with `checks: write` can emit a check run with `app.id === 15368`.
-  - `agent-sdlc-tools` intentionally has **no `workflows` permission** and **no `checks: write` permission** (`docs/worker-token.md`), so a worker cannot push a throwaway workflow branch in `agent-tools` via `bin/push-from-container.sh` / `sdlc pr open`.
-  - Creating check runs with a personal token outside GitHub Actions is prohibited and would not match `integration_id: 15368`.
-- **Exact experiment for James / Patricia (admin) to run before build:**
-  1. On a throwaway branch in `JamesMillerBlog/agent-tools` (e.g., `sdlc/JAM-373/gv-check-experiment`, never merge), add a temporary workflow using `GITHUB_TOKEN` (`checks: write`) on `workflow_dispatch` that:
-     - Step 1: `POST /repos/.../check-runs` (`name: 'sdlc / grant-valid'`, `status: 'completed'`, `conclusion: 'success'`, `head_sha`). Record check run ID + timestamp + GraphQL `mergeStateStatus`.
-     - Step 2: `POST /repos/.../check-runs` (`name: 'sdlc / grant-valid'`, `status: 'in_progress'`, `head_sha`). Record check run ID + timestamp + GraphQL `mergeStateStatus`.
-     - Step 3 (optional cleanup): `PATCH` step 2 to `completed / failure`.
-  2. Delete the throwaway branch / close the PR without merging and record observed results with timestamps in this doc.
+- **Rationale:**
+  1. An expired passkey grant is a **real problem** (not normal "waiting for first grant"), so reporting `completed/failure` with `code: 'expired'` is clearer and accurate.
+  2. Avoiding any `completed/success` → `in_progress` transition on the same SHA eliminates the unproven GitHub Checks API semantics question (whether an older `completed/success` + newer `in_progress` stays `CLEAN` or turns `BLOCKED`).
+  3. It keeps `in_progress` strictly for **two cases**: (a) no grant exists yet, and (b) only an older-head grant exists (Decision 1).
+  4. When James approves again after expiry, `issue_comment` triggers `grant-valid.yml`, which **`POST`s** a new `completed/success` check run on the same SHA (matches the already-observed PR #121 behavior where a newer `completed/success` overrode an older `completed/failure` to produce `CLEAN`).
+  5. `bin/merge-pr.mjs` continues to run `verifiedGrantExists()` inside `doMerge()` right before `gh pr merge` even when `mergeStateStatus === 'CLEAN'` (MUST-2), closing the 5-minute cron window on expiry.
 
 ### Files to Change (Locked / Grant Code per JAM-374 vs Normal)
 
@@ -287,9 +281,9 @@ Each test is written **before** implementation and must fail against current `ma
 | **REQ-GV-1** | Pending without grant | `checkPullRequest()` with zero grant comments POSTs `status: 'in_progress'`, no `conclusion`, `output.title === 'Waiting for grant'`. | `vitest run` failure before patch, pass after + throwaway PR API JSON (`status: "in_progress"`, `conclusion: null`). |
 | **REQ-GV-2** | Success with valid grant | `checkPullRequest()` with existing `in_progress` run and valid current-head grant comment PATCHes that run to `status: 'completed'`, `conclusion: 'success'`. | `vitest run` pass + throwaway PR API JSON (`conclusion: "success"`, same check run ID). |
 | **REQ-GV-3** | Failure on bad signature | `checkPullRequest()` with tampered signature and no other valid grant produces `completed / failure` with `code: 'bad_signature'`. | `vitest run` pass + output summary containing `bad_signature`. |
-| **REQ-GV-4** | Expired grant handling + merge-time guard (MUST-2, MUST-3) | (a) Expired `completed/success` triggers **`POST`** of new `in_progress` run (or `completed/failure` `code: 'expired'` under MUST-3 fallback). (b) `bin/merge-pr.mjs` **refuses** to merge a PR with `mergeStateStatus === 'CLEAN'` when `verifiedGrantExists()` reports expired. | `vitest run` pass for both (a) and (b). |
+| **REQ-GV-4** | Expired grant → `completed/failure` (`code: 'expired'`), re-grant → `POST` `completed/success`, + merge-time guard (MUST-2) | (a) Expired `completed/success` triggers **`POST`** of `status: 'completed', conclusion: 'failure'` with `code: 'expired'`. (b) Posting a new valid grant comment after `completed/failure` (`expired`) triggers **`POST`** of a new `status: 'completed', conclusion: 'success'` run (not `PATCH`). (c) `bin/merge-pr.mjs` **refuses** to merge a PR with `mergeStateStatus === 'CLEAN'` when `verifiedGrantExists()` reports expired. | `vitest run` pass for (a), (b), and (c). |
 | **REQ-GV-5** | Older-head grant shows waiting (Decision 1) | Valid grant for SHA `A`, PR pushed to SHA `B` → `in_progress` with `"Waiting for grant: PR changed since grant"`. Test also documents/asserts behavior for wrong-SHA grant posted *after* `B`. | `vitest run` pass + throwaway PR API JSON. |
-| **REQ-GV-6** | Stays blocking while pending (incl. MUST-3) | Throwaway PR with `sdlc / grant-valid` `in_progress` (and separately: older `completed/success` + newer `in_progress`) reports GraphQL `mergeStateStatus === 'BLOCKED'`; `bin/merge-pr.mjs` exits `1`. | Timestamped `gh api graphql` output + `bin/merge-pr.mjs` exit code `1`. |
+| **REQ-GV-6** | Stays blocking while pending | Throwaway PR with `sdlc / grant-valid` `in_progress` reports GraphQL `mergeStateStatus === 'BLOCKED'`; `bin/merge-pr.mjs` exits `1` (does not merge, does not spin to timeout). | Timestamped `gh api graphql` output + `bin/merge-pr.mjs` exit code `1`. |
 | **REQ-GV-7** | Name, app ID & image digest alignment (Decision 3, NICE-6) | `CONTEXT === 'sdlc / grant-valid'`, no duplicate producer in `self-gate.yml`/`sdlc.yml`, `app.id === 15368`, rulesets untouched, and `blog`'s `grant-valid.yml` digest matches rebuilt `agent-tools` image digest. | `vitest run` + `gh api` ruleset diff empty. |
 | **REQ-GV-8** | Cannot be forged by PR workflow + competing run detection (MUST-1) | Scans **every** `.github/workflows/*.yml` (not just 3 files): asserts only `grant-valid.yml` requests `checks: write` or emits `sdlc / grant-valid`; no `pull_request_target` in `grant-valid.yml`; failing-first test verifies behavior of `bin/grant-valid.mjs` and `bin/merge-pr.mjs` when a competing same-name `sdlc / grant-valid` run exists (different suite / non-matching `external_id`). | `vitest run` YAML scan + `actionlint`. |
 | **REQ-GV-9** | New head resets to pending | Push of new commit SHA with no grant for new SHA produces `in_progress` ("Waiting for grant") on the new SHA while old SHA remains untouched; GraphQL `mergeStateStatus === 'BLOCKED'`. | `vitest run` + throwaway PR negative-control API JSON. |
@@ -304,8 +298,8 @@ Each test is written **before** implementation and must fail against current `ma
 ### Migration / Rollout Order & Rollback
 
 1. **Resolve prerequisites:**
-   - Complete the MUST-3 live throwaway-PR experiment (`completed/success` + newer `in_progress` → `BLOCKED` or `CLEAN`) and record timestamped results.
    - Coordinate PR #123 (JAM-374) so **all** of `.github/workflows/**` (and ideally `bin/merge-pr.mjs`) are in `GATE_GRANT_EXCEPTION_PATHS`.
+   - **No build step is blocked on a live experiment** (see Decision 2 record in §3).
 2. **Merge design PR** (this document) after fresh re-review.
 3. **Build PR (normal paths + patches):** Update `bin/merge-pr.mjs`, tests (`REQ-GV-1..10`, `REQ-GP-1..8`, Decision 4 (a)–(f)), and admin patches under `patches/grant-waiting/`.
 4. **Rebuild pinned `sdlc` image** and record the single new digest for **both** `agent-tools` (currently `7c006650...`) and `blog` (currently `c803f144...`).
@@ -397,12 +391,11 @@ The grant page must show PRs that **already have a valid grant for their current
 ### Locked Decisions (Patricia / James)
 
 1. **Decision 1 — Older-head grant → waiting:** Valid grant for SHA `A`, PR pushed to `B` shows `in_progress` (`"Waiting for grant: PR changed since grant"`), not `failure`. `REQ-GV-5` updated to match.
-2. **Decision 2 — Expiry before merge → waiting + merge-time check + fallback:** Flip back to `in_progress` via **`POST`** (not `PATCH`), add mandatory `verifiedGrantExists()` check inside `bin/merge-pr.mjs` `doMerge()` even when `CLEAN` (MUST-2), and use `POST completed/failure` (`code: 'expired'`) as fallback if the live MUST-3 experiment shows older `success` + newer `in_progress` stays `CLEAN`.
+2. **Decision 2 — Expiry before merge or after success → `completed/failure` (`code: 'expired'`) + merge-time check:** **POST** `status: 'completed', conclusion: 'failure'` (`code: 'expired'`) when a grant expires (or `PATCH` if currently `in_progress`), **no** `completed/success` → `in_progress` transition after success, new valid grant later **POSTs** a new `completed/success` run, and `bin/merge-pr.mjs` runs `verifiedGrantExists()` inside `doMerge()` even when `CLEAN` (MUST-2). **No live experiment required before build.**
 3. **Decision 3 — `blog` uses pinned image:** Track both digests explicitly (`agent-tools` `7c006650...`, `blog` `c803f144...`) and enforce alignment with a digest-drift test (`REQ-GV-7`).
 4. **Decision 4 — Worker endpoint for grant status:** Use `relay/private-page.mjs` with the installation token, never browser → GitHub directly; cover acceptance tests (a)–(f).
 
 ### Remaining Blockers Before Implementation
 
 1. **PR #123 coordination (MUST-1):** Confirm `GATE_GRANT_EXCEPTION_PATHS` in `docs/ticket-scope-lock-design.md` (JAM-374) covers **all** of `.github/workflows/**` (and consider `bin/merge-pr.mjs`).
-2. **MUST-3 live throwaway-PR experiment:** Admin (James/Patricia) runs the 2-step `POST completed/success` → `POST in_progress` workflow test on a throwaway PR against ruleset `30002657` and records whether `mergeStateStatus` is `BLOCKED` or `CLEAN`.
-3. **PR #69 merge-box quirk:** Still requires throwaway-PR acceptance after build before rolling out to `blog`.
+2. **Post-build rollout check (PR #69 merge-box quirk):** Throwaway-PR acceptance after build (before rolling out to `blog`). **No pre-build experiment blocks implementation.**

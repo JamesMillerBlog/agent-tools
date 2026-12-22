@@ -365,7 +365,7 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
     expect(wf).toContain("EXPECTED_ENROLLED: 'true'");
     expect(wf).toContain("EXPECTED_ENROLLED: 'false'");
     expect(wf).toContain("concurrency:");
-    expect(wf).toContain("cancel-in-progress: true");
+    expect(wf).toContain("cancel-in-progress: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}");
     expect(wf).toContain("needs: classify");
     expect(wf).not.toMatch(/checks:\s*write/);
   });

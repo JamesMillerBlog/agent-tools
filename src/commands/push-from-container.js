@@ -2,9 +2,10 @@
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseSections, SECTION_TITLES, sectionProblem } from '../lib/pr-body.js'
+import { TICKET } from '../lib/contract-format.js'
 import { REQ_ID } from '../lib/proof-record.js'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -39,7 +40,7 @@ function execute(command, args, input, env) {
 /**
  * Host orchestration only. All remote writes run inside the recipe container.
  * @param {string[]} args
- * @param {{env?: NodeJS.ProcessEnv, execute?: (command: string, args: string[], input?: string | Buffer) => Promise<string>}} dependencies
+ * @param {{env?: NodeJS.ProcessEnv, execute?: (command: string, args: string[], input?: string | Buffer, env?: NodeJS.ProcessEnv) => Promise<string>}} dependencies
  */
 export async function publish(args, dependencies = {}) {
   const env = { ...(dependencies.env ?? process.env) }
@@ -49,7 +50,7 @@ export async function publish(args, dependencies = {}) {
   delete env.SDLC_PUBLIC_CLONE
   delete env.SDLC_REPO_REF
   delete env.ORCA_REPO_REF
-  const run = dependencies.execute ?? ((command, argv, input) => execute(command, argv, input, env))
+  const run = (command, argv, input, callEnv = env) => (dependencies.execute ?? execute)(command, argv, input, callEnv)
   const branch = args.shift()
   if (!branch || branch.startsWith('-')) throw new Error('Usage: push-from-container.sh <local-branch> [--title text] [--reqs REQ-1,REQ-2] [--image-lock path] [--proof file ...] [--lease expected-head-sha] (--summary text --verification text --risks text | --body-file file)')
   let title
@@ -92,14 +93,17 @@ export async function publish(args, dependencies = {}) {
     env.SDLC_IMAGE = `ghcr.io/jamesmillerblog/agent-tools/sdlc@${digest}`
   }
   // Read proof bytes before provisioning; transfer only through Docker stdin.
-  const proofs = await Promise.all(proofPaths.map(async path => ({ content: await readFile(resolve(path)) })))
+  const proofs = await Promise.all(proofPaths.map(async path => ({
+    ext: extname(path).toLowerCase() === '.json' ? '.json' : '.md',
+    content: await readFile(resolve(path)),
+  })))
   await run('git', ['check-ref-format', '--branch', branch])
   if (['main', 'master', 'sdlc-proofs'].includes(branch)) throw new Error('Feature branch required')
   const ref = `refs/heads/${branch}`
   await run('git', ['rev-parse', '--verify', ref])
   const message = await run('git', ['log', '-1', '--format=%B', ref])
   const tickets = [...new Set(`${branch}\n${message}`.match(/\bJAM-\d+\b/gi)?.map(ticket => ticket.toUpperCase()) ?? [])]
-  if (tickets.length !== 1) throw new Error('Branch or latest commit must identify exactly one JAM ticket')
+  if (tickets.length !== 1 || !TICKET.test(tickets[0])) throw new Error('Branch or latest commit must identify exactly one JAM ticket')
   const origin = (await run('git', ['remote', 'get-url', 'origin'])).trim()
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(origin)
   if (!match) throw new Error('Credential-free GitHub origin required')
@@ -111,7 +115,7 @@ export async function publish(args, dependencies = {}) {
   try {
     await run('git', ['bundle', 'create', bundle, ref])
     attempted = true
-    const created = JSON.parse(await run(process.execPath, [join(root, 'bin/sdlc'), 'recipe', 'create', 'mac-docker']))
+    const created = JSON.parse(await run(process.execPath, [join(root, 'bin/sdlc'), 'recipe', 'create', 'mac-docker'], undefined, { ...env, SDLC_TICKET: tickets[0] }))
     const id = created.userData?.containerId
     const project = created.connection?.projectRoot
     if (!/^[a-f0-9]{64}$/.test(id ?? '') || !/^\/work\/[\w.-]+$/.test(project ?? '')) throw new Error('Invalid recipe result')
@@ -123,7 +127,8 @@ export async function publish(args, dependencies = {}) {
     await inside(['rm', '-f', '/tmp/sdlc-publish.bundle'])
     const proofArgs = []
     for (const [index, proof] of proofs.entries()) {
-      const path = `/tmp/sdlc-proof-${index}.md`
+      const ext = proof.ext === '.json' ? '.json' : '.md'
+      const path = `/tmp/sdlc-proof-${index}${ext}`
       await inside(['sh', '-c', 'umask 077; cat > "$1"', 'write-proof', path], proof.content)
       proofArgs.push('--proof', path)
     }

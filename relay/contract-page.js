@@ -4,8 +4,33 @@ import {
     validateContract,
     contractGrantPayload,
     CONTRACT_GRANT_PREFIX,
+    LOCKED,
+    matchesContractGlob,
 } from "../src/lib/contract-format.js";
 import { toBase64Url, fromBase64Url } from '../grant-page-src/challenge.js';
+
+const SENSITIVE_PATTERNS = [
+    ...LOCKED,
+    "relay/**",
+    "grant-page-src/**",
+    "grant-page/**",
+    "bin/grant-*",
+    "src/lib/grant*",
+    "src/lib/contract-*",
+    "src/lib/proof-contract*",
+];
+
+export function isSensitiveFile(path) {
+    if (typeof path !== "string" || !path) return false;
+    return SENSITIVE_PATTERNS.some((pattern) => {
+        if (matchesContractGlob(pattern, path)) return true;
+        if (pattern.endsWith("/**")) {
+            const prefix = pattern.slice(0, -2);
+            return path.startsWith(prefix) || prefix.startsWith(path.endsWith("/") ? path : `${path}/`);
+        }
+        return path === pattern;
+    });
+}
 const encoder = new TextEncoder();
 const hashBytes = (value) =>
     globalThis.crypto.subtle.digest("SHA-256", encoder.encode(value));
@@ -48,6 +73,7 @@ export async function parseContractRequest(fragment, config, now) {
     return {
         repo: request.repo,
         ticket: request.ticket,
+        title: typeof request.title === "string" && request.title.trim() ? request.title.trim() : "",
         hash,
         contract,
         exp: request.exp,
@@ -134,6 +160,125 @@ export function createContractApp({
     const status = (text) => {
         $("status").textContent = text;
     };
+    const el = (tag, text, className) => {
+        const node = document.createElement(tag);
+        if (text !== undefined) node.textContent = String(text);
+        if (className) node.className = className;
+        return node;
+    };
+    function applyContractChrome() {
+        document.title = "Approve contract";
+        const heading = $("page-title");
+        if (heading) heading.textContent = "Approve contract";
+        const label = $("wordmark-label");
+        if (label) label.textContent = "Contract approval";
+        const intro = $("intro");
+        if (intro)
+            intro.textContent =
+                "Review the contract summary, requirements, allowed files, and exact signed text, then approve with your passkey.";
+        const footer = $("page-footer");
+        if (footer) footer.textContent = "Contract approvals / Passkey approval";
+    }
+    function renderContract(req) {
+        const list = $("list");
+        list.textContent = "";
+
+        // Summary card
+        const summary = el("section", undefined, "card summary-card");
+        summary.append(el("h2", "Contract summary"));
+        const dl = el("dl", undefined, "summary-grid");
+        const addMeta = (term, value, valueClass) => {
+            const cell = el("div", undefined, "summary-item");
+            cell.append(el("dt", term));
+            const dd = el("dd", undefined, valueClass);
+            if (valueClass === "hash-value") {
+                dd.append(el("code", value, "hash"));
+            } else {
+                dd.textContent = String(value);
+            }
+            cell.append(dd);
+            dl.append(cell);
+        };
+        addMeta("Repo", req.repo);
+        addMeta("Ticket", req.ticket);
+        addMeta("Linear title", req.title || req.ticket);
+        addMeta("Expires", req.exp);
+        addMeta("Contract SHA-256", req.hash, "hash-value");
+        summary.append(dl);
+        list.append(summary);
+
+        // Requirements: one card per requirement with ID, plain claim, and collapsed check argv
+        const reqSection = el("section", undefined, "requirements-section");
+        reqSection.append(
+            el("h2", `Requirements (${req.contract.requirements.length})`),
+        );
+        for (const item of req.contract.requirements) {
+            const card = el("article", undefined, "card req-card");
+            const header = el("div", undefined, "req-header");
+            header.append(el("span", item.id, "req-id"));
+            card.append(header);
+            card.append(el("p", item.claim, "req-claim"));
+            const details = el("details", undefined, "check-details");
+            details.append(el("summary", "Show check"));
+            const pre = el("pre", undefined, "check-argv");
+            pre.append(el("code", JSON.stringify(item.check)));
+            details.append(pre);
+            card.append(details);
+            reqSection.append(card);
+        }
+        list.append(reqSection);
+
+        // Allowed files: red-flag sensitive / locked files
+        const filesCard = el("section", undefined, "card files-card");
+        filesCard.append(
+            el("h2", `Allowed files (${req.contract["allowed-files"].length})`),
+        );
+        const ul = el("ul", undefined, "allowed-files");
+        for (const file of req.contract["allowed-files"]) {
+            const sensitive = isSensitiveFile(file);
+            const li = el(
+                "li",
+                undefined,
+                sensitive ? "allowed-file sensitive-file" : "allowed-file",
+            );
+            if (sensitive) {
+                li.append(el("span", "SENSITIVE", "flag-badge"));
+            }
+            li.append(el("code", file, "file-path"));
+            ul.append(li);
+        }
+        filesCard.append(ul);
+        list.append(filesCard);
+
+        // Exact signed text: collapsed by default, every signed byte recoverable
+        const signedDetails = el("details", undefined, "card signed-text-details");
+        signedDetails.append(el("summary", "Exact signed text"));
+        signedDetails.append(
+            el(
+                "p",
+                "Exact payload signed by your passkey (approvedAt is stamped when you approve) and the canonical contract JSON covered by its SHA-256 hash.",
+                "signed-text-note",
+            ),
+        );
+        const payloadPreview = contractGrantPayload({
+            kind: "contract",
+            repo: req.repo,
+            ticket: req.ticket,
+            hash: req.hash,
+            approvedAt: "<approvedAt>",
+            exp: req.exp,
+        });
+        const canonical = canonicalContract(req.contract);
+        const signedPre = el("pre", undefined, "signed-text");
+        signedPre.append(
+            el(
+                "code",
+                `${payloadPreview}\n\nCanonical contract JSON:\n${canonical}`,
+            ),
+        );
+        signedDetails.append(signedPre);
+        list.append(signedDetails);
+    }
     async function sign() {
         if (!request || busy) return;
         busy = true;
@@ -177,6 +322,7 @@ export function createContractApp({
         }
     }
     async function start() {
+        applyContractChrome();
         $("sign").hidden = true;
         try {
             if (
@@ -186,8 +332,7 @@ export function createContractApp({
             )
                 throw new Error();
             request = await parseContractRequest(location.hash, config, now());
-            $("list").textContent =
-                `${request.repo}\n${request.ticket}\nContract SHA-256: ${request.hash}\n\n${request.contract.requirements.map((req) => `${req.id}: ${req.claim}\nCheck argv: ${JSON.stringify(req.check)}`).join("\n\n")}\n\nAllowed files:\n${request.contract["allowed-files"].join("\n")}`;
+            renderContract(request);
             $("exp").textContent =
                 `Contract approval expires ${request.exp}. Editing the Linear block requires approval again.`;
             $("sign").hidden = false;

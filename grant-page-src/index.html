@@ -11,14 +11,14 @@
 <body>
 <main>
 <header class="page-header">
-<p class="wordmark">JM<span aria-hidden="true"> / </span><span>Merge tools</span></p>
-<p class="eyebrow">Review &amp; approve</p>
-<h1>Approve merge grant</h1>
-<p class="intro">Review the pull requests and commit details, then approve with your passkey.</p>
+<p class="wordmark">JM<span aria-hidden="true"> / </span><span id="wordmark-label">Merge tools</span></p>
+<p id="eyebrow" class="eyebrow">Review &amp; approve</p>
+<h1 id="page-title">Approve merge grant</h1>
+<p id="intro" class="intro">Review the pull requests and commit details, then approve with your passkey.</p>
 </header>
 <div class="workspace">
 <p id="status" role="status" aria-live="polite" aria-atomic="true">Loading…</p>
-<div id="list" aria-label="Pull requests"></div>
+<div id="list" aria-label="Approval details"></div>
 <p id="exp"></p>
 <button id="sign" type="button" hidden>Approve with passkey</button>
 <section id="output" hidden>
@@ -29,7 +29,7 @@
 <button id="copy" type="button">Copy</button>
 </section>
 </div>
-<footer class="page-footer">Merge grants <span aria-hidden="true">/</span> Passkey approval</footer>
+<footer id="page-footer" class="page-footer">Merge grants <span aria-hidden="true">/</span> Passkey approval</footer>
 </main>
 <script type="module" src="grant.js"></script>
 </body>

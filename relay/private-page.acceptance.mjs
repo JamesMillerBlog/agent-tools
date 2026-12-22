@@ -534,3 +534,555 @@ test("GitHub reads use the Worker's installation token, never leak it, and refus
   });
   assert.equal(redirected.status, 502);
 });
+
+// --- JAM-360: REQ-GRD-2..6 display redesign tests (offline, fake DOM, no innerHTML) ---
+
+class TextNode {
+  constructor(t) {
+    this.text = String(t);
+  }
+}
+
+class FakeEl {
+  constructor(tag) {
+    this.tag = tag.toLowerCase();
+    this.children = [];
+    this.listeners = {};
+    this.className = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.value = "";
+    this.attrs = {};
+  }
+  get textContent() {
+    return this.children
+      .map((c) => (c instanceof TextNode ? c.text : c.textContent))
+      .join("");
+  }
+  set textContent(v) {
+    this.children = v === "" ? [] : [new TextNode(String(v))];
+  }
+  set innerHTML(_) {
+    throw new Error("innerHTML is forbidden");
+  }
+  set outerHTML(_) {
+    throw new Error("outerHTML is forbidden");
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      this.children.push(typeof n === "string" ? new TextNode(n) : n);
+    }
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+  }
+  getAttribute(k) {
+    return Object.prototype.hasOwnProperty.call(this.attrs, k)
+      ? this.attrs[k]
+      : null;
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ??= []).push(fn);
+  }
+  select() {}
+  click() {
+    return Promise.all(
+      (this.listeners.click ?? []).map((fn) => fn({ target: this })),
+    );
+  }
+  *descendants() {
+    for (const c of this.children) {
+      if (c instanceof FakeEl) {
+        yield c;
+        yield* c.descendants();
+      }
+    }
+  }
+}
+
+function makeFakeDoc() {
+  const specs = {
+    "page-title": "h1",
+    eyebrow: "p",
+    intro: "p",
+    "page-footer": "footer",
+    "wordmark-label": "span",
+    status: "p",
+    list: "div",
+    exp: "p",
+    sign: "button",
+    output: "section",
+    signed: "pre",
+    out: "textarea",
+    copy: "button",
+  };
+  const byId = {};
+  for (const [id, tag] of Object.entries(specs)) {
+    byId[id] = new FakeEl(tag);
+  }
+  // Seed initial merge-grant heading text like index.html does
+  byId["page-title"].textContent = "Approve merge grant";
+  return {
+    title: "Approve merge grant",
+    byId,
+    createElement: (tag) => new FakeEl(tag),
+    getElementById: (id) => byId[id] ?? null,
+    allElements: () =>
+      Object.values(byId).flatMap((e) => [e, ...e.descendants()]),
+  };
+}
+
+async function makeContractFixture({
+  repo = "JamesMillerBlog/agent-tools",
+  ticket = "JAM-360",
+  title = "Grant page redesign using blog design",
+  requirements,
+  allowedFiles,
+} = {}) {
+  const { canonicalContract, validateContract } = await import(
+    "../src/lib/contract-format.js"
+  );
+  const { toBase64Url } = await import("../grant-page-src/challenge.js");
+  const reqs = requirements ?? [
+    {
+      id: "REQ-GRD-1",
+      claim: "The signed bytes did not change.",
+      check: ["node", "-e", "console.log('ok')"],
+    },
+    {
+      id: "REQ-GRD-2",
+      claim: "Each page has the correct heading for its kind.",
+      check: [
+        "node",
+        "--test",
+        "--test-name-pattern=REQ-GRD-2",
+        "relay/private-page.acceptance.mjs",
+      ],
+    },
+  ];
+  const files = allowedFiles ?? [
+    "grant-page-src/grant.js",
+    "relay/contract-page.js",
+    "src/ui/plain.js",
+  ];
+  const contract = validateContract(ticket, {
+    v: 1,
+    requirements: reqs,
+    "allowed-files": files,
+  });
+  const canonical = canonicalContract(contract);
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(canonical),
+  );
+  const hash = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  const exp = new Date(Date.now() + 3600_000).toISOString();
+  const payload = { repo, ticket, hash, contract, exp, title };
+  const fragment =
+    "#" + toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  return { payload, contract, canonical, hash, exp, fragment };
+}
+
+test("REQ-GRD-2 page heading matches contract vs merge grant kind", async () => {
+  const { createContractApp } = await import("./contract-page.js");
+  const { createApp } = await import("../grant-page-src/grant.js");
+  const fixture = await makeContractFixture();
+  const cfg = {
+    origin,
+    rpId: "grant.jamesmiller.blog",
+    allowedRepos: ["JamesMillerBlog/agent-tools"],
+    apiBase: "/api/github",
+    relayUrl: origin,
+  };
+
+  // Contract mode
+  const cDoc = makeFakeDoc();
+  const cApp = createContractApp({
+    document: cDoc,
+    credentials: { get: async () => { throw new Error("unused"); } },
+    fetch: async () => { throw new Error("unused"); },
+    config: cfg,
+    location: { origin, search: "?kind=contract", hash: fixture.fragment },
+    now: () => Date.now(),
+  });
+  await cApp.start();
+  assert.equal(cDoc.byId["page-title"].textContent, "Approve contract");
+  assert.equal(cDoc.title, "Approve contract");
+  assert.doesNotMatch(
+    cDoc.byId["page-title"].textContent,
+    /Approve merge grant/i,
+  );
+
+  // Merge grant mode
+  const mDoc = makeFakeDoc();
+  const mApp = createApp({
+    document: mDoc,
+    credentials: { get: async () => { throw new Error("unused"); } },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({
+        title: "Example PR",
+        state: "open",
+        draft: false,
+        head: { sha: "a".repeat(40) },
+      }),
+    }),
+    config: cfg,
+    location: {
+      origin,
+      search: "?pr=JamesMillerBlog/agent-tools%231",
+      hash: "",
+    },
+    now: () => Date.now(),
+  });
+  await mApp.start();
+  assert.equal(mDoc.byId["page-title"].textContent, "Approve merge grant");
+  assert.equal(mDoc.title, "Approve merge grant");
+  assert.doesNotMatch(mDoc.byId["page-title"].textContent, /Approve contract/i);
+});
+
+test("REQ-GRD-3 contract page shows summary card, one card per requirement, and allowed files with sensitive files flagged red", async () => {
+  const { createContractApp, isSensitiveFile } = await import(
+    "./contract-page.js"
+  );
+  const fixture = await makeContractFixture();
+  const cfg = {
+    origin,
+    rpId: "grant.jamesmiller.blog",
+    allowedRepos: ["JamesMillerBlog/agent-tools"],
+    apiBase: "/api/github",
+    relayUrl: origin,
+  };
+  const doc = makeFakeDoc();
+  const app = createContractApp({
+    document: doc,
+    credentials: { get: async () => { throw new Error("unused"); } },
+    fetch: async () => { throw new Error("unused"); },
+    config: cfg,
+    location: { origin, search: "?kind=contract", hash: fixture.fragment },
+    now: () => Date.now(),
+  });
+  await app.start();
+
+  const all = doc.allElements();
+  const summary = all.find((e) =>
+    e.className.split(/\s+/).includes("summary-card"),
+  );
+  assert.ok(summary, "summary card missing");
+  for (const expected of [
+    fixture.payload.repo,
+    fixture.payload.ticket,
+    fixture.payload.title,
+    fixture.exp,
+  ]) {
+    assert.ok(
+      summary.textContent.includes(expected),
+      `summary card missing ${expected}`,
+    );
+  }
+
+  const reqCards = all.filter((e) =>
+    e.className.split(/\s+/).includes("req-card"),
+  );
+  assert.equal(reqCards.length, fixture.contract.requirements.length);
+  for (const req of fixture.contract.requirements) {
+    const card = reqCards.find((c) => c.textContent.includes(req.id));
+    assert.ok(card, `missing card for ${req.id}`);
+    assert.ok(
+      card.textContent.includes(req.claim),
+      `card ${req.id} missing claim`,
+    );
+  }
+
+  const fileItems = all.filter((e) =>
+    e.className.split(/\s+/).includes("allowed-file"),
+  );
+  assert.equal(fileItems.length, fixture.contract["allowed-files"].length);
+  const flagged = fileItems.filter((e) =>
+    e.className.split(/\s+/).includes("sensitive-file"),
+  );
+  assert.ok(
+    flagged.some((e) => e.textContent.includes("grant-page-src/grant.js")),
+    "grant-page-src/grant.js should be red-flagged",
+  );
+  assert.ok(
+    flagged.some((e) => e.textContent.includes("relay/contract-page.js")),
+    "relay/contract-page.js should be red-flagged",
+  );
+  assert.ok(
+    !flagged.some((e) => e.textContent.includes("src/ui/plain.js")),
+    "ordinary file should not be red-flagged",
+  );
+  assert.equal(isSensitiveFile(".github/workflows/ci.yml"), true);
+  assert.equal(isSensitiveFile("rules/attest-ca.pub"), true);
+  assert.equal(isSensitiveFile("docs/readme.md"), false);
+});
+
+test("REQ-GRD-4 check argv behind Show check toggle and exact signed bytes recoverable from page", async () => {
+  const { createContractApp } = await import("./contract-page.js");
+  const { contractGrantPayload } = await import("../src/lib/contract-format.js");
+  const fixture = await makeContractFixture();
+  const cfg = {
+    origin,
+    rpId: "grant.jamesmiller.blog",
+    allowedRepos: ["JamesMillerBlog/agent-tools"],
+    apiBase: "/api/github",
+    relayUrl: origin,
+  };
+  const doc = makeFakeDoc();
+  const app = createContractApp({
+    document: doc,
+    credentials: { get: async () => { throw new Error("unused"); } },
+    fetch: async () => { throw new Error("unused"); },
+    config: cfg,
+    location: { origin, search: "?kind=contract", hash: fixture.fragment },
+    now: () => Date.now(),
+  });
+  await app.start();
+
+  const all = doc.allElements();
+  const checkToggles = all.filter(
+    (e) =>
+      e.tag === "details" &&
+      e.children.some(
+        (c) => c.tag === "summary" && c.textContent === "Show check",
+      ),
+  );
+  assert.equal(checkToggles.length, fixture.contract.requirements.length);
+  for (const details of checkToggles) {
+    assert.equal(
+      details.getAttribute("open"),
+      null,
+      "Show check toggle should be collapsed by default",
+    );
+    const mono = [...details.descendants()].find(
+      (d) =>
+        (d.tag === "pre" || d.tag === "code") &&
+        d.className.split(/\s+/).includes("check-argv"),
+    );
+    assert.ok(mono, "Show check toggle must contain monospace check-argv block");
+  }
+  for (const req of fixture.contract.requirements) {
+    const argvJson = JSON.stringify(req.check);
+    assert.ok(
+      checkToggles.some((d) => d.textContent.includes(argvJson)),
+      `missing argv JSON for ${req.id}`,
+    );
+  }
+
+  // Exact signed text block (collapsed by default, full canonical contract + payload fields)
+  const signedDetails = all.find(
+    (e) =>
+      e.tag === "details" &&
+      e.children.some(
+        (c) => c.tag === "summary" && c.textContent === "Exact signed text",
+      ),
+  );
+  assert.ok(signedDetails, "missing Exact signed text details block");
+  assert.equal(
+    signedDetails.getAttribute("open"),
+    null,
+    "Exact signed text should be collapsed by default",
+  );
+  const signedText = signedDetails.textContent;
+  assert.ok(
+    signedText.includes(fixture.canonical),
+    "rendered page must expose exact canonicalContract bytes",
+  );
+  const expectedPayload = contractGrantPayload({
+    kind: "contract",
+    repo: fixture.payload.repo,
+    ticket: fixture.payload.ticket,
+    hash: fixture.hash,
+    approvedAt: "<approvedAt>",
+    exp: fixture.exp,
+  });
+  for (const part of [
+    "sdlc-contract-grant-v1",
+    fixture.payload.repo,
+    fixture.payload.ticket,
+    fixture.hash,
+    fixture.exp,
+  ]) {
+    assert.ok(
+      expectedPayload.includes(part) && signedText.includes(part),
+      `signed payload field missing from Exact signed text: ${part}`,
+    );
+  }
+});
+
+test("REQ-GRD-5 merge grant page shows one card per PR with title, link, head SHA and newest check run per name", async () => {
+  const { createApp } = await import("../grant-page-src/grant.js");
+  const repo = "JamesMillerBlog/agent-tools";
+  const sha1 = "a".repeat(40);
+  const sha2 = "b".repeat(40);
+  const doc = makeFakeDoc();
+  const app = createApp({
+    document: doc,
+    credentials: { get: async () => { throw new Error("unused"); } },
+    config: {
+      origin,
+      rpId: "grant.jamesmiller.blog",
+      allowedRepos: [repo],
+      apiBase: "/api/github",
+      relayUrl: origin,
+    },
+    location: {
+      origin,
+      search: `?pr=${encodeURIComponent(`${repo}#10`)}&pr=${encodeURIComponent(`${repo}#11`)}`,
+      hash: "",
+    },
+    now: () => Date.now(),
+    fetch: async (url) => {
+      if (url.endsWith("/pulls/10")) {
+        return {
+          ok: true,
+          json: async () => ({
+            title: "First PR title",
+            state: "open",
+            draft: false,
+            head: { sha: sha1 },
+          }),
+        };
+      }
+      if (url.endsWith("/pulls/11")) {
+        return {
+          ok: true,
+          json: async () => ({
+            title: "Second PR title",
+            state: "open",
+            draft: false,
+            head: { sha: sha2 },
+          }),
+        };
+      }
+      if (url.includes(sha1)) {
+        return {
+          ok: true,
+          json: async () => ({
+            check_runs: [
+              {
+                id: 1,
+                name: "CI",
+                conclusion: "failure",
+                completed_at: "2026-12-22T10:00:00Z",
+              },
+              {
+                id: 2,
+                name: "CI",
+                conclusion: "success",
+                completed_at: "2026-12-22T10:05:00Z",
+              },
+              {
+                id: 3,
+                name: "lint",
+                conclusion: "success",
+                completed_at: "2026-12-22T10:01:00Z",
+              },
+              {
+                id: 4,
+                name: "lint",
+                conclusion: "failure",
+                completed_at: "2026-12-22T10:06:00Z",
+              },
+            ],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ check_runs: [] }),
+      };
+    },
+  });
+  await app.start();
+
+  const cards = doc.byId.list.children;
+  assert.equal(cards.length, 2, "expected one card per PR");
+
+  const first = cards[0];
+  assert.ok(first.textContent.includes("First PR title"));
+  assert.ok(first.textContent.includes(sha1));
+  const link1 = [...first.descendants()].find((d) => d.tag === "a");
+  assert.ok(link1, "PR card must include a link");
+  assert.equal(link1.getAttribute("href"), `https://github.com/${repo}/pull/10`);
+
+  const checkList = [...first.descendants()].find(
+    (d) => d.tag === "ul" && d.className.split(/\s+/).includes("checks"),
+  );
+  assert.ok(checkList, "checks list missing");
+  const items = checkList.children.map((li) => li.textContent);
+  assert.deepEqual(items, ["CI: success", "lint: failure"]);
+
+  const second = cards[1];
+  assert.ok(second.textContent.includes("Second PR title"));
+  assert.ok(second.textContent.includes(sha2));
+  const link2 = [...second.descendants()].find((d) => d.tag === "a");
+  assert.ok(link2, "second PR card must include a link");
+  assert.equal(link2.getAttribute("href"), `https://github.com/${repo}/pull/11`);
+});
+
+test("REQ-GRD-6 mobile friendly viewport meta, responsive media query, wrapping CSS and no fixed overflow widths", async () => {
+  const directory = await built();
+  try {
+    const htmlPaths = [
+      new URL("../grant-page-src/index.html", import.meta.url),
+      join(directory, "index.html"),
+    ];
+    for (const target of htmlPaths) {
+      const html = await readFile(target, "utf8");
+      assert.match(
+        html,
+        /<meta\s+name="viewport"\s+content="width=device-width,\s*initial-scale=1">/,
+        `${target} missing viewport meta`,
+      );
+    }
+    const cssPaths = [
+      new URL("../grant-page-src/style.css", import.meta.url),
+      join(directory, "style.css"),
+    ];
+    for (const target of cssPaths) {
+      const css = await readFile(target, "utf8");
+      assert.match(
+        css,
+        /@media\s*\(\s*(?:min|max)-width\s*:/,
+        `${target} missing responsive media query`,
+      );
+      assert.match(
+        css,
+        /overflow-wrap\s*:\s*anywhere/,
+        `${target} missing overflow-wrap: anywhere`,
+      );
+      assert.match(
+        css,
+        /white-space\s*:\s*pre-wrap/,
+        `${target} missing white-space: pre-wrap for code`,
+      );
+      assert.match(
+        css,
+        /word-break\s*:\s*break-word/,
+        `${target} missing word-break: break-word fallback`,
+      );
+      assert.match(css, /min-width\s*:\s*0/, `${target} missing min-width: 0`);
+      assert.match(
+        css,
+        /\.workspace\s*\{[^}]*min-width\s*:\s*0/s,
+        `${target} .workspace must set min-width: 0`,
+      );
+      assert.match(
+        css,
+        /\bcode\b[^{]*\{[^}]*white-space\s*:\s*pre-wrap/s,
+        `${target} code blocks must set white-space: pre-wrap`,
+      );
+      assert.doesNotMatch(
+        css,
+        /(?<!min-|max-)width\s*:\s*\d{3,}px/,
+        `${target} must not use fixed widths >= 100px`,
+      );
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

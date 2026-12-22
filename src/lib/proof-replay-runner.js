@@ -8,7 +8,7 @@
 // second pass on the base checkout for main-comparison (EXCUSED ONLY when base completed cleanly
 // and failed with the exact same exit code, signal, and stdout digest), and writes replay.json.
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,8 @@ import { runCommand as defaultRunCommand } from "./proof-runtime.js";
 const exec = promisify(execFile);
 const DEFAULT_TIMEOUT_MS = 120000;
 const MAX_OUTPUT_BYTES = 65536;
+const MAX_SCAN_BYTES = 1024 * 1024;
+const MAX_ERROR_REASON_LEN = 160;
 const IMAGE_REPO = "ghcr.io/jamesmillerblog/agent-tools/sdlc";
 export const SAFE_PATH = "/opt/agent-tools/node_modules/.bin:/usr/local/bin:/usr/bin:/bin";
 const IMAGE_DIGEST = /^sha256:[a-f0-9]{64}$/;
@@ -281,11 +283,132 @@ function runnerInfo(opts, at) {
   };
 }
 
+/** Redact obvious token/secret patterns and bound error reasons to one safe line.
+ * @param {unknown} raw
+ * @returns {string} */
+function sanitizeReplayErrorReason(raw) {
+  const firstLine = String(raw ?? "").split(/\r?\n/, 1)[0].trim();
+  const redacted = firstLine
+    .replace(/\b(?:gh[pousr]_|github_pat_|lin_api_|sk-|xox[baprs]-)[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .trim();
+  return redacted.slice(0, MAX_ERROR_REASON_LEN);
+}
+
+/** Format a thrown replay error without swallowing non-timeout diagnostics.
+ * @param {unknown} err
+ * @returns {string} */
+function formatReplayError(err) {
+  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const safe = sanitizeReplayErrorReason(raw);
+  if (!safe || /\btimeout\b|\btimed out\b/i.test(safe)) {
+    return "replay execution error or timeout";
+  }
+  return `replay execution error: ${safe}`;
+}
+
+/** Format a non-clean replay result without leaking output or secrets.
+ * @param {any} actual
+ * @returns {string} */
+function formatReplayFailure(actual) {
+  if (actual?.timedOut) return "replay execution error or timeout";
+  const safe = sanitizeReplayErrorReason(actual?.errorReason);
+  if (safe) return `replay execution error: ${safe}`;
+  if (actual?.truncated && !actual?.error) return "replay execution error: output truncated";
+  return "replay execution error or timeout";
+}
+
+/** Shell-free bounded spawn strictly for the validated `docker run` wrapper argv.
+ * Does not call `validArgv` (which forbids absolute paths in recorded commands such as
+ * `--workdir /work/repo` and `--tmpfs /tmp:...`); validates docker isolation args instead.
+ * @param {string[]} args
+ * @param {{cwd:string, env:NodeJS.ProcessEnv, maxOutputBytes:number, timeoutMs:number}} options */
+function spawnDocker(args, options) {
+  validateDockerReplayArgs(args);
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", args, {
+      cwd: options.cwd,
+      env: options.env,
+      shell: false,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    /** @type {Buffer[]} */
+    const stdout = [];
+    /** @type {Buffer[]} */
+    const stderr = [];
+    let size = 0;
+    let overflow = false;
+    let timeout = false;
+    let spawnError = false;
+    let spawnErrorCode = "";
+    const kill = () => {
+      try {
+        if (process.platform !== "win32" && child.pid) {
+          process.kill(-child.pid, "SIGKILL");
+        } else {
+          child.kill("SIGKILL");
+        }
+      } catch {}
+    };
+    const timer = setTimeout(() => {
+      timeout = true;
+      kill();
+    }, options.timeoutMs);
+    timer.unref();
+    const collect =
+      (/** @type {Buffer[]} */ target) => (/** @type {Buffer} */ chunk) => {
+        size += chunk.length;
+        if (size > MAX_SCAN_BYTES) {
+          overflow = true;
+          kill();
+          return;
+        }
+        if (!overflow) target.push(Buffer.from(chunk));
+      };
+    child.stdout.on("data", collect(stdout));
+    child.stderr.on("data", collect(stderr));
+    child.on("error", (err) => {
+      spawnError = true;
+      const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
+      if (typeof code === "string" && /^[A-Z0-9_]+$/.test(code)) {
+        spawnErrorCode = code;
+      }
+    });
+    child.on("close", (exitCode, signal) => {
+      clearTimeout(timer);
+      if (overflow) {
+        reject(new Error("docker replay output exceeded scan budget"));
+        return;
+      }
+      const out = Buffer.concat(stdout);
+      const err = Buffer.concat(stderr);
+      const utf8Valid = [out, err].every((bytes) =>
+        Buffer.from(bytes.toString("utf8")).equals(bytes),
+      );
+      if (!utf8Valid) {
+        reject(new Error("docker replay output encoding invalid"));
+        return;
+      }
+      resolve({
+        exitCode,
+        signal,
+        stdout: out.toString("utf8"),
+        stderr: err.toString("utf8"),
+        truncated: timeout || spawnError || size > options.maxOutputBytes,
+        error: spawnError || timeout,
+        timedOut: timeout,
+        ...(spawnErrorCode ? { errorReason: `docker spawn failed (${spawnErrorCode})` } : {}),
+      });
+    });
+  });
+}
+
 /** Default docker runner using `docker run` with neutral trusted cwd and `docker rm -f` cleanup.
  * @param {string[]} args @param {{cwd:string, timeoutMs:number, dockerRemove?:(name:string)=>Promise<any>, runCmd?:typeof defaultRunCommand}} opts */
 export async function defaultDockerRunner(args, opts) {
   const name = args[args.indexOf("--name") + 1];
-  const runCmd = opts.runCmd ?? defaultRunCommand;
   const removeFn =
     opts.dockerRemove ??
     (async (/** @type {string} */ cName) => {
@@ -298,16 +421,23 @@ export async function defaultDockerRunner(args, opts) {
   }, opts.timeoutMs);
   timer.unref();
   try {
-    const res = await runCmd(["docker", ...args], {
+    const execOpts = {
       cwd: opts.cwd,
       env: { PATH: process.env.PATH ?? SAFE_PATH },
       maxOutputBytes: MAX_OUTPUT_BYTES,
       timeoutMs: opts.timeoutMs + 5000,
-    });
+    };
+    const res = opts.runCmd
+      ? await opts.runCmd(["docker", ...args], execOpts)
+      : await spawnDocker(args, execOpts);
     if (timedOut || res.error || res.truncated) {
       await removeFn(name);
     }
-    return { ...res, error: res.error || timedOut };
+    return {
+      ...res,
+      error: res.error || timedOut,
+      ...(timedOut ? { timedOut: true } : {}),
+    };
   } catch (err) {
     await removeFn(name);
     throw err;
@@ -461,12 +591,12 @@ export async function replayRecord(record, options, deps = {}) {
   let actual;
   try {
     actual = await executeInDir(options.headDir);
-  } catch {
-    return finish("FAIL", "replay execution error or timeout");
+  } catch (err) {
+    return finish("FAIL", formatReplayError(err));
   }
 
   if (actual.error || actual.truncated) {
-    return finish("FAIL", "replay execution error or timeout", {
+    return finish("FAIL", formatReplayFailure(actual), {
       observedExit: actual.exitCode ?? null,
       observedStdoutDigest: digestStdout(actual.stdout ?? ""),
     });

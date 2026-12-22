@@ -1,14 +1,27 @@
 #!/usr/bin/env node
 // merge-pr.mjs <OWNER/REPO> <PR> [--timeout SEC (default 300, env MERGE_PR_TIMEOUT)] [--interval SEC (default 10)]
 // Deterministic merge for the human merger. Uses the caller's gh login; never reads or prints a token.
-// Merges ONLY when GraphQL says mergeStateStatus CLEAN, pinned to the head sha seen. Never admin/bypass/force.
-// Exit 0 merged, 1 blocked or failed (reasons on stderr), 2 usage.
+// Merges ONLY when GraphQL says mergeStateStatus CLEAN, pinned to the head sha seen, AND live grant/exception/contract-gate checks pass.
+// Never admin/bypass/force. Exit 0 merged, 1 blocked or failed (reasons on stderr), 2 usage.
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { verifyGrant } from '../src/lib/grant.js';
 import { extractGrantLines } from '../src/lib/grant-comment.js';
+import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK } from '../src/lib/contract-binding.js';
+import {
+  touchedExceptionPaths,
+  extractExceptionGrantLines,
+  verifyExceptionGrant,
+  orderCommentsWithPriority,
+  compareUtf16,
+  ACTIONS_APP_ID,
+  MAX_CHECK_RUN_PAGES,
+  MAX_FILE_PAGES,
+  MAX_PR_FILES,
+  MAX_PER_AUTHOR_ATTEMPTS,
+} from './grant-valid.mjs';
 
 export const CONTEXT = 'sdlc / grant-valid';
 export const WORKFLOW = 'grant-valid.yml';
@@ -16,11 +29,11 @@ export const MAX_COMMENT_PAGES = 20;
 export const MAX_VERIFY_ATTEMPTS = 500;
 const USAGE = 'usage: merge-pr.sh <OWNER/REPO> <PR> [--timeout SEC] [--interval SEC]';
 const GREEN = new Set(['SUCCESS', 'SKIPPED', 'NEUTRAL']);
-// Refused in every gh argv: this tool must be unable to bypass, even by a coding slip.
 const FORBIDDEN = /(^|[\s=_-])(admin|bypass|force)/i;
 
 const QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
-state isDraft body mergeable mergeStateStatus headRefOid baseRefName baseRefOid mergeCommit{oid}
+state isDraft body mergeable mergeStateStatus changedFiles headRefOid headRefName baseRefName baseRefOid mergeCommit{oid}
+author{login __typename} headRepository{nameWithOwner} baseRepository{nameWithOwner}
 commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){nodes{
 __typename
 ... on CheckRun{name status conclusion startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{databaseId}}}
@@ -31,7 +44,6 @@ export function realGh(env = process.env) {
     resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })));
 }
 
-// Every gh call goes through here so the bypass guard is in one place and argv is recordable.
 export function guarded(gh) {
   return async args => {
     for (const a of args) if (FORBIDDEN.test(a)) throw new Error('refused: gh argument looks like admin/bypass/force');
@@ -56,7 +68,6 @@ export function parseArgs(argv, env = process.env) {
 }
 
 const SECTIONS = ['summary', 'verification', 'risks'];
-// Returns the list of missing/empty required sections ([] = ok). Placeholder-only text counts as empty.
 export function bodyProblems(body) {
   const text = String(body ?? '').replace(/<!--[\s\S]*?-->/g, '');
   const found = new Map(); let cur = null;
@@ -92,7 +103,18 @@ export function blockingReasons(pr, checks, requiredContexts = []) {
   return out;
 }
 
-export async function verifiedGrantExists({ gh, repo, pr, head, now }) {
+export function hasCompetingGrantRuns(runs, prNumber, head) {
+  const expectedExternalId = `grant-valid:${prNumber}:${head}`;
+  const actionsRuns = runs.filter(r => r.app?.id === ACTIONS_APP_ID && r.name === CONTEXT);
+  for (const r of actionsRuns) {
+    if (r.external_id !== expectedExternalId) {
+      return `competing ${CONTEXT} run ${r.id} has unexpected external_id ${r.external_id ?? 'missing'}`;
+    }
+  }
+  return null;
+}
+
+async function readCredentialAndComments(gh, repo, pr) {
   const cred = await gh(['api', `repos/${repo}/contents/rules/grant-credential.json?ref=main`, '-H', 'Accept: application/vnd.github.raw+json']);
   if (cred.code !== 0) return { ok: false, why: 'cannot read rules/grant-credential.json from main' };
   let credential; try { credential = JSON.parse(cred.stdout); } catch { return { ok: false, why: 'rules/grant-credential.json on main is not valid JSON' }; }
@@ -104,15 +126,110 @@ export async function verifiedGrantExists({ gh, repo, pr, head, now }) {
     if (!Array.isArray(items)) return { ok: false, why: 'PR comments response is not a list' };
     comments.push(...items); if (items.length < 100) break;
   }
+  return { ok: true, credential, comments };
+}
+
+export async function verifiedGrantExists({ gh, repo, pr, head, now }) {
+  const data = await readCredentialAndComments(gh, repo, pr);
+  if (!data.ok) return data;
+  const { credential, comments } = data;
   let attempts = 0;
-  for (const c of comments.filter(x => typeof x?.body === 'string').sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0))) {
-    for (const line of extractGrantLines(c.body.slice(0, 32768), 5)) {
-      if (attempts++ >= MAX_VERIFY_ATTEMPTS) return { ok: false, why: 'grant verification limit reached' };
-      let r; try { r = verifyGrant({ input: line, credential, expected: { repo, pr, sha: head }, now }); } catch { r = { valid: false }; }
-      if (r.valid) return { ok: true, commentId: c.id };
+  let sawExpired = false;
+  const authorCounts = new Map();
+  for (const [isRelay, bucket] of orderCommentsWithPriority(comments)) {
+    for (const c of bucket) {
+      const authorKey = String(c.user?.id ?? c.user?.login ?? 'unknown');
+      for (const line of extractGrantLines(c.body.slice(0, 32768), 5)) {
+        if (!isRelay) {
+          const used = authorCounts.get(authorKey) ?? 0;
+          if (used >= MAX_PER_AUTHOR_ATTEMPTS) continue;
+          authorCounts.set(authorKey, used + 1);
+        }
+        if (attempts++ >= MAX_VERIFY_ATTEMPTS) return { ok: false, why: 'grant verification limit reached' };
+        let r; try { r = verifyGrant({ input: line, credential, expected: { repo, pr, sha: head }, now }); } catch { r = { valid: false }; }
+        if (r.valid) return { ok: true, commentId: c.id, credential, comments };
+        if (r.reason === 'expired') sawExpired = true;
+      }
     }
   }
-  return { ok: false, why: 'no verified grant for the current head' };
+  return { ok: false, why: sawExpired ? 'grant has expired for the current head' : 'no verified grant for the current head' };
+}
+
+export async function verifiedExceptionGrantExists({ gh, repo, pr, head, now, credential, comments, changedFiles }) {
+  const files = [];
+  for (let page = 1; page <= MAX_FILE_PAGES; page++) {
+    const filesRes = await gh(['api', `repos/${repo}/pulls/${pr}/files?per_page=100&page=${page}`]);
+    if (filesRes.code !== 0) return { ok: false, why: 'cannot read PR files for exception check' };
+    let items; try { items = JSON.parse(filesRes.stdout); } catch { return { ok: false, why: 'PR files response is not JSON' }; }
+    if (!Array.isArray(items)) return { ok: false, why: 'PR files response is not a list' };
+    files.push(...items);
+    if (items.length < 100) break;
+    if (page === MAX_FILE_PAGES) return { ok: false, why: 'PR changed-file list truncated at 3000-file API cap' };
+  }
+  if (files.length >= MAX_PR_FILES || (Number.isInteger(changedFiles) && (changedFiles > files.length || changedFiles >= MAX_PR_FILES))) {
+    return { ok: false, why: 'PR changed-file list truncated or exceeds 3000-file API cap' };
+  }
+  const excPaths = touchedExceptionPaths(files).sort(compareUtf16);
+  if (excPaths.length === 0) return { ok: true, needed: false };
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  let attempts = 0;
+  const authorCounts = new Map();
+  for (const [isRelay, bucket] of orderCommentsWithPriority(comments)) {
+    for (const c of bucket) {
+      const authorKey = String(c.user?.id ?? c.user?.login ?? 'unknown');
+      for (const line of extractExceptionGrantLines(c.body.slice(0, 32768), 5)) {
+        if (!isRelay) {
+          const used = authorCounts.get(authorKey) ?? 0;
+          if (used >= MAX_PER_AUTHOR_ATTEMPTS) continue;
+          authorCounts.set(authorKey, used + 1);
+        }
+        if (attempts++ >= MAX_VERIFY_ATTEMPTS) return { ok: false, why: 'exception grant verification limit reached' };
+        const verdict = verifyExceptionGrant(line, credential, { repo, pr, sha: head, exceptionPaths: excPaths }, nowMs);
+        if (verdict.valid) return { ok: true, needed: true, commentId: c.id };
+      }
+    }
+  }
+  return { ok: false, why: `missing valid sdlc-grant-exception-v1 grant for exception paths: ${excPaths.join(', ')}` };
+}
+
+function toEnrollmentPr(pr) {
+  return {
+    head: {
+      ref: pr.headRefName ?? '',
+      repo: { full_name: pr.headRepository?.nameWithOwner ?? '' },
+    },
+    base: {
+      repo: { full_name: pr.baseRepository?.nameWithOwner ?? '' },
+    },
+    user: pr.author ? { login: pr.author.login, type: pr.author.__typename } : undefined,
+  };
+}
+
+async function listCheckRunsGh(gh, repo, head, checkName) {
+  const runs = [];
+  for (let page = 1; page <= MAX_CHECK_RUN_PAGES; page++) {
+    const r = await gh(['api', `repos/${repo}/commits/${head}/check-runs?check_name=${encodeURIComponent(checkName)}&filter=all&per_page=100&page=${page}`]);
+    if (r.code !== 0) return { ok: false, why: `cannot read ${checkName} check runs` };
+    let batch; try { batch = JSON.parse(r.stdout)?.check_runs ?? []; } catch { return { ok: false, why: 'check-runs response is not JSON' }; }
+    if (!Array.isArray(batch)) return { ok: false, why: 'check-runs response is not a list' };
+    runs.push(...batch);
+    if (batch.length < 100) return { ok: true, runs };
+    if (page === MAX_CHECK_RUN_PAGES) return { ok: false, why: `${checkName} check-runs pagination exceeded limit` };
+  }
+  return { ok: true, runs };
+}
+
+export async function checkContractGateEnrolledForMerge({ gh, repo, pr, head }) {
+  if (!classifyEnrollment(toEnrollmentPr(pr)).enrolled) return { ok: true, enrolled: false };
+  const res = await listCheckRunsGh(gh, repo, head, CONTRACT_GATE_ENROLLED_CHECK);
+  if (!res.ok) return res;
+  const newest = res.runs.filter(x => x.name === CONTRACT_GATE_ENROLLED_CHECK && x.app?.id === ACTIONS_APP_ID).sort((a, b) => (b.id ?? 0) - (a.id ?? 0))[0] ?? null;
+  if (!newest) return { ok: false, why: `missing ${CONTRACT_GATE_ENROLLED_CHECK} check run from Actions app for current head` };
+  if (newest.status !== 'completed' || newest.conclusion !== 'success') {
+    const state = newest.status === 'completed' ? newest.conclusion : newest.status;
+    return { ok: false, why: `newest ${CONTRACT_GATE_ENROLLED_CHECK} run is ${state}, not success` };
+  }
+  return { ok: true, enrolled: true };
 }
 
 export async function main(argv, deps = {}) {
@@ -138,10 +255,10 @@ export async function main(argv, deps = {}) {
     const r = await gh(['api', `repos/${repo}/rules/branches/main`]);
     try { return JSON.parse(r.stdout).filter(x => x.type === 'required_status_checks').flatMap(x => (x.parameters?.required_status_checks ?? []).map(c => c.context)); } catch { return []; }
   }
-  // Newest grant-valid check run per head, REST (the rollup hides superseded runs).
   async function grantRuns(head) {
-    const r = await gh(['api', `repos/${repo}/commits/${head}/check-runs?check_name=${encodeURIComponent(CONTEXT)}&filter=all&per_page=100`]);
-    try { return JSON.parse(r.stdout).check_runs ?? []; } catch { return []; }
+    const res = await listCheckRunsGh(gh, repo, head, CONTEXT);
+    if (!res.ok) throw new Error(res.why);
+    return res.runs;
   }
   const lastSuccess = runs => runs.filter(x => x.status === 'completed' && x.conclusion === 'success' && x.completed_at).map(x => x.completed_at).sort().pop();
   async function logFreshness(head, runs) {
@@ -180,7 +297,16 @@ export async function main(argv, deps = {}) {
 
     const doMerge = async cur => {
       if (cur.headRefOid !== head) { err('merge-pr: BLOCKED: head changed, aborting'); return 1; }
-      await logFreshness(head, await grantRuns(head));
+      const runsNow = await grantRuns(head);
+      const competing = hasCompetingGrantRuns(runsNow, number, head);
+      if (competing) return await blocked(cur, summarize(cur), [competing]);
+      const g = await verifiedGrantExists({ gh, repo, pr: number, head, now: new Date(now()) });
+      if (!g.ok) return await blocked(cur, summarize(cur), [`grant: ${g.why}`]);
+      const exc = await verifiedExceptionGrantExists({ gh, repo, pr: number, head, now: new Date(now()), credential: g.credential, comments: g.comments, changedFiles: cur.changedFiles });
+      if (!exc.ok) return await blocked(cur, summarize(cur), [`exception: ${exc.why}`]);
+      const cg = await checkContractGateEnrolledForMerge({ gh, repo, pr: cur, head });
+      if (!cg.ok) return await blocked(cur, summarize(cur), [`contract-gate: ${cg.why}`]);
+      await logFreshness(head, runsNow);
       log(`base at merge ${String(cur.baseRefOid).slice(0, 7)} (read at start ${String(pr.baseRefOid).slice(0, 7)})`);
       const m = await gh(['pr', 'merge', String(number), '-R', repo, '--squash', '--match-head-commit', head]);
       if (m.code !== 0) { err(`merge-pr: merge refused by GitHub: ${m.stderr.trim().split('\n')[0] || `gh exit ${m.code}`}`); return 1; }
@@ -192,19 +318,17 @@ export async function main(argv, deps = {}) {
       return 0;
     };
 
-    // 1. Wait for any in-progress grant-valid check run on the head to complete (cron/workflow_run refreshes).
-    const deadline = now() + timeout * 1000;
+    // 1. Check competing runs and pending/waiting state immediately (never spin on Waiting for grant).
     let runs = await grantRuns(head);
-    if (runs.some(r => r.status !== 'completed')) log('a grant-valid run is not completed yet; waiting for it');
-    while (runs.some(r => r.status !== 'completed')) {
-      if (now() >= deadline) return await blocked(pr, summarize(pr), [`grant-valid run still not completed after ${timeout}s`]);
-      await sleep(interval);
-      pr = await read();
-      if (pr.headRefOid !== head) { err('merge-pr: BLOCKED: head changed while waiting, aborting'); return 1; }
-      if (pr.state !== 'OPEN') { err(`merge-pr: BLOCKED: PR is ${pr.state}`); return 1; }
-      runs = await grantRuns(head);
+    const competing = hasCompetingGrantRuns(runs, number, head);
+    if (competing) return await blocked(pr, summarize(pr), [competing]);
+    const pendingRun = runs.find(r => r.status !== 'completed');
+    if (pendingRun) {
+      const title = pendingRun.output?.title ?? '';
+      return await blocked(pr, summarize(pr), [`${title || 'Waiting for grant'}: sdlc / grant-valid is ${pendingRun.status}`]);
     }
-    // 2. CLEAN: merge now.
+
+    // 2. CLEAN: re-verify grant/exception/contract-gate inside doMerge before merging.
     if (pr.mergeStateStatus === 'CLEAN') return await doMerge(pr);
 
     // 3. Not CLEAN: recoverable only when grant-valid is the sole non-green required context and a grant verifies.
@@ -224,8 +348,7 @@ export async function main(argv, deps = {}) {
     if (d.code !== 0) return await blocked(pr, checks0, [`could not dispatch ${WORKFLOW}: ${d.stderr.trim().split('\n')[0]}`]);
     log(`dispatched ${WORKFLOW} (verified grant, comment ${g.commentId})`);
 
-    // 4. The dispatched run completing successfully is the freshness signal (an unchanged result may
-    //    legitimately write no new check run), then CLEAN with no pending grant-valid run.
+    const deadline = now() + timeout * 1000;
     for (;;) {
       await sleep(interval);
       pr = await read();

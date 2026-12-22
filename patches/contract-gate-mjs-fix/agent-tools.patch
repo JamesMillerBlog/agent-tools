@@ -1,0 +1,48 @@
+diff --git a/.github/workflows/contract-gate.yml b/.github/workflows/contract-gate.yml
+--- a/.github/workflows/contract-gate.yml
++++ b/.github/workflows/contract-gate.yml
+@@ -106,7 +106,10 @@
+           EXPECTED_ENROLLED: 'true'
+           LINEAR_READ_KEY: ${{ secrets.LINEAR_READ_KEY }}
+           GH_TOKEN: ${{ github.token }}
+-        run: node patches/proofs-activation-v3/run-contract-gate.mjs.txt
++        run: |
++          cp patches/proofs-activation-v3/run-contract-gate.mjs.txt patches/proofs-activation-v3/run-contract-gate.mjs
++          trap 'rm -f patches/proofs-activation-v3/run-contract-gate.mjs' EXIT
++          node patches/proofs-activation-v3/run-contract-gate.mjs
+ 
+   contract-gate-not-enrolled:
+     name: contract-gate-not-enrolled
+@@ -143,4 +146,7 @@
+         env:
+           EXPECTED_ENROLLED: 'false'
+           GH_TOKEN: ${{ github.token }}
+-        run: node patches/proofs-activation-v3/run-contract-gate.mjs.txt
++        run: |
++          cp patches/proofs-activation-v3/run-contract-gate.mjs.txt patches/proofs-activation-v3/run-contract-gate.mjs
++          trap 'rm -f patches/proofs-activation-v3/run-contract-gate.mjs' EXIT
++          node patches/proofs-activation-v3/run-contract-gate.mjs
+diff --git a/patches/proofs-activation-v3/contract-gate.yml.txt b/patches/proofs-activation-v3/contract-gate.yml.txt
+--- a/patches/proofs-activation-v3/contract-gate.yml.txt
++++ b/patches/proofs-activation-v3/contract-gate.yml.txt
+@@ -106,7 +106,10 @@
+           EXPECTED_ENROLLED: 'true'
+           LINEAR_READ_KEY: ${{ secrets.LINEAR_READ_KEY }}
+           GH_TOKEN: ${{ github.token }}
+-        run: node patches/proofs-activation-v3/run-contract-gate.mjs.txt
++        run: |
++          cp patches/proofs-activation-v3/run-contract-gate.mjs.txt patches/proofs-activation-v3/run-contract-gate.mjs
++          trap 'rm -f patches/proofs-activation-v3/run-contract-gate.mjs' EXIT
++          node patches/proofs-activation-v3/run-contract-gate.mjs
+ 
+   contract-gate-not-enrolled:
+     name: contract-gate-not-enrolled
+@@ -143,4 +146,7 @@
+         env:
+           EXPECTED_ENROLLED: 'false'
+           GH_TOKEN: ${{ github.token }}
+-        run: node patches/proofs-activation-v3/run-contract-gate.mjs.txt
++        run: |
++          cp patches/proofs-activation-v3/run-contract-gate.mjs.txt patches/proofs-activation-v3/run-contract-gate.mjs
++          trap 'rm -f patches/proofs-activation-v3/run-contract-gate.mjs' EXIT
++          node patches/proofs-activation-v3/run-contract-gate.mjs

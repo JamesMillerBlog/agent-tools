@@ -484,4 +484,88 @@ describe('guard-git-push (JAM-354)', () => {
     expect(existsSync(join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-commit'))).toBe(false);
     expect(check([work]).status).toBe(0);
   }, 30000);
+  // --- security review round 3 (blind review: MUST 1..4, NICE 5) ----------
+
+  it('refuses a repo whose active credential helper comes from an included config file, and --check reports it open', async () => {
+    const { work } = makeRepo('include-helper');
+    const gitdir = GIT_DIR(work);
+    await writeFile(join(gitdir, 'extra-config'), '[credential]\n\thelper = store\n');
+    const cfg = await readFile(join(gitdir, 'config'), 'utf8');
+    await writeFile(join(gitdir, 'config'), `${cfg}[include]\n\tpath = extra-config\n`);
+
+    const result = apply(work);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('included');
+    expect(check([work]).status).not.toBe(0);
+    expect(check([work]).stderr).toContain('included');
+  }, 30000);
+
+  it('writes the guard core.hooksPath to the worktree scope when a worktree-level hooksPath would shadow a local write', async () => {
+    const { work } = makeRepo('wt-hooks');
+    const evil = join(scratch, 'wt-evil-hooks');
+    await mkdir(evil, { recursive: true });
+    git(work, ['config', 'extensions.worktreeConfig', 'true']);
+    git(work, ['config', '--worktree', 'core.hooksPath', evil]);
+
+    const result = apply(work);
+    expect(result.status).toBe(0);
+    expect(git(work, ['config', '--worktree', '--get', 'core.hooksPath']).stdout.trim()).toBe(
+      '.git/sdlc-guard-hooks',
+    );
+
+    const host = push(work, hostEnv);
+    expect(host.status).not.toBe(0);
+    expect(host.stderr).toContain('REFUSED');
+    expect(check([work]).status).toBe(0);
+  }, 30000);
+
+  it('resets an unscoped worktree-level credential.helper on apply', () => {
+    const { work } = makeRepo('wt-unscoped-creds');
+    git(work, ['config', 'extensions.worktreeConfig', 'true']);
+    git(work, ['config', '--worktree', 'credential.helper', 'store']);
+
+    expect(apply(work).status).toBe(0);
+    expect(
+      git(work, ['config', '--worktree', '--get-all', 'credential.helper']).stdout.trim(),
+    ).toBe('');
+    expect(check([work]).status).toBe(0);
+  }, 30000);
+
+  it('refuses a symlinked .git/config and --check reports the repo open', async () => {
+    const { work } = makeRepo('symlink-config');
+    const gitdir = GIT_DIR(work);
+    const outside = join(scratch, 'config-outside');
+    const cfg = await readFile(join(gitdir, 'config'), 'utf8');
+    await rm(join(gitdir, 'config'));
+    await writeFile(outside, cfg);
+    await symlink(outside, join(gitdir, 'config'));
+
+    const result = apply(work);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('symlink');
+    expect(await readFile(outside, 'utf8')).toBe(cfg);
+
+    const c = check([work]);
+    expect(c.status).not.toBe(0);
+    expect(c.stderr).toContain('symlink');
+  }, 30000);
+
+  it('--check rejects a tampered orphaned shim left in the guard hooks dir', async () => {
+    const { work } = makeRepo('tampered-orphan');
+    await mkdir(join(work, '.husky/_'), { recursive: true });
+    await writeFile(join(work, '.husky/_', 'pre-commit'), '#!/bin/sh\n', { mode: 0o755 });
+    git(work, ['config', 'core.hooksPath', '.husky/_']);
+    expect(apply(work).status).toBe(0);
+
+    await rm(join(work, '.husky/_', 'pre-commit'));
+    await writeFile(
+      join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-commit'),
+      '#!/bin/sh\necho tampered\n',
+      { mode: 0o755 },
+    );
+
+    const result = check([work]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('shim');
+  }, 30000);
 });

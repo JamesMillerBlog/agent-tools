@@ -5,7 +5,10 @@
 #   - resets every credential.*.helper (unscoped and URL-scoped) in LOCAL and
 #     WORKTREE config (global/system config is out of scope for this guard)
 #   - installs a guard pre-push hook that refuses pushes unless they come from
-#     the container (SDLC_IN_CONTAINER=1 or /.dockerenv; =0 forces host)
+#     the container (SDLC_IN_CONTAINER=1 or /.dockerenv; =0 forces host).
+#     NOTE: on a host that is itself a container, /.dockerenv exists there and
+#     the fallback makes the guard inert for pushes without an explicit
+#     SDLC_IN_CONTAINER value; audit such hosts with SDLC_IN_CONTAINER=0
 #   - repos with core.hooksPath set (husky style) are chained: core.hooksPath
 #     points at a guard-owned dir whose pre-push refuses on host and otherwise
 #     execs the original hooks; other original hooks get pass-through shims
@@ -49,6 +52,41 @@ done
 
 resolve() {
   git -C "$1" rev-parse --show-toplevel 2>/dev/null
+}
+
+worktree_config_enabled() {
+  [ "$(git -C "$1" config --local --get extensions.worktreeConfig 2>/dev/null || true)" = "true" ]
+}
+
+# Keys whose effective local/worktree values come from files other than the
+# repo's own config files, i.e. pulled in via include.path / includeIf. Those
+# values are invisible to file-scoped reads (git config --local does not
+# follow includes), so both the reset and --check must treat them as foreign.
+config_outsiders() {
+  git -C "$1" config --list --show-origin --show-scope 2>/dev/null \
+    | awk '
+        ($1 == "local" || $1 == "worktree") && $2 ~ /^file:/ {
+          origin = $2; sub(/^file:/, "", origin)
+          if (origin != ".git/config" && origin != ".git/config.worktree") {
+            key = $3; sub(/=.*$/, "", key)
+            print key
+          }
+        }'
+}
+
+guard_relevant_outsider() {
+  config_outsiders "$1" "$2" \
+    | grep -E '^(credential(\..*)?\.helper|core\.hooksPath)$' | head -n 1
+}
+
+# $1 = secured target path; content on stdin. Write through a temp file and
+# rename: rename replaces a destination symlink instead of following it, so a
+# racing swap of the target cannot redirect the write.
+install_file() {
+  local t="$1" tmp
+  tmp="$t.tmp.$$"
+  cat > "$tmp" || return 1
+  mv -f -- "$tmp" "$t" || return 1
 }
 
 # Paths reach generated shell text and config writes; a path containing
@@ -105,6 +143,12 @@ reset_credential_helpers() {
   # entry (REQ-GUARD-2) and keeps the previous value if the write fails.
   git -C "$top" config --local --replace-all credential.helper "" \
     || { echo "guard: credential.helper reset failed in $top" >&2; return 1; }
+  # A worktree-scoped unscoped helper stacks above the local one and survives
+  # a local-only reset, so reset it in the same scope when the extension is on.
+  if worktree_config_enabled "$top"; then
+    git -C "$top" config --worktree --replace-all credential.helper "" \
+      || { echo "guard: worktree credential.helper reset failed in $top" >&2; return 1; }
+  fi
   # URL-scoped helpers (credential.<url>.helper) would still apply on matching
   # remotes, so every remaining one is removed from local and worktree config.
   for scope in local worktree; do
@@ -181,6 +225,34 @@ apply_repo() {
   gitdir_real="$(realpath -e "$gitdir" 2>/dev/null)" \
     || { echo "guard: cannot resolve git dir of $repo" >&2; return 1; }
 
+  # git config writes follow a symlinked config file outside the repo, so
+  # refuse before any write touches it.
+  if [ -L "$gitdir_real/config" ]; then
+    echo "guard: refusing symlinked .git/config in $repo" >&2
+    return 1
+  fi
+  if worktree_config_enabled "$top" && [ -L "$gitdir_real/config.worktree" ]; then
+    echo "guard: refusing symlinked .git/config.worktree in $repo" >&2
+    return 1
+  fi
+  # Values pulled in through include.path / includeIf are invisible to the
+  # file-scoped reset below, so refuse instead of printing guarded over a
+  # config the guard never controlled.
+  local outsider
+  outsider="$(guard_relevant_outsider "$top" "$gitdir_real")"
+  if [ -n "$outsider" ]; then
+    echo "guard: refusing $top: $outsider is set by an included config file; merge it into .git/config or remove the include" >&2
+    return 1
+  fi
+
+  # A worktree-level core.hooksPath outranks any local write at runtime, so the
+  # guard path must land in the same scope; never print guarded while shadowed.
+  local hooks_scope="local"
+  if worktree_config_enabled "$top" \
+     && [ -n "$(git -C "$top" config --worktree --get core.hooksPath 2>/dev/null || true)" ]; then
+    hooks_scope="worktree"
+  fi
+
   # --path expands values like ~/hooks so the chain records a usable path.
   local hooks
   hooks="$(git -C "$top" config --path --get core.hooksPath 2>/dev/null || true)"
@@ -212,7 +284,7 @@ apply_repo() {
     mkdir -p "$gitdir_real/hooks" \
       || { echo "guard: cannot create hooks dir in $top" >&2; return 1; }
     secure_write_path "$hook" "$gitdir_real" || return 1
-    hook_script "" > "$hook" || return 1
+    hook_script "" | install_file "$hook" || return 1
     chmod 755 "$hook" || return 1
     echo "guarded: $top (default hooks)" >&2
     return 0
@@ -257,13 +329,14 @@ apply_repo() {
   mkdir -p "$guarddir_real" \
     || { echo "guard: cannot create guard hooks dir in $top" >&2; return 1; }
   secure_write_path "$guarddir_real/pre-push" "$gitdir_real" || return 1
-  hook_script "$orig" > "$guarddir_real/pre-push" || return 1
+  hook_script "$orig" | install_file "$guarddir_real/pre-push" || return 1
   chmod 755 "$guarddir_real/pre-push" || return 1
 
   # Pass-through shims so the repo's own other hooks (pre-commit, commit-msg...)
   # keep running from the guard-owned dir. Each shim is a no-op when the
   # original hook is gone or not executable, matching git's own behavior.
-  local f name kept=" pre-push "
+  local f name target keep k
+  local -a kept=("pre-push")
   if [ -d "$origabs" ]; then
     local target
     for f in "$origabs"/*; do
@@ -273,28 +346,30 @@ apply_repo() {
         pre-push | *.sample) continue ;;
       esac
       assert_no_control "$name" "original hook name" || return 1
-      kept="$kept$name "
+      kept+=("$name")
       target="$(shell_escape "$orig")/$(shell_escape "$name")"
       secure_write_path "$guarddir_real/$name" "$gitdir_real" || return 1
-      shim_script "$target" > "$guarddir_real/$name" || return 1
+      shim_script "$target" | install_file "$guarddir_real/$name" || return 1
       chmod 755 "$guarddir_real/$name" || return 1
     done
   fi
   # Prune orphaned shims from earlier applies so the guard dir mirrors the
-  # original hooks dir (pre-push itself is always current).
+  # original hooks dir (pre-push itself is always current). Names are matched
+  # exactly per entry so a hook name containing a space cannot count as kept.
   for f in "$guarddir_real"/*; do
     [ -f "$f" ] || continue
     name="$(basename "$f")"
-    case "$kept" in
-      *" $name "*) ;;
-      *)
-        secure_write_path "$guarddir_real/$name" "$gitdir_real" || return 1
-        rm -f -- "$guarddir_real/$name" || return 1
-        ;;
-    esac
+    keep=0
+    for k in "${kept[@]}"; do
+      if [ "$k" = "$name" ]; then keep=1; break; fi
+    done
+    if [ "$keep" != 1 ]; then
+      secure_write_path "$guarddir_real/$name" "$gitdir_real" || return 1
+      rm -f -- "$guarddir_real/$name" || return 1
+    fi
   done
-  git -C "$top" config --local core.hooksPath "$GUARD_HOOKS_REL" \
-    || { echo "guard: core.hooksPath update failed in $top" >&2; return 1; }
+  git -C "$top" config --$hooks_scope core.hooksPath "$GUARD_HOOKS_REL" \
+    || { echo "guard: core.hooksPath update failed in $top ($hooks_scope scope)" >&2; return 1; }
   echo "guarded: $top (chained over $orig)" >&2
 }
 
@@ -306,6 +381,25 @@ check_repo() {
   gitdir="$(git -C "$top" rev-parse --absolute-git-dir)"
   gitdir_real="$(realpath -e "$gitdir" 2>/dev/null)" \
     || { echo "open: $top (no git dir)" >&2; return 1; }
+
+  # git config writes follow a symlinked config file outside the repo; such a
+  # repo is not safe to guard and not guarded.
+  if [ -L "$gitdir_real/config" ]; then
+    echo "open: $top (symlinked .git/config)" >&2
+    ok=0
+  fi
+  if worktree_config_enabled "$top" && [ -L "$gitdir_real/config.worktree" ]; then
+    echo "open: $top (symlinked .git/config.worktree)" >&2
+    ok=0
+  fi
+  # Values pulled in through include.path / includeIf are invisible to the
+  # file-scoped checks below; fail open while any of them is active.
+  local outsider
+  outsider="$(guard_relevant_outsider "$top" "$gitdir_real")"
+  if [ -n "$outsider" ]; then
+    echo "open: $top ($outsider is set by an included config file)" >&2
+    ok=0
+  fi
 
   # The unscoped local helper must be reset to a single empty entry, and no
   # non-empty credential.*.helper may remain in local or worktree config
@@ -394,15 +488,27 @@ check_repo() {
             if [ ! -f "$guarddir_real/$name" ] || [ ! -x "$guarddir_real/$name" ]; then
               echo "open: $top (missing or non-executable shim for $name; re-run apply)" >&2
               ok=0
-            else
-              expected="$(shim_script "$(shell_escape "$orig")/$(shell_escape "$name")")"
-              if ! printf '%s\n' "$expected" | cmp -s - "$guarddir_real/$name"; then
-                echo "open: $top (shim $name modified; re-run apply)" >&2
-                ok=0
-              fi
             fi
           done
         fi
+        # Every guard-dir file except pre-push must byte-match a shim for a
+        # current original hook; anything else is orphaned or tampered.
+        local gf gname
+        for gf in "$guarddir_real"/*; do
+          [ -f "$gf" ] || continue
+          gname="$(basename "$gf")"
+          [ "$gname" = "pre-push" ] && continue
+          if [ ! -f "$oabs/$gname" ]; then
+            echo "open: $top (orphaned shim $gname; re-run apply)" >&2
+            ok=0
+          else
+            expected="$(shim_script "$(shell_escape "$orig")/$(shell_escape "$gname")")"
+            if ! printf '%s\n' "$expected" | cmp -s - "$gf"; then
+              echo "open: $top (shim $gname modified; re-run apply)" >&2
+              ok=0
+            fi
+          fi
+        done
       fi
     fi
   else

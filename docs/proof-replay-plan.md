@@ -1,7 +1,7 @@
 # Trusted CI Proof Replay — Implemented Design (JAM-359)
 
 This document describes the implemented proof replay design that pairs with the
-Linear contract v3 gate (`PR 98`). **PR 108 depends on PR 98** (`JamesMillerBlog/linear-contract-proofs-v3`, head `a3f5d51`) and is rebased on top of it. PR 108 contains **no contract-binding logic of its own**: all ticket binding, trusted-base verification, Linear contract loading, and record-to-contract binding (including `command.argv === req.check` and strict `approvedAt`) come exclusively from PR 98's single shared module `src/lib/contract-binding.js` (`resolveTrustedTicket`, `verifyTrustedBase`, `loadApprovedContract`, `bindRecordsToContract`). **Merge order: PR 98 first, then rebase PR 108 onto `main`.**
+Linear contract v3 gate (`PR 98`). **PR 108 depends on PR 98** (`JamesMillerBlog/linear-contract-proofs-v3`, head `b334d37`) and is rebased on top of it. PR 108 contains **no contract-binding logic of its own**: all ticket binding (via James's domain-separated `sdlc-grant-v3` merge grant; missing grant returns `TICKET_GRANT_WAITING`), trusted-base verification, Linear contract loading, and record-to-contract binding (including `command.argv === req.check` and strict `approvedAt`) come exclusively from PR 98's single shared module `src/lib/contract-binding.js` (`resolveTrustedTicket`, `verifyTrustedBase`, `loadApprovedContract`, `bindRecordsToContract`). **Merge order: PR 98 first, then rebase PR 108 onto `main`.**
 
 ## What runs where
 
@@ -57,7 +57,7 @@ docker run --rm --pull never
 
 ## Per-step token and permissions model
 
-Workflow-level permissions: `contents: read` and `checks: read` only (no write permissions, no secrets).
+Workflow-level permissions: `contents: read`, `checks: read`, `pull-requests: read`, `issues: read`, and `actions: read` only (all read-only, no write permissions).
 
 | Step | Token / Secrets | What it sees |
 | --- | --- | --- |

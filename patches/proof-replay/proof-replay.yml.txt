@@ -2,11 +2,13 @@
 # Trusted base-branch proof replay workflow (JAM-359).
 # - Triggers: workflow_run ONLY (upstream sdlc workflow; never workflow_dispatch or pull_request_target).
 # - Concurrency: one replay per PR at a time.
-# - Permissions: contents: read and checks: read ONLY (no write tokens, no secrets in replay step).
+# - Permissions: contents, checks, pull-requests, issues, actions — ALL read-only (no write permissions).
 # - base-tools is pinned to github.sha (immutable commit of the trusted workflow run).
+# - Ticket authority comes ONLY from a valid sdlc-grant-v3 merge grant verified by
+#   PR 98's shared src/lib/contract-binding.js (resolveTrustedTicket with PR grant comments +
+#   credential at github.sha). Missing grant returns TICKET_GRANT_WAITING (non-pass, exits 1).
 # - Target PR, head SHA, and base SHA are resolved strictly from workflow_run.head_sha and
 #   workflow_run.pull_requests via the GitHub API (never falls back to main).
-# - Proof records and contract requirements are populated via prepareReplayInputs (base-side).
 # - Every recorded proof command executes inside the pinned sdlc image via
 #   `docker run --rm --pull never` with exact-matched --mount/--tmpfs and allowlisted env (SAFE_PATH).
 # - Replay manifest is uploaded as a single-file GitHub Actions artifact (sdlc-proof-replay-manifest)
@@ -21,6 +23,9 @@ on:
 permissions:
   contents: read
   checks: read
+  pull-requests: read
+  issues: read
+  actions: read
 
 concurrency:
   group: sdlc-proof-replay-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
@@ -60,15 +65,30 @@ jobs:
           import { readFile, appendFile } from 'node:fs/promises';
           import { randomBytes } from 'node:crypto';
           import { resolveReplayTarget } from './base-tools/src/lib/proof-replay-event.js';
+          const api = process.env.GITHUB_API_URL || 'https://api.github.com';
+          const repo = process.env.GITHUB_REPOSITORY;
+          const repoRes = await fetch(`${api}/repos/${repo}`, {
+            headers: {
+              authorization: `Bearer ${process.env.GH_TOKEN}`,
+              accept: 'application/vnd.github+json',
+              'user-agent': 'sdlc-proof-replay',
+            },
+          });
+          if (!repoRes.ok) {
+            console.error(`repository metadata lookup failed (HTTP ${repoRes.status})`);
+            process.exit(1);
+          }
+          const repoInfo = await repoRes.json();
           const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const res = await resolveReplayTarget({
             eventName: process.env.GITHUB_EVENT_NAME,
             event,
-            repo: process.env.GITHUB_REPOSITORY,
+            repo,
+            defaultBranch: repoInfo.default_branch,
             expectedWorkflowPath: '.github/workflows/self-gate.yml',
             expectedWorkflowName: 'sdlc',
             token: process.env.GH_TOKEN,
-            apiUrl: process.env.GITHUB_API_URL || 'https://api.github.com',
+            apiUrl: api,
           });
           if (!res.ok) {
             console.error(`replay target refused: ${res.message}`);
@@ -84,33 +104,40 @@ jobs:
           await appendFile(process.env.GITHUB_OUTPUT, lines);
           JS
 
-      - name: 'Prepare proof records from approved Linear contract (PR 98 contract reader)'
+      - name: 'Prepare proof records from approved Linear contract (PR 98 contract-binding.js)'
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
           LINEAR_READ_KEY: ${{ secrets.LINEAR_READ_KEY }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
-          PR_BASE_SHA: ${{ steps.target.outputs.base_sha }}
+          PR_HEAD_SHA: ${{ steps.target.outputs.head_sha }}
           SDLC_RECORDS_DIR: ${{ runner.temp }}/proof-records
         run: |
           node --input-type=module <<'JS'
           import { appendFile } from 'node:fs/promises';
           import { randomBytes } from 'node:crypto';
           import { parseProofMetadata } from './base-tools/src/lib/proof-gate.js';
-          import { loadApprovedContract, resolveTrustedTicket, verifyTrustedBase } from './base-tools/src/lib/contract-binding.js';
+          import { githubContractAPI, pages } from './base-tools/src/lib/contract-authority.js';
+          import {
+            loadApprovedContract,
+            resolveTrustedTicket,
+            TICKET_GRANT_WAITING,
+            verifyTrustedBase,
+          } from './base-tools/src/lib/contract-binding.js';
           import { prepareReplayInputs } from './base-tools/src/lib/proof-replay-prepare.js';
-          const api = process.env.GITHUB_API_URL || 'https://api.github.com';
+          const apiUrl = process.env.GITHUB_API_URL || 'https://api.github.com';
           const repo = process.env.GITHUB_REPOSITORY;
           const prNumber = Number(process.env.PR_NUMBER);
+          const contractApi = githubContractAPI(process.env.GH_TOKEN);
           const headers = {
             authorization: `Bearer ${process.env.GH_TOKEN}`,
             accept: 'application/vnd.github+json',
             'user-agent': 'sdlc-proof-replay',
           };
           const [repoRes, prRes] = await Promise.all([
-            fetch(`${api}/repos/${repo}`, { headers }),
-            fetch(`${api}/repos/${repo}/pulls/${prNumber}`, { headers }),
+            fetch(`${apiUrl}/repos/${repo}`, { headers }),
+            fetch(`${apiUrl}/repos/${repo}/pulls/${prNumber}`, { headers }),
           ]);
           if (!repoRes.ok || !prRes.ok) {
             console.error(`GitHub metadata lookup failed (repo=${repoRes.status}, pr=${prRes.status})`);
@@ -118,13 +145,6 @@ jobs:
           }
           const repoInfo = await repoRes.json();
           const pr = await prRes.json();
-          // Shared PR 98 contract-binding.js guarantees: ticket binding, trusted default-branch base,
-          // immutable github.sha trust root, Linear contract grant, and exact req.check/approvedAt binding.
-          const ticketRes = resolveTrustedTicket(pr);
-          if (!ticketRes.ok) {
-            console.error(`trusted ticket resolution failed: ${ticketRes.reason}`);
-            process.exit(1);
-          }
           const baseRes = verifyTrustedBase({
             baseRef: pr.base?.ref,
             defaultBranch: repoInfo.default_branch,
@@ -132,6 +152,24 @@ jobs:
           });
           if (!baseRes.ok) {
             console.error(`trusted base verification failed: ${baseRes.reason}`);
+            process.exit(1);
+          }
+          const credFile = await contractApi(`/repos/${repo}/contents/rules/grant-credential.json?ref=${encodeURIComponent(process.env.GITHUB_SHA)}`);
+          const credential = JSON.parse(Buffer.from(credFile.content, 'base64').toString('utf8'));
+          const comments = await pages(contractApi, `/repos/${repo}/issues/${prNumber}/comments`);
+          const ticketRes = resolveTrustedTicket(pr, {
+            comments,
+            credential,
+            now: Date.now(),
+          });
+          if (!ticketRes.ok) {
+            if (ticketRes.reason === TICKET_GRANT_WAITING) {
+              const delim = `EOF_${randomBytes(8).toString('hex')}`;
+              await appendFile(process.env.GITHUB_OUTPUT, `replay_verdict<<${delim}\nWAITING\n${delim}\n`);
+              console.log(`WAITING: ${ticketRes.reason}`);
+              process.exit(1);
+            }
+            console.error(`trusted ticket resolution failed: ${ticketRes.reason}`);
             process.exit(1);
           }
           const contractResult = await loadApprovedContract({
@@ -143,13 +181,17 @@ jobs:
             linearKey: process.env.LINEAR_READ_KEY,
             githubToken: process.env.GH_TOKEN,
           });
+          if (ticketRes.contractHash && ticketRes.contractHash !== contractResult.hash) {
+            console.error('merge grant contractHash disagrees with approved Linear contract hash');
+            process.exit(1);
+          }
           const meta = parseProofMetadata(pr.body ?? '');
           const res = await prepareReplayInputs({
             repo,
             contractResult,
             recordsDir: process.env.SDLC_RECORDS_DIR,
             recordUrls: meta.urls,
-            headSha: pr.head?.sha,
+            headSha: process.env.PR_HEAD_SHA,
           });
           if (!res.ok) {
             console.error(`prepare replay inputs failed: ${res.message}`);

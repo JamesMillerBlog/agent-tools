@@ -60,7 +60,7 @@ export const commands = [
   {
     name: "proof",
     slice: "S0",
-    description: "Record and verify requirement proofs; verify containment",
+    description: "Record and verify requirement proofs",
   },
   {
     name: "status",

@@ -3,7 +3,6 @@ import { readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { failure, success } from "../lib/json.js";
-import { verifyContainment } from "../lib/proof.js";
 import { loadAnchor } from "../lib/attest.js";
 import {
   bounded,
@@ -109,10 +108,6 @@ function parseRun(args) {
  * @param {string[]} args @param {import('../cli.js').CommandContext} context
  * @param {any} [dependencies] */
 export async function run(args, context, dependencies = {}) {
-  if (args.length === 2 && args[0] === "verify" && args[1] === "containment") {
-    const result = await verifyContainment();
-    return result.met ? success(result) : failure(result.problems, 1, result);
-  }
   try {
     const now = dependencies.now ?? Date.now;
     const read = dependencies.readAttestFile ?? readFile;

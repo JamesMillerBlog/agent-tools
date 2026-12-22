@@ -7,7 +7,6 @@ import { failure, success } from '../lib/json.js'
 import { loadAnchor, verifyAttestation } from '../lib/attest.js'
 import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
 import { checkBody } from '../lib/pr-body.js'
-import { evaluateRequires, parseRequires } from '../lib/requires.js'
 import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
 
 const exec = promisify(execFile)
@@ -169,24 +168,6 @@ async function attestationCheck(context) {
 }
 
 /**
- * `<!-- sdlc:requires NAME -->` markers in the PR body block the gate until each
- * named dependency is met. No markers: skipped. Unreadable event: the pr-marker
- * check already fails, so this stays a skip rather than a duplicate failure.
- * @param {import('../cli.js').CommandContext} context
- * @returns {Promise<{name: string, status: string, message: string}[]>}
- */
-async function requiresChecks(context) {
-  let body = ''
-  try {
-    const value = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request?.body
-    if (typeof value === 'string') body = value
-  } catch { /* pr-marker reports it */ }
-  const names = parseRequires(body)
-  if (!names.length) return [{ name: 'requires', status: 'skip', message: 'no sdlc:requires dependencies declared' }]
-  return evaluateRequires(names)
-}
-
-/**
  * Summary, Verification and Risks must hold real text (see src/lib/pr-body.js).
  * An unreadable event or non-string body is the pr-marker check's failure, so skip here.
  * @param {import('../cli.js').CommandContext} context
@@ -229,7 +210,6 @@ export async function run(args, context) {
 
   checks.push(await attestationCheck(context))
   checks.push(await secretsCheck(context))
-  checks.push(...await requiresChecks(context))
   checks.push(await bodyCheck(context))
 
   const command = context.env.SDLC_TEST_COMMAND || ''

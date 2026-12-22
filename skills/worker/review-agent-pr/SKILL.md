@@ -30,7 +30,7 @@ Draft a numbered list. Tag each item:
 - `[MUST]` blocking: bug, missing requirement, red required check, scope or protected-path breach.
 - `[NICE]` optional improvement. Never blocks.
 
-Cite `file:line` for each. Keep each item to what is wrong and the expected fix. If you have a second-opinion tool available (an advisor model or a reviewer worker), have it challenge the list once before sending: ask what you missed or misclassified, then revise.
+Cite `file:line` for each. Keep each item to what is wrong and the expected fix. If you need a second opinion, get it only from a reviewer worker (a fresh, separate, read-only worker), and have it challenge the list once before sending: ask what you missed or misclassified, then revise.
 
 If there are zero `[MUST]` items and required checks are green, go to step 5.
 

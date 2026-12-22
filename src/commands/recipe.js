@@ -655,9 +655,15 @@ async function create(env, dependencies, stderr) {
       "-c",
       "rm -f /run/sdlc/askpass /home/agent/.sdlc-askpass",
     ]);
-    if (env.SDLC_TICKET) {
+    if (env.SDLC_TICKET !== undefined) {
       if (!TICKET.test(env.SDLC_TICKET))
         throw new RecipeError("Invalid SDLC_TICKET", 2);
+      const refTicket = /(?:^|\/)(JAM-\d+)(?:\/|$)/i.exec(ref)?.[1]?.toUpperCase();
+      if (refTicket && refTicket !== env.SDLC_TICKET)
+        throw new RecipeError(
+          `SDLC_TICKET (${env.SDLC_TICKET}) does not match ref branch ticket (${refTicket})`,
+          2,
+        );
       if (publicOnly || !token)
         throw new RecipeError(
           "Contract proof provisioning requires authenticated app token",
@@ -685,6 +691,8 @@ async function create(env, dependencies, stderr) {
           );
         digest = match;
       }
+      const provisionEnv = { ...env };
+      delete provisionEnv.ORCA_CLI_COMMAND;
       await (
         dependencies.provisionContractProofContext ||
         provisionContractProofContext
@@ -694,7 +702,7 @@ async function create(env, dependencies, stderr) {
         ticket: env.SDLC_TICKET,
         image: digest,
         githubToken: token.token,
-        env,
+        env: provisionEnv,
         execute: (/** @type {string[]} */ args, /** @type {string} */ bytes) =>
           execute("docker", args, bytes),
       });

@@ -127,14 +127,37 @@ export async function publish(args, dependencies = {}) {
       await inside(['sh', '-c', 'umask 077; cat > "$1"', 'write-proof', path], proof.content)
       proofArgs.push('--proof', path)
     }
-    let resolvedReqs = reqs
-    if (!resolvedReqs) {
+    const rawContext = (await inside(['node', '--input-type=module', '-e', 'import fs from "node:fs";const p="/run/sdlc/proof-context.json";if(!fs.existsSync(p))process.exit(0);process.stdout.write(fs.readFileSync(p,"utf8"));'])).trim()
+    /** @type {string[] | null} */
+    let contractReqs = null
+    if (rawContext) {
+      let parsedContext
       try {
-        const raw = (await inside(['node', '-e', 'const fs=require("node:fs");const p="/run/sdlc/proof-context.json";if(!fs.existsSync(p))process.exit(0);const c=JSON.parse(fs.readFileSync(p,"utf8"));if(c&&c.contract&&c.requirements)console.log(Object.keys(c.requirements).join(","));'])).trim()
-        if (raw && raw.split(',').every(id => REQ_ID.test(id))) resolvedReqs = raw
-      } catch {}
+        parsedContext = JSON.parse(rawContext)
+      } catch {
+        throw new Error('Container proof-context.json is malformed')
+      }
+      if (parsedContext?.contract) {
+        if (!parsedContext.requirements || typeof parsedContext.requirements !== 'object' || Array.isArray(parsedContext.requirements)) {
+          throw new Error('Container proof-context.json requirements invalid')
+        }
+        const keys = Object.keys(parsedContext.requirements)
+        if (!keys.length || !keys.every(id => REQ_ID.test(id))) {
+          throw new Error('Container proof-context.json requirement IDs invalid')
+        }
+        contractReqs = keys
+      }
     }
-    if (!resolvedReqs) resolvedReqs = 'REQ-CONT-01'
+    let resolvedReqs = reqs
+    if (resolvedReqs && contractReqs) {
+      const requested = resolvedReqs.split(',')
+      if (requested.some(id => !contractReqs.includes(id))) {
+        throw new Error('Explicit --reqs contains requirement ID not declared in approved contract')
+      }
+    }
+    if (!resolvedReqs) {
+      resolvedReqs = contractReqs ? contractReqs.join(',') : 'REQ-CONT-01'
+    }
     // Run checked-out CLI so bootstrapping does not depend on stale image tools.
     // Its privacy gate scans proofs before any remote publication.
     const result = JSON.parse(await inside(['node', 'bin/sdlc', 'pr', 'open', '--ticket', tickets[0], '--reqs', resolvedReqs, '--summary', sections.summary, '--verification', sections.verification, '--risks', sections.risks, ...(title ? ['--title', title] : []), ...(lease ? ['--lease', lease] : []), ...proofArgs, '--json']))

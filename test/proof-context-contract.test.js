@@ -1,11 +1,13 @@
 // @ts-check
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { generateKeyPair, issueCert } from "../src/lib/attest.js";
 import { run as proofRun } from "../src/commands/proof.js";
 import { canonical, verifyRecord } from "../src/lib/proof-record.js";
-import { validateContext } from "../src/lib/proof-runtime.js";
+import { loadContext, validateContext } from "../src/lib/proof-runtime.js";
 import { parseContract } from "../src/lib/proof-contract.js";
 import {
   contractChallenge,
@@ -14,6 +16,7 @@ import {
 import { bindRecordsToContract } from "../src/lib/contract-binding.js";
 import { provisionContractProofContext } from "../bin/provision-proof-context.mjs";
 import { publish } from "../src/commands/push-from-container.js";
+import { run as recipeRun } from "../src/commands/recipe.js";
 import { makeAuthenticator } from "./fixtures/soft-authenticator.js";
 
 const REPO = "JamesMillerBlog/agent-tools";
@@ -143,6 +146,58 @@ describe("validateContext optional contract field", () => {
   it("legacy context without contract remains valid", () => {
     const ctx = makeBaseContext();
     expect(validateContext(ctx, { production: true })).toEqual(ctx);
+  });
+
+  it("rejects contract: undefined, non-string fields, __proto__, and demoOnly in production", () => {
+    const hash = "e".repeat(64);
+    const valid = { ticket: TICKET, hash, approvedAt: APPROVED_AT };
+    expect(() =>
+      validateContext(makeBaseContext({ contract: undefined }), {
+        production: true,
+      }),
+    ).toThrow();
+    expect(() =>
+      validateContext(
+        makeBaseContext({
+          contract: { ...valid, ticket: { toString: () => TICKET } },
+        }),
+        { production: true },
+      ),
+    ).toThrow();
+    expect(() =>
+      validateContext(
+        makeBaseContext({
+          contract: { ...valid, hash: { toString: () => hash } },
+        }),
+        { production: true },
+      ),
+    ).toThrow();
+    expect(() =>
+      validateContext(
+        makeBaseContext({
+          ticket: { toString: () => TICKET },
+          contract: valid,
+        }),
+        { production: true },
+      ),
+    ).toThrow();
+    const protoJson = JSON.parse(
+      JSON.stringify(makeBaseContext({ contract: valid })).replace(
+        "\"approvedAt\"",
+        "\"__proto__\":{},\"approvedAt\"",
+      ),
+    );
+    expect(() => validateContext(protoJson, { production: true })).toThrow();
+    expect(() =>
+      validateContext(
+        makeBaseContext({ demoOnly: true, contract: valid }),
+        { production: true },
+      ),
+    ).toThrow();
+  });
+
+  it("loadContext fails closed when /run/sdlc/proof-context.json is absent", async () => {
+    await expect(loadContext({ cwd: process.cwd(), env: {} })).rejects.toThrow();
   });
 });
 
@@ -347,26 +402,299 @@ describe("contract proof-context provisioning and end-to-end binding", () => {
       }).ok,
     ).toBe(true);
   });
+  it("rejects expired, future, wrong-ticket, wrong-repo, missing-comment grants and invalid identities", async () => {
+    const fixture = makeContractFixture();
+    const baseAuth = (comments) => async () => ({
+      base: BASE,
+      config: { v: 1, ledgerIssue: 115 },
+      credential: fixture.auth.credential,
+      locked: [".github/workflows/**", ".sdlc/**"],
+      comments,
+    });
+    const noExec = async () => {
+      throw new Error("should not execute docker");
+    };
+    const makeGrant = (overrides = {}) => {
+      const identity = {
+        kind: "contract",
+        repo: REPO,
+        ticket: TICKET,
+        hash: fixture.parsed.hash,
+        approvedAt: APPROVED_AT,
+        exp: EXP,
+        ...overrides,
+      };
+      const assertion = fixture.auth.assert({
+        entries: [],
+        exp: identity.exp,
+        challenge: contractChallenge(identity),
+      });
+      delete assertion.entries;
+      return encodeContractGrant({ ...assertion, ...identity });
+    };
+
+    // Expired grant
+    await expect(
+      provisionContractProofContext({
+        id: CONTAINER_ID,
+        repo: REPO,
+        base: BASE,
+        ticket: TICKET,
+        image: IMAGE,
+        now: () => Date.parse(EXP) + 1000,
+        readLinear: async () => fixture.description,
+        authority: baseAuth([{ body: makeGrant() }]),
+        execute: noExec,
+      }),
+    ).rejects.toThrow();
+
+    // Future grant (approvedAt > now)
+    await expect(
+      provisionContractProofContext({
+        id: CONTAINER_ID,
+        repo: REPO,
+        base: BASE,
+        ticket: TICKET,
+        image: IMAGE,
+        now: () => Date.parse(APPROVED_AT) - 1000,
+        readLinear: async () => fixture.description,
+        authority: baseAuth([{ body: makeGrant() }]),
+        execute: noExec,
+      }),
+    ).rejects.toThrow();
+
+    // Wrong ticket in ledger grant
+    await expect(
+      provisionContractProofContext({
+        id: CONTAINER_ID,
+        repo: REPO,
+        base: BASE,
+        ticket: TICKET,
+        image: IMAGE,
+        now: () => NOW,
+        readLinear: async () => fixture.description,
+        authority: baseAuth([{ body: makeGrant({ ticket: "JAM-999" }) }]),
+        execute: noExec,
+      }),
+    ).rejects.toThrow();
+
+    // Wrong repo in ledger grant
+    await expect(
+      provisionContractProofContext({
+        id: CONTAINER_ID,
+        repo: REPO,
+        base: BASE,
+        ticket: TICKET,
+        image: IMAGE,
+        now: () => NOW,
+        readLinear: async () => fixture.description,
+        authority: baseAuth([
+          { body: makeGrant({ repo: "JamesMillerBlog/other" }) },
+        ]),
+        execute: noExec,
+      }),
+    ).rejects.toThrow();
+
+    // Missing ledger comments
+    await expect(
+      provisionContractProofContext({
+        id: CONTAINER_ID,
+        repo: REPO,
+        base: BASE,
+        ticket: TICKET,
+        image: IMAGE,
+        now: () => NOW,
+        readLinear: async () => fixture.description,
+        authority: baseAuth([]),
+        execute: noExec,
+      }),
+    ).rejects.toThrow();
+
+    // Invalid id / base (including 64-hex) / image / ticket
+    for (const bad of [
+      { id: "not-hex" },
+      { base: "b".repeat(64) },
+      { base: "bad" },
+      { image: "latest" },
+      { ticket: "bad-ticket" },
+    ]) {
+      await expect(
+        provisionContractProofContext({
+          id: CONTAINER_ID,
+          repo: REPO,
+          base: BASE,
+          ticket: TICKET,
+          image: IMAGE,
+          now: () => NOW,
+          readLinear: async () => fixture.description,
+          authority: baseAuth([{ body: fixture.grantLine }]),
+          execute: noExec,
+          ...bad,
+        }),
+      ).rejects.toThrow(/proof provisioning identity invalid/);
+    }
+  });
+});
+
+describe("recipe create contract provisioning wiring", () => {
+  async function recipeFixture(extraEnv = {}, repoDigests = []) {
+    const home = await mkdtemp(join(tmpdir(), "sdlc-recipe-contract-"));
+    await mkdir(join(home, ".config/sdlc/ssh"), { recursive: true });
+    await mkdir(join(home, ".ssh"), { recursive: true });
+    await writeFile(join(home, ".config/sdlc/ssh/id_ed25519"), "fixture");
+    await writeFile(
+      join(home, ".config/sdlc/private-terms"),
+      "FAKE_DENYLIST_SENTINEL\n",
+      { mode: 0o600 },
+    );
+    await writeFile(join(home, ".ssh/known_hosts"), "");
+    const ca = generateKeyPair();
+    const containerKey = generateKeyPair();
+    const certState = { cert: "" };
+    const info = {
+      Id: CONTAINER_ID,
+      Name: "/orca-mac-docker-test-c",
+      Config: {
+        Labels: {
+          "dev.sdlc.recipe": "mac-docker",
+          "dev.sdlc.instance": "test-c",
+          "dev.sdlc.repo": REPO,
+        },
+      },
+      Mounts: [],
+      HostConfig: {
+        Tmpfs: { "/run/sdlc": "rw,noexec,nosuid,size=1m,mode=0700" },
+        CapDrop: ["ALL"],
+        SecurityOpt: ["no-new-privileges", "seccomp=profile"],
+        PidsLimit: 1024,
+        Memory: 4294967296,
+      },
+      NetworkSettings: {
+        Ports: { "22/tcp": [{ HostIp: "127.0.0.1", HostPort: "49152" }] },
+      },
+    };
+    const processRunner = vi.fn(async (command, args, input) => {
+      if (command === "/usr/bin/security" && args.includes("sdlc-attest-ca"))
+        return ca.privatePem;
+      if (args.includes("write-secret") && args.at(-1) === "attest.cert") {
+        certState.cert = input;
+        return "";
+      }
+      if (args.includes("/run/sdlc/attest.cert")) return certState.cert;
+      if (args.includes("/run/sdlc/attest.pub") || args.includes("node"))
+        return containerKey.publicB64;
+      if (command === "ssh-keygen")
+        return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest host";
+      if (command === "/usr/bin/security") return "OPENCODE_SENTINEL";
+      if (args[0] === "image" && args.at(-1)?.includes("RepoDigests"))
+        return JSON.stringify(repoDigests);
+      if (args[0] === "image") return '["/usr/local/bin/sdlc-entrypoint"]';
+      if (args[0] === "run") return CONTAINER_ID;
+      if (args[0] === "inspect") return JSON.stringify([info]);
+      if (args[0] === "ps") return CONTAINER_ID;
+      if (args[0] === "exec" && args.includes("cat"))
+        return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIcont";
+      return "28.1.1";
+    });
+    const provisionContractProofContext = vi.fn(async () => ({
+      provisioned: true,
+      base: BASE,
+      snapshotDigest: IMAGE,
+      contract: { ticket: TICKET, hash: "e".repeat(64), approvedAt: APPROVED_AT },
+    }));
+    const env = {
+      HOME: home,
+      ORCA_VM_INSTANCE_ID: "test-c",
+      SDLC_IMAGE: "sdlc-local",
+      SDLC_REPO: REPO,
+      ORCA_CLI_COMMAND: "/tmp/untrusted-orca",
+      ...extraEnv,
+    };
+    const cleanup = () => rm(home, { recursive: true, force: true });
+    return {
+      env,
+      deps: {
+        processRunner,
+        mint: async () => ({ token: "ghs_mock", expiresAt: EXP }),
+        provisionContractProofContext,
+        watcher: () => {},
+        delay: async () => {},
+      },
+      provisionContractProofContext,
+      cleanup,
+    };
+  }
+
+  it("provisions contract context via RepoDigests fallback and strips ORCA_CLI_COMMAND", async () => {
+    const f = await recipeFixture(
+      { SDLC_TICKET: TICKET, SDLC_REPO_REF: `sdlc/${TICKET}/fix` },
+      [`ghcr.io/jamesmillerblog/agent-tools/sdlc@${IMAGE}`],
+    );
+    try {
+      const res = await recipeRun(
+        ["create", "mac-docker"],
+        { cwd: ".", env: f.env, stdout: () => {}, stderr: () => {} },
+        f.deps,
+      );
+      expect(res.exitCode).toBe(0);
+      expect(f.provisionContractProofContext).toHaveBeenCalledTimes(1);
+      const call = f.provisionContractProofContext.mock.calls[0][0];
+      expect(call.ticket).toBe(TICKET);
+      expect(call.image).toBe(IMAGE);
+      expect(call.env.ORCA_CLI_COMMAND).toBeUndefined();
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("rejects empty, invalid, mismatched-branch, and publicOnly SDLC_TICKET", async () => {
+    for (const extra of [
+      { SDLC_TICKET: "" },
+      { SDLC_TICKET: "bad" },
+      { SDLC_TICKET: "JAM-200", SDLC_REPO_REF: "sdlc/JAM-100/feat" },
+      {
+        SDLC_TICKET: TICKET,
+        SDLC_PUBLIC_CLONE: "1",
+        SDLC_REPO: "JamesMillerBlog/blog",
+      },
+    ]) {
+      const f = await recipeFixture(extra, [
+        `ghcr.io/jamesmillerblog/agent-tools/sdlc@${IMAGE}`,
+      ]);
+      try {
+        const res = await recipeRun(
+          ["create", "mac-docker"],
+          { cwd: ".", env: f.env, stdout: () => {}, stderr: () => {} },
+          f.deps,
+        );
+        expect(res.exitCode).toBe(2);
+        expect(f.provisionContractProofContext).not.toHaveBeenCalled();
+      } finally {
+        await f.cleanup();
+      }
+    }
+  });
 });
 
 describe("push-from-container --reqs support", () => {
-  it("forwards explicit --reqs instead of hardcoding REQ-CONT-01", async () => {
-    /** @type {string[][]} */
-    const calls = [];
-    const execute = async (command, argv) => {
+  function makePublishExecute(calls, contextOutput = "") {
+    return async (command, argv) => {
       calls.push([command, ...argv]);
       if (command === "git" && argv[0] === "bundle" && argv[1] === "create") {
         await writeFile(argv[2], "mock-bundle");
         return "";
       }
-      if (command === "git" && argv[0] === "log") return "feat: demo\n\nTicket: JAM-377\n";
-      if (command === "git" && argv[0] === "remote") return `https://github.com/${REPO}.git\n`;
+      if (command === "git" && argv[0] === "log")
+        return "feat: demo\n\nTicket: JAM-377\n";
+      if (command === "git" && argv[0] === "remote")
+        return `https://github.com/${REPO}.git\n`;
       if (argv.includes("recipe") && argv.includes("create")) {
         return JSON.stringify({
           userData: { containerId: CONTAINER_ID },
           connection: { projectRoot: "/work/agent-tools" },
         });
       }
+      if (argv.includes("--input-type=module")) return contextOutput;
       if (argv.includes("pr") && argv.includes("open")) {
         return JSON.stringify({
           ok: true,
@@ -375,7 +703,10 @@ describe("push-from-container --reqs support", () => {
       }
       return "";
     };
+  }
 
+  it("forwards explicit --reqs instead of hardcoding REQ-CONT-01", async () => {
+    const calls = [];
     const url = await publish(
       [
         "sdlc/JAM-377/proof-context-contract",
@@ -388,12 +719,90 @@ describe("push-from-container --reqs support", () => {
         "--risks",
         "None: scoped to contract proof context wiring",
       ],
-      { env: {}, execute },
+      { env: {}, execute: makePublishExecute(calls) },
     );
     expect(url).toBe(`https://github.com/${REPO}/pull/124`);
     const prOpenCall = calls.find((c) => c.includes("pr") && c.includes("open"));
-    expect(prOpenCall).toBeDefined();
-    const reqsIdx = prOpenCall.indexOf("--reqs");
-    expect(prOpenCall[reqsIdx + 1]).toBe("REQ-DEMO-1");
+    expect(prOpenCall[prOpenCall.indexOf("--reqs") + 1]).toBe("REQ-DEMO-1");
+  });
+
+  it("reads contract REQs from /run/sdlc/proof-context.json when --reqs omitted", async () => {
+    const calls = [];
+    const ctx = JSON.stringify(
+      makeBaseContext({
+        contract: { ticket: TICKET, hash: "e".repeat(64), approvedAt: APPROVED_AT },
+      }),
+    );
+    await publish(
+      [
+        "sdlc/JAM-377/proof-context-contract",
+        "--summary",
+        "Wire contract proof context into container provisioning.",
+        "--verification",
+        "npx vitest run test/proof-context-contract.test.js exit 0",
+        "--risks",
+        "None: scoped to contract proof context wiring",
+      ],
+      { env: {}, execute: makePublishExecute(calls, ctx) },
+    );
+    const prOpenCall = calls.find((c) => c.includes("pr") && c.includes("open"));
+    expect(prOpenCall[prOpenCall.indexOf("--reqs") + 1]).toBe("REQ-DEMO-1");
+  });
+
+  it("rejects explicit --reqs not declared in contract context and malformed context", async () => {
+    const ctx = JSON.stringify(
+      makeBaseContext({
+        contract: { ticket: TICKET, hash: "e".repeat(64), approvedAt: APPROVED_AT },
+      }),
+    );
+    await expect(
+      publish(
+        [
+          "sdlc/JAM-377/proof-context-contract",
+          "--reqs",
+          "REQ-FAKE-9",
+          "--summary",
+          "Wire contract proof context into container provisioning.",
+          "--verification",
+          "npx vitest run test/proof-context-contract.test.js exit 0",
+          "--risks",
+          "None: scoped to contract proof context wiring",
+        ],
+        { env: {}, execute: makePublishExecute([], ctx) },
+      ),
+    ).rejects.toThrow(/not declared in approved contract/);
+
+    await expect(
+      publish(
+        [
+          "sdlc/JAM-377/proof-context-contract",
+          "--summary",
+          "Wire contract proof context into container provisioning.",
+          "--verification",
+          "npx vitest run test/proof-context-contract.test.js exit 0",
+          "--risks",
+          "None: scoped to contract proof context wiring",
+        ],
+        { env: {}, execute: makePublishExecute([], "{malformed") },
+      ),
+    ).rejects.toThrow(/malformed/);
+  });
+
+  it("falls back to REQ-CONT-01 only when context file is absent", async () => {
+    const calls = [];
+    await publish(
+      [
+        "sdlc/JAM-377/proof-context-contract",
+        "--summary",
+        "Wire contract proof context into container provisioning.",
+        "--verification",
+        "npx vitest run test/proof-context-contract.test.js exit 0",
+        "--risks",
+        "None: scoped to contract proof context wiring",
+      ],
+      { env: {}, execute: makePublishExecute(calls, "") },
+    );
+    const prOpenCall = calls.find((c) => c.includes("pr") && c.includes("open"));
+    expect(prOpenCall[prOpenCall.indexOf("--reqs") + 1]).toBe("REQ-CONT-01");
   });
 });

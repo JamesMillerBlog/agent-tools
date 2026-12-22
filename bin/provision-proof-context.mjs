@@ -13,6 +13,10 @@ import {
 import { approvedContract } from "../src/lib/contract-grant.js";
 import { parseContract, preworkMessage, TICKET } from "../src/lib/proof-contract.js";
 
+// Trust boundary: /run/sdlc is tmpfs owned by agent:agent (0700) and the context file is
+// chowned to agent:agent (0400), so a compromised container process could replace it locally.
+// CI/host enforcement (bindRecordsToContract) never trusts this file: it re-fetches the approved
+// contract from Linear + passkey ledger and verifies ticket, hash, approvedAt, argv, and sig.
 const WRITE_CONTEXT_CMD =
   'set -eu; test "$(stat -f -c %T /run/sdlc)" = tmpfs; test ! -e /run/sdlc/proof-context.json; umask 077; cat > /run/sdlc/.proof-context.new; chmod 400 /run/sdlc/.proof-context.new; chown agent:agent /run/sdlc/.proof-context.new; mv /run/sdlc/.proof-context.new /run/sdlc/proof-context.json';
 
@@ -73,7 +77,7 @@ export async function provisionProofContext(input) {
 export async function provisionContractProofContext(input) {
   if (
     !/^[a-f0-9]{64}$/.test(input.id) ||
-    (input.base !== undefined && !/^[a-f0-9]{40,64}$/.test(input.base)) ||
+    (input.base !== undefined && !/^[a-f0-9]{40}$/.test(input.base)) ||
     !/^sha256:[a-f0-9]{64}$/.test(input.image) ||
     !TICKET.test(input.ticket ?? "")
   )
@@ -87,7 +91,7 @@ export async function provisionContractProofContext(input) {
     ...(input.base ? { base: input.base } : {}),
   });
   const base = authority.base ?? input.base;
-  if (!/^[a-f0-9]{40,64}$/.test(base ?? ""))
+  if (!/^[a-f0-9]{40}$/.test(base ?? ""))
     throw new Error("trusted contract base invalid");
   const readLinear = input.readLinear ?? ((id) => readLinearViaOrca(id, { env }));
   const description = await readLinear(input.ticket);

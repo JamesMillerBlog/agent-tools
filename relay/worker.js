@@ -444,8 +444,22 @@ export async function handleRequest(request, env, deps = {}) {
   return jsonResponse(failed ? 502 : 200, { ok: !failed, results }, cors);
 }
 
+// Request-scoped installation token for the private page's read-only GitHub proxy.
+// Returns the token string or null; never logged, never placed in a response.
+export function pageGithubToken(env, deps = {}) {
+  return async (repo) => {
+    let installations;
+    try { installations = JSON.parse(env.INSTALLATIONS_JSON); } catch { return null; }
+    const id = installations?.[repo];
+    if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) return null;
+    const gh = ghClient(deps.fetch ?? globalThis.fetch, deps.githubTimeoutMs ?? GITHUB_TIMEOUT_MS);
+    const result = await installationToken(gh, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, id, deps.now?.() ?? Date.now());
+    return result.token ?? null;
+  };
+}
+
 export default {
   fetch(request, env) {
-    return serveRequest(request, env, { grant: handleRequest });
+    return serveRequest(request, env, { grant: handleRequest, githubToken: pageGithubToken(env) });
   },
 };

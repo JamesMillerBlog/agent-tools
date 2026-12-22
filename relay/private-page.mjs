@@ -82,7 +82,7 @@ function secured(result) {
   return new Response(result.body, { status: result.status, headers });
 }
 
-async function publicGithub(request, url, fetchFn, now) {
+async function publicGithub(request, url, fetchFn, now, githubToken) {
   const path = url.pathname.slice(API_PREFIX.length);
   const validQuery =
     url.search === "" ||
@@ -94,15 +94,27 @@ async function publicGithub(request, url, fetchFn, now) {
   if (apiLimited(request, now))
     return response('{"error":"rate_limited"}', 429);
   // Fixed public, read-only routes. No forwarding cookies, authorization, URLs, or
-  // browser headers; never expose the relay App token or create a general proxy.
+  // browser headers from the browser; never expose the relay App token or create a
+  // general proxy. Anonymous GitHub calls from Cloudflare's shared egress IPs hit the
+  // 60/h limit (403), so reads use a request-scoped installation token minted by the
+  // Worker. The token never leaves this function: only projected fields are returned.
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "sdlc-grant-page",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (githubToken) {
+    const token = await githubToken(path.split("/").slice(2, 4).join("/"));
+    if (typeof token !== "string" || !token)
+      return response('{"error":"github_unavailable"}', 502);
+    headers.Authorization = `Bearer ${token}`;
+  }
+  // Workers reject redirect "error" without a compatibility flag (TypeError), which
+  // made every read fail. "manual" plus the ok check below refuses redirects too.
   const upstream = await fetchFn(`https://api.github.com${path}${url.search}`, {
     method: "GET",
-    headers: {
-      Accept: "application/vnd.github+json",
-      "User-Agent": "sdlc-grant-page",
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-    redirect: "error",
+    headers,
+    redirect: "manual",
     signal: AbortSignal.timeout(8000),
   });
   if (!upstream.ok) {
@@ -156,6 +168,7 @@ export async function serveRequest(request, env, deps = {}) {
         url,
         deps.fetch ?? globalThis.fetch,
         deps.now?.() ?? Date.now(),
+        deps.githubToken,
       );
     } else if (request.method === "GET" || request.method === "HEAD") {
       result = env?.ASSETS

@@ -206,7 +206,7 @@ test("GitHub read proxy is bounded, public-only and rejects arbitrary URLs and m
   );
   assert.equal(denied.status, 405);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].init.redirect, "error");
+  assert.equal(calls[0].init.redirect, "manual");
 });
 
 test("proxy bounds per-IP/global requests, declared and streamed bodies, and does not echo tokens", async () => {
@@ -393,4 +393,43 @@ test("deployment is bootstrap-first and unchanged second invocation is a no-op",
   assert.equal(unchangedDeployment({ fingerprint: "same" }, "same"), true);
   assert.equal(unchangedDeployment({ fingerprint: "old" }, "new"), false);
   assert.equal(unchangedDeployment(null, "new"), false);
+});
+
+test("GitHub reads use the Worker's installation token, never leak it, and refuse redirects", async () => {
+  const { serveRequest, resetApiLimits } = await import("./private-page.mjs");
+  const url = `${origin}/api/github/repos/JamesMillerBlog/blog/pulls/7`;
+  const seen = [];
+  const fetch = async (target, init) => {
+    seen.push({ target, init });
+    return new Response(
+      JSON.stringify({ title: "t", state: "open", head: { sha: "a".repeat(40) }, token: "APP-TOKEN" }),
+      { headers: { "X-Token": "APP-TOKEN" } },
+    );
+  };
+  const repos = [];
+  const githubToken = async (repo) => {
+    repos.push(repo);
+    return "APP-TOKEN";
+  };
+  resetApiLimits();
+  const ok = await serveRequest(new Request(url), {}, { fetch, githubToken, now: () => 1 });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(repos, ["JamesMillerBlog/blog"]);
+  assert.equal(seen[0].init.headers.Authorization, "Bearer APP-TOKEN");
+  assert.equal(seen[0].init.redirect, "manual");
+  assert.doesNotMatch(await ok.text(), /APP-TOKEN/);
+  assert.doesNotMatch(JSON.stringify([...ok.headers]), /APP-TOKEN/);
+
+  resetApiLimits();
+  const noToken = await serveRequest(new Request(url), {}, { fetch, githubToken: async () => null, now: () => 1 });
+  assert.equal(noToken.status, 502);
+  assert.equal(seen.length, 1);
+
+  resetApiLimits();
+  const redirected = await serveRequest(new Request(url), {}, {
+    fetch: async () => new Response(null, { status: 302, headers: { Location: "https://evil.example" } }),
+    githubToken,
+    now: () => 1,
+  });
+  assert.equal(redirected.status, 502);
 });

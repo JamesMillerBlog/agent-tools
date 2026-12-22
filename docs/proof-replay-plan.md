@@ -1,7 +1,7 @@
 # Trusted CI Proof Replay — Implemented Design (JAM-359)
 
 This document describes the implemented proof replay design that pairs with the
-Linear contract v3 gate (`PR 98`). **PR 108 depends on PR 98** (`JamesMillerBlog/linear-contract-proofs-v3`, head `b334d37`) and is rebased on top of it. PR 108 contains **no contract-binding logic of its own**: all ticket binding (via James's domain-separated `sdlc-grant-v3` merge grant; missing grant returns `TICKET_GRANT_WAITING`), trusted-base verification, Linear contract loading, and record-to-contract binding (including `command.argv === req.check` and strict `approvedAt`) come exclusively from PR 98's single shared module `src/lib/contract-binding.js` (`resolveTrustedTicket`, `verifyTrustedBase`, `loadApprovedContract`, `bindRecordsToContract`). **Merge order: PR 98 first, then rebase PR 108 onto `main`.**
+Linear contract v3 gate (`PR 98`). **PR 108 depends on PR 98** (`JamesMillerBlog/linear-contract-proofs-v3`, head `f1318df`) and is rebased on top of it. PR 108 contains **no contract-binding logic of its own**: all ticket binding (head-commit `Ticket: JAM-n` trailer, PR body `Ticket: [JAM-n]`, and branch `sdlc/<TICKET>/...` must all agree via `resolveTrustedTicket(pr, { headCommitMessage })`), trusted-base verification, Linear contract loading, and record-to-contract binding (including `command.argv === req.check` and strict `approvedAt`) come exclusively from PR 98's single shared module `src/lib/contract-binding.js`. **Merge order: PR 98 first, then rebase PR 108 onto `main`.**
 
 ## What runs where
 

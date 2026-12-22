@@ -49,8 +49,8 @@ publish_artifact() {
   if [ "$rc" -ne 0 ]; then
     echo "gh pr-artifact publish failed for $label (exit $rc)" >&2
     if [ -n "$out" ]; then
-      printf '%s\n' "$out" | head -c 4096 >&2
-      printf '\n' >&2
+      local LC_ALL=C
+      printf '%s\n' "${out:0:4096}" >&2
     fi
     exit 1
   fi

@@ -95,4 +95,24 @@ describe('REQ-ART-2 publish failure surfaces gh reason', () => {
     expect(result.stderr).toContain(REASON)
     expect(result.stdout + result.stderr).not.toContain(BODY_SENTINEL)
   })
+
+  it('exits 1 (not 141/SIGPIPE) and truncates when gh emits >128 KiB of diagnostic output', async () => {
+    await writeFile(join(root, 'bin/gh'), `#!/bin/sh
+if [ "$1" = pr-artifact ] && [ "$2" = publish ]; then
+  printf 'PREFIX_REASON '
+  node -e 'process.stdout.write("x".repeat(131072))'
+  printf '\\n'
+  exit 1
+fi
+exit 0
+`)
+    await chmod(join(root, 'bin/gh'), 0o755)
+    await writeFile(join(proofs, 'proof.md'), `body ${BODY_SENTINEL}\n`)
+    const result = run()
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('PREFIX_REASON')
+    expect(result.stderr.endsWith('\n')).toBe(true)
+    expect(result.stdout + result.stderr).not.toContain(BODY_SENTINEL)
+    expect(Buffer.byteLength(result.stderr)).toBeLessThan(8192)
+  })
 })

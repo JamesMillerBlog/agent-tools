@@ -226,6 +226,26 @@ describe("generated artifact: 7 parts, verdict first", () => {
     );
     expect(valid(longWords)).toBe(true);
     expect(longWords).toBe("REQ-PCC-1 alpha bravo charlie delta echo foxtrot golf hotel");
+    const longId1 = `REQ-${"A".repeat(60)}-1`;
+    const longId2 = `REQ-${"A".repeat(60)}-2`;
+    const name1 = artifactName(record({ requirement: { id: longId1, text: "some text" } }));
+    const name2 = artifactName(record({ requirement: { id: longId2, text: "some text" } }));
+    expect(valid(name1)).toBe(true);
+    expect(valid(name2)).toBe(true);
+    expect(name1.startsWith("REQ-")).toBe(true);
+    expect(name2.startsWith("REQ-")).toBe(true);
+    expect(name1.endsWith("-1")).toBe(true);
+    expect(name2.endsWith("-2")).toBe(true);
+    expect(name1).not.toBe(name2);
+    const noDash1 = `REQ-${"A".repeat(70)}1`;
+    const noDash2 = `REQ-${"A".repeat(70)}2`;
+    const ndName1 = artifactName(record({ requirement: { id: noDash1, text: "some text" } }));
+    const ndName2 = artifactName(record({ requirement: { id: noDash2, text: "some text" } }));
+    expect(valid(ndName1)).toBe(true);
+    expect(valid(ndName2)).toBe(true);
+    expect(ndName1.startsWith("REQ-")).toBe(true);
+    expect(ndName2.startsWith("REQ-")).toBe(true);
+    expect(ndName1).not.toBe(ndName2);
   });
 });
 

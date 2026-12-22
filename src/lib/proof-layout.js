@@ -153,8 +153,17 @@ function isRecordUrl(url, repo) {
  * alphanumeric edges, <= 64 chars, requirement ID first). @param {any} record */
 export function artifactName(record) {
   const id = String(record.requirement.id);
+  if (id.length > 64) {
+    const dash = id.lastIndexOf("-");
+    const keepDashSuffix = dash > 0 && id.length - dash <= 32;
+    const tail = (keepDashSuffix ? id.slice(dash) : id.slice(-16)).replace(/[^A-Za-z0-9]+$/, "");
+    const sep = keepDashSuffix ? "" : "-";
+    const headBudget = 64 - tail.length - sep.length;
+    const head = id.slice(0, headBudget).replace(/[^A-Za-z0-9]+$/, "");
+    return `${head}${sep}${tail}`;
+  }
   const maxWords = 64 - id.length - 1;
-  if (maxWords <= 0) return id.slice(0, 64).replace(/[^A-Za-z0-9]+$/, "");
+  if (maxWords <= 0) return id.replace(/[^A-Za-z0-9]+$/, "");
   const words = String(record.requirement.text)
     .replace(/[^A-Za-z0-9 ._-]+/g, " ")
     .replace(/\s+/g, " ")

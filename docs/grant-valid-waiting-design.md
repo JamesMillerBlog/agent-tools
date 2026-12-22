@@ -85,7 +85,7 @@ Evidence combines official GitHub Docs behavior and live read-only API observati
 
 ### Who Can Forge a Competing `sdlc / grant-valid` Success? (MUST-1)
 
-- **Third-party apps** (CodeRabbit `347564`, GitGuardian `46505`, Mergify `10562`) and **`sdlc-grant-relay`** (`6317207`, `issues: write` only): **Blocked.** Both rulesets pin `sdlc / grant-valid` to `integration_id: 15368`.
+- **Third-party apps** (CodeRabbit `347564`, GitGuardian `46505`) and **`sdlc-grant-relay`** (`6317207`, `issues: write` only): **Blocked.** Both rulesets pin `sdlc / grant-valid` to `integration_id: 15368`.
 - **Worker GitHub App (`agent-sdlc-tools`):** **Blocked today.** It is a different app ID from `15368`, and its permission contract (`docs/worker-token.md:10-20`) is `{ contents: write, pull_requests: write, metadata: read, checks: read, statuses: read, actions: read }` — **no `checks: write` and no `workflows` permission**. This invariant is enforced and tested by `REQ-GV-10`.
 - **Any same-repo `pull_request` workflow using `GITHUB_TOKEN`:** **FORGEABLE (app `15368`).** A PR that adds `.github/workflows/spoof.yml` (or edits `test.yml` / `pr-artifacts.yml`) with `permissions: { checks: write }` can emit a separate-suite `completed/success` check run named `sdlc / grant-valid` as app `15368`. Per PR #121 below, a newer separate-suite `success` turned `mergeStateStatus` to `CLEAN` even alongside an earlier `failure`.
 - **Defense (required together):**

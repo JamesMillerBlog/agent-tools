@@ -41,6 +41,21 @@ summary_is_safe() {
 # Fenced inlining for any text proof: the fence is longer than any run in normal files.
 fence_text() { printf '## %s\n\n````text\n' "$1" >>"$report"; cat "$2" >>"$report"; printf '\n````\n\n' >>"$report"; }
 
+# Run gh pr-artifact publish and surface its own stdout/stderr on failure (never body content).
+publish_artifact() {
+  local label=$1; shift
+  local out rc=0
+  out=$(gh pr-artifact publish "$@" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "gh pr-artifact publish failed for $label (exit $rc)" >&2
+    if [ -n "$out" ]; then
+      local LC_ALL=C
+      printf '%s\n' "${out:0:4096}" >&2
+    fi
+    exit 1
+  fi
+}
+
 # REQ-PROOF-8: machine records are rendered into ONE generated artifact per requirement by the
 # trusted renderer (never from hand-written Markdown). Generation failure publishes nothing.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -58,7 +73,7 @@ if [ "$have_records" -eq 1 ]; then
     layout_attach=()
     IFS=, read -r -a names <<<"$media"
     for m in "${names[@]+"${names[@]}"}"; do layout_attach+=(--attach "$dir/$m"); declared_media="$declared_media$m "; done
-    gh pr-artifact publish "$url" --name "$name" --body-file "$rendered/$file" --commit "$head" "${layout_attach[@]+"${layout_attach[@]}"}" >/dev/null || { echo "gh pr-artifact publish failed" >&2; exit 1; }
+    publish_artifact "$name" "$url" --name "$name" --body-file "$rendered/$file" --commit "$head" "${layout_attach[@]+"${layout_attach[@]}"}"
     layout_count=$((${layout_count:-0} + 1))
   done <"$rendered/manifest.tsv"
   if [ "${layout_count:-0}" -gt 0 ]; then
@@ -101,5 +116,5 @@ done
 
 if [ "$count" -eq 0 ]; then echo "no publishable proofs; nothing to publish"; exit 0; fi
 cat "$intro" "$summaries" "$report" >"$final"
-gh pr-artifact publish "$url" --name "sdlc-proofs" --body-file "$final" --commit "$head" "${attach[@]+"${attach[@]}"}" >/dev/null || { echo "gh pr-artifact publish failed" >&2; exit 1; }
+publish_artifact "sdlc-proofs" "$url" --name "sdlc-proofs" --body-file "$final" --commit "$head" "${attach[@]+"${attach[@]}"}"
 echo "published $count proof(s) for ${head:0:12}"

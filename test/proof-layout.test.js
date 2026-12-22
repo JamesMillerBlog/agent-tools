@@ -194,10 +194,58 @@ describe("generated artifact: 7 parts, verdict first", () => {
     expect(hostile).toContain("![shot.png](./shot.png)");
     expect(hostile).toContain("[run.mp4](./run.mp4)");
   });
-  it("artifact name is the REQ id plus a short plain title", () => {
-    expect(artifactName(record())).toBe("REQ-PROOF-8 The layout is enforced by tools, never by convention");
-    expect(artifactName(record({ requirement: { id: "REQ-A-1", text: "x".repeat(200) } })).length).toBeLessThanOrEqual(80);
-    expect(artifactName(record({ requirement: { id: "REQ-A-1", text: "<b>hi</b> `rm`; $(x)" } }))).toMatch(/^REQ-A-1 [A-Za-z0-9 ,.:-]+$/);
+  it("artifact name is the REQ id plus a short plain title accepted by gh pr-artifact", () => {
+    const valid = (/** @type {string} */ n) =>
+      n.length <= 64 && /^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$/.test(n);
+    const q = String.fromCharCode(34);
+    const name = artifactName(record());
+    expect(name).toBe("REQ-PROOF-8 The layout is enforced by tools never by convention");
+    expect(valid(name)).toBe(true);
+    const texts = [
+      "validateContext accepts a well-formed contract block, and rejects extra keys, a ticket mismatch, a bad hash",
+      `x < y && ${q}quoted${q} \`tick\` $(cmd) <script>`,
+      "a".repeat(300),
+      "comma, colon: semi; slash/ back",
+      "   ...   ",
+      "Fix: end-to-end (recipe create) wiring; done.",
+      "---!!!---",
+      "word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11",
+    ];
+    for (const text of texts) {
+      const n = artifactName(record({ requirement: { id: "REQ-PCC-1", text } }));
+      expect(valid(n), JSON.stringify(n)).toBe(true);
+      expect(n.startsWith("REQ-PCC-1")).toBe(true);
+    }
+    const longWords = artifactName(
+      record({
+        requirement: {
+          id: "REQ-PCC-1",
+          text: "alpha bravo charlie delta echo foxtrot golf hotel india juliet",
+        },
+      }),
+    );
+    expect(valid(longWords)).toBe(true);
+    expect(longWords).toBe("REQ-PCC-1 alpha bravo charlie delta echo foxtrot golf hotel");
+    const longId1 = `REQ-${"A".repeat(60)}-1`;
+    const longId2 = `REQ-${"A".repeat(60)}-2`;
+    const name1 = artifactName(record({ requirement: { id: longId1, text: "some text" } }));
+    const name2 = artifactName(record({ requirement: { id: longId2, text: "some text" } }));
+    expect(valid(name1)).toBe(true);
+    expect(valid(name2)).toBe(true);
+    expect(name1.startsWith("REQ-")).toBe(true);
+    expect(name2.startsWith("REQ-")).toBe(true);
+    expect(name1.endsWith("-1")).toBe(true);
+    expect(name2.endsWith("-2")).toBe(true);
+    expect(name1).not.toBe(name2);
+    const noDash1 = `REQ-${"A".repeat(70)}1`;
+    const noDash2 = `REQ-${"A".repeat(70)}2`;
+    const ndName1 = artifactName(record({ requirement: { id: noDash1, text: "some text" } }));
+    const ndName2 = artifactName(record({ requirement: { id: noDash2, text: "some text" } }));
+    expect(valid(ndName1)).toBe(true);
+    expect(valid(ndName2)).toBe(true);
+    expect(ndName1.startsWith("REQ-")).toBe(true);
+    expect(ndName2.startsWith("REQ-")).toBe(true);
+    expect(ndName1).not.toBe(ndName2);
   });
 });
 

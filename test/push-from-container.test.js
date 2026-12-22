@@ -74,6 +74,27 @@ describe('CP1 container publication', () => {
       expect(JSON.stringify(open[1])).not.toContain(proof)
     } finally { await rm(dir, { recursive: true, force: true }) }
   })
+  it('preserves .json extension for machine proof records and uses .md for other proofs', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sdlc-publish-proof-ext-'))
+    try {
+      const record = join(dir, 'req-1.json')
+      const note = join(dir, 'notes.txt')
+      const weird = join(dir, 'weird.bin;rm')
+      await writeFile(record, '{"v":1}\n')
+      await writeFile(note, 'Human note.\n')
+      await writeFile(weird, 'Fallback to md.\n')
+      const execute = fixture()
+      await publish(['topic', ...BODY, '--proof', record, '--proof', note, '--proof', weird], { execute, env: {} })
+      const transfers = execute.mock.calls.filter(([, args]) => args.includes('write-proof'))
+      expect(transfers).toHaveLength(3)
+      expect(transfers[0][1].at(-1)).toBe('/tmp/sdlc-proof-0.json')
+      expect(transfers[1][1].at(-1)).toBe('/tmp/sdlc-proof-1.md')
+      expect(transfers[2][1].at(-1)).toBe('/tmp/sdlc-proof-2.md')
+      const open = execute.mock.calls.find(([, args]) => args.includes('pr') && args.includes('open'))
+      expect(open[1]).toEqual(expect.arrayContaining(['--proof', '/tmp/sdlc-proof-0.json', '/tmp/sdlc-proof-1.md', '/tmp/sdlc-proof-2.md']))
+      expect(JSON.stringify(open[1])).not.toContain(dir)
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
   it('forwards the PR body sections to pr open and refuses empty ones before any work', async () => {
     const execute = fixture()
     await publish(['topic', ...BODY], { execute, env: {} })

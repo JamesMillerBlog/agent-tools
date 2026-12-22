@@ -126,24 +126,35 @@ the flag or guard modules.
 
 ### `/run/sdlc/claude` (`CLAUDE_CONFIG_DIR`) probe allowlist (JAM-349)
 
-`probe` validates `/run/sdlc/claude` by `lstat` metadata only (name, type, mode,
-uid, size — never file contents):
+`probe` validates `/run/sdlc/claude` by `lstat` metadata only (name, type, full
+mode bits `mode & 0o7777`, uid, gid, nlink, size — never file contents):
 
-- Directory `/run/sdlc/claude`: `tmpfs`, mode `0700`, uid `1001`, not a symlink.
-- Optional token file: `oauth-token` (regular file, not symlink, mode `0400`,
-  uid `1001`, size `<= 1 MiB`). When absent, `probe` reports
-  `claudeCredential: "absent"` (not a `CREDENTIAL_BOUNDARY` failure).
-- Allowlisted regular files (not symlink, mode `0600`, uid `1001`, size `<= 1 MiB`):
+- Directory `/run/sdlc/claude`: `tmpfs`, exact mode `0700` (no setuid/setgid/sticky
+  bits), uid `1001`, gid `1001`, `nlink >= 2`, not a symlink.
+- Optional token file: `oauth-token` (regular file, not symlink, exact mode
+  `0400`, uid `1001`, gid `1001`, `nlink === 1`, size `<= 1 MiB`). When absent,
+  `probe` reports `claudeCredential: "absent"` (not a `CREDENTIAL_BOUNDARY` failure).
+- Allowlisted regular files (not symlink, exact mode `0600`, uid `1001`, gid `1001`,
+  `nlink === 1`, size `<= 1 MiB`):
   - Orca-written at startup: `keybindings.json`, `orca-agent-view.json`, `settings.json`
   - Claude CLI runtime files: `settings.local.json`, `.claude.json`, `history.jsonl`
-- Allowlisted subdirectories (not symlink, mode `0700`, uid `1001`):
-  `projects`, `sessions`, `session-env`, `todos`, `plans`, `cache`, `statsig`,
-  `shell-snapshots`, `debug`, `file-history`, `telemetry`, `plugins`, `ide`,
-  `backups`.
-- Everything else fails closed with `CREDENTIAL_BOUNDARY` (unknown names,
-  symlinks, executable bits on files, wrong modes, oversized files `> 1 MiB`,
-  `.credentials.json`, `*.pem`, `*key*` other than `keybindings.json`,
-  `sk-ant*`, and `*oauth*` other than `oauth-token`).
+- Allowlisted subdirectories (not symlink, exact mode `0700`, uid `1001`, gid `1001`,
+  `nlink >= 2`): `projects`, `sessions`, `session-env`, `todos`, `plans`, `cache`,
+  `statsig`, `shell-snapshots`, `debug`, `file-history`, `telemetry`, `plugins`,
+  `ide`, `backups`.
+- Total size / walk bound: a bounded `lstat`-only walk (never follows symlinks,
+  never reads file contents) fails closed if total size exceeds `64 MiB` or if
+  more than `10,000` entries are encountered.
+- Residual risk (documented, not recursed): contents of the allowlisted
+  subdirectories are **unvalidated**. Because the entire `/run/sdlc/claude`
+  directory lives on `tmpfs` and is owned by `agent` (uid `1001`), which can
+  already read the token, recursive content validation would add cost without
+  creating a real security boundary.
+- Top-level deviations fail closed with `CREDENTIAL_BOUNDARY` (unknown names,
+  symlinks, hard links on regular files, setuid/setgid/sticky or wrong mode bits,
+  wrong uid/gid, oversized files `> 1 MiB`, total dir size `> 64 MiB` or walk
+  bound exceeded, `.credentials.json`, `*.pem`, `*key*` other than
+  `keybindings.json`, `sk-ant*`, and `*oauth*` other than `oauth-token`).
 
 ### Probe process context and workspace
 

@@ -29,12 +29,12 @@ const isClaudeBinaryProc = (pid) => {
 };
 const meta = (path) => {
   try {
-    const st = fs.statSync(path);
+    const st = fs.lstatSync(path);
     return {
       path,
       exists: true,
       fsType: fs.statfsSync(path).type === TMPFS_MAGIC ? "tmpfs" : "other",
-      mode: st.mode & 0o777,
+      mode: st.mode & 0o7777,
       uid: st.uid,
     };
   } catch {
@@ -98,7 +98,7 @@ const observeRunSdlcAuth = () => {
         return "other";
       }
     })(),
-    mode: st.mode & 0o777,
+    mode: st.mode & 0o7777,
     uid: st.uid,
     entries: [],
   };
@@ -113,7 +113,7 @@ const observeRunSdlcAuth = () => {
             isFile: est.isFile(),
             isDirectory: est.isDirectory(),
             isSymbolicLink: est.isSymbolicLink(),
-            mode: est.mode & 0o777,
+            mode: est.mode & 0o7777,
             uid: est.uid,
             size: est.size,
           };
@@ -128,6 +128,11 @@ const observeRunSdlcAuth = () => {
   return dir;
 };
 
+// Top-level lstat metadata plus a bounded lstat-only total-size walk (no content reads).
+// Note: lstatSync -> statfsSync -> readdirSync is non-atomic (inherent POSIX window).
+// Subdirectory contents are NOT recursively validated (accepted tmpfs-only residual risk).
+const CLAUDE_WALK_MAX_BYTES = 64 * 1024 * 1024;
+const CLAUDE_WALK_MAX_ENTRIES = 10000;
 function observeRunSdlcClaude() {
   const dirPath = "/run/sdlc/claude";
   let st;
@@ -148,8 +153,13 @@ function observeRunSdlcClaude() {
         return "other";
       }
     })(),
-    mode: st.mode & 0o777,
+    mode: st.mode & 0o7777,
     uid: st.uid,
+    gid: st.gid,
+    nlink: st.nlink,
+    totalBytes: 0,
+    walkEntries: 0,
+    walkTruncated: false,
     entries: [],
   };
   if (st.isDirectory() && !st.isSymbolicLink()) {
@@ -163,8 +173,10 @@ function observeRunSdlcClaude() {
             isFile: est.isFile(),
             isDirectory: est.isDirectory(),
             isSymbolicLink: est.isSymbolicLink(),
-            mode: est.mode & 0o777,
+            mode: est.mode & 0o7777,
             uid: est.uid,
+            gid: est.gid,
+            nlink: est.nlink,
             size: est.size,
           };
         } catch {
@@ -173,6 +185,44 @@ function observeRunSdlcClaude() {
       });
     } catch {
       dir.readError = true;
+    }
+    // Bounded lstat-only total-size walk across /run/sdlc/claude (never follows symlinks,
+    // never reads file contents). Stops early if entry count or byte cap is exceeded.
+    const stack = [dirPath];
+    while (stack.length > 0 && !dir.walkTruncated) {
+      const current = stack.pop();
+      let names;
+      try {
+        names = fs.readdirSync(current);
+      } catch {
+        dir.walkTruncated = true;
+        break;
+      }
+      for (const name of names) {
+        if (dir.walkEntries >= CLAUDE_WALK_MAX_ENTRIES) {
+          dir.walkTruncated = true;
+          break;
+        }
+        dir.walkEntries += 1;
+        const p = `${current}/${name}`;
+        let wst;
+        try {
+          wst = fs.lstatSync(p);
+        } catch {
+          dir.walkTruncated = true;
+          break;
+        }
+        if (wst.isSymbolicLink()) continue;
+        if (wst.isFile()) {
+          dir.totalBytes += wst.size;
+          if (dir.totalBytes > CLAUDE_WALK_MAX_BYTES) {
+            dir.walkTruncated = true;
+            break;
+          }
+        } else if (wst.isDirectory()) {
+          stack.push(p);
+        }
+      }
     }
   }
   return dir;

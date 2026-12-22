@@ -73,6 +73,11 @@ function validRunSdlcClaude(overrides = {}) {
     fsType: "tmpfs",
     mode: 0o700,
     uid: 1001,
+    gid: 1001,
+    nlink: 2,
+    totalBytes: 128,
+    walkEntries: 1,
+    walkTruncated: false,
     entries: [
       {
         name: "oauth-token",
@@ -81,6 +86,8 @@ function validRunSdlcClaude(overrides = {}) {
         isSymbolicLink: false,
         mode: 0o400,
         uid: 1001,
+        gid: 1001,
+        nlink: 1,
         size: 128,
       },
     ],
@@ -96,6 +103,8 @@ function claudeFileEntry(name, overrides = {}) {
     isSymbolicLink: false,
     mode: 0o600,
     uid: 1001,
+    gid: 1001,
+    nlink: 1,
     size: 137,
     ...overrides,
   };
@@ -109,6 +118,8 @@ function claudeDirEntry(name, overrides = {}) {
     isSymbolicLink: false,
     mode: 0o700,
     uid: 1001,
+    gid: 1001,
+    nlink: 2,
     size: 40,
     ...overrides,
   };
@@ -501,6 +512,105 @@ describe("JAM-349 setup-token design: /run/sdlc/claude/oauth-token + wrapper chi
         entries: [claudeFileEntry("settings.json"), claudeFileEntry("settings.json")],
       }),
     ],
+    // MUST-1: special mode bits (setuid, setgid, sticky) on dir, 0600 file, 0400 token
+    ["dir setuid (04700)", validRunSdlcClaude({ mode: 0o4700 })],
+    ["dir setgid (02700)", validRunSdlcClaude({ mode: 0o2700 })],
+    ["dir sticky (01700)", validRunSdlcClaude({ mode: 0o1700 })],
+    [
+      "settings.json setuid (04600)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { mode: 0o4600 })],
+      }),
+    ],
+    [
+      "settings.json setgid (02600)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { mode: 0o2600 })],
+      }),
+    ],
+    [
+      "settings.json sticky (01600)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { mode: 0o1600 })],
+      }),
+    ],
+    [
+      "oauth-token setuid (04400)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("oauth-token", { mode: 0o4400 })],
+      }),
+    ],
+    [
+      "oauth-token setgid (02400)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("oauth-token", { mode: 0o2400 })],
+      }),
+    ],
+    [
+      "oauth-token sticky (01400)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("oauth-token", { mode: 0o1400 })],
+      }),
+    ],
+    [
+      "projects dir setgid (02700)",
+      validRunSdlcClaude({
+        entries: [claudeDirEntry("projects", { mode: 0o2700 })],
+      }),
+    ],
+    // MUST-2: gid and nlink enforcement
+    ["dir wrong gid (0)", validRunSdlcClaude({ gid: 0 })],
+    ["dir missing gid", validRunSdlcClaude({ gid: undefined })],
+    ["dir nlink < 2", validRunSdlcClaude({ nlink: 1 })],
+    ["dir missing nlink", validRunSdlcClaude({ nlink: undefined })],
+    [
+      "settings.json wrong gid (0)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { gid: 0 })],
+      }),
+    ],
+    [
+      "settings.json hard link (nlink 2)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { nlink: 2 })],
+      }),
+    ],
+    [
+      "settings.json missing nlink",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("settings.json", { nlink: undefined })],
+      }),
+    ],
+    [
+      "oauth-token wrong gid (0)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("oauth-token", { mode: 0o400, gid: 0 })],
+      }),
+    ],
+    [
+      "oauth-token hard link (nlink 2)",
+      validRunSdlcClaude({
+        entries: [claudeFileEntry("oauth-token", { mode: 0o400, nlink: 2 })],
+      }),
+    ],
+    [
+      "projects dir wrong gid (0)",
+      validRunSdlcClaude({
+        entries: [claudeDirEntry("projects", { gid: 0 })],
+      }),
+    ],
+    [
+      "projects dir nlink < 2",
+      validRunSdlcClaude({
+        entries: [claudeDirEntry("projects", { nlink: 1 })],
+      }),
+    ],
+    // MUST-3: 64 MiB total size cap and bounded walk limit
+    ["totalBytes over 64 MiB", validRunSdlcClaude({ totalBytes: 64 * 1024 * 1024 + 1 })],
+    ["totalBytes missing", validRunSdlcClaude({ totalBytes: undefined })],
+    ["walkEntries over bound (10001)", validRunSdlcClaude({ walkEntries: 10001 })],
+    ["walkTruncated true", validRunSdlcClaude({ walkTruncated: true })],
+    ["walkEntries missing", validRunSdlcClaude({ walkEntries: undefined })],
   ])("probe rejects /run/sdlc/claude when %s without leaking entry names", (label, claudeDir) => {
     const r = evaluateProbe(
       makeProbeInput(),
@@ -508,6 +618,22 @@ describe("JAM-349 setup-token design: /run/sdlc/claude/oauth-token + wrapper chi
     );
     expect(r).toMatchObject({ exitCode: 1, code: "CREDENTIAL_BOUNDARY" });
     expect(JSON.stringify(r)).not.toMatch(/sk-ant-oat01|api-key\.json|client\.pem|\.credentials\.json|unexpected\.txt|oauth\.json/);
+  });
+
+  it("probe accepts /run/sdlc/claude at exact 64 MiB totalBytes and 10000 walkEntries bounds", () => {
+    const obs = makeObs(
+      validClaudeCli(),
+      validRunSdlcClaude({
+        nlink: 5,
+        totalBytes: 64 * 1024 * 1024,
+        walkEntries: 10000,
+        walkTruncated: false,
+      }),
+    );
+    expect(evaluateProbe(makeProbeInput(), obs)).toMatchObject({
+      exitCode: 0,
+      credentials: { status: "PASS" },
+    });
   });
 });
 
@@ -753,12 +879,39 @@ describe("JAM-349 MUST 4: auto-updater, telemetry, error reporting, CLAUDE_CONFI
     expect(observe).toContain("lstatSync");
     expect(observe).toContain("observeRunSdlcClaude");
     expect(observe).toContain("claudeCli,");
+    // NICE-1: meta() uses lstatSync (not statSync)
+    const metaFn = observe.slice(
+      observe.indexOf("const meta ="),
+      observe.indexOf("const read ="),
+    );
+    expect(metaFn).toContain("fs.lstatSync(path)");
+    expect(metaFn).not.toContain("fs.statSync(path)");
+    // MUST-1: preserve special mode bits (& 0o7777) in both auth and claude observers
+    const authObserver = observe.slice(
+      observe.indexOf("const observeRunSdlcAuth ="),
+      observe.indexOf("function observeRunSdlcClaude()"),
+    );
+    expect(authObserver).toContain("st.mode & 0o7777");
+    expect(authObserver).toContain("est.mode & 0o7777");
+    expect(authObserver).not.toMatch(/mode & 0o777\b/);
     const claudeObserver = observe.slice(
       observe.indexOf("function observeRunSdlcClaude()"),
       observe.indexOf("function observeClaudeCli()"),
     );
+    expect(claudeObserver).toContain("st.mode & 0o7777");
+    expect(claudeObserver).toContain("est.mode & 0o7777");
+    expect(claudeObserver).not.toMatch(/mode & 0o777\b/);
+    // MUST-2: emit gid and nlink
+    expect(claudeObserver).toContain("gid: st.gid");
+    expect(claudeObserver).toContain("nlink: st.nlink");
+    expect(claudeObserver).toContain("gid: est.gid");
+    expect(claudeObserver).toContain("nlink: est.nlink");
+    // MUST-3: emit bounded totalBytes / walkEntries / walkTruncated without reading contents
     expect(claudeObserver).toContain("isDirectory: est.isDirectory()");
     expect(claudeObserver).toContain("size: est.size");
+    expect(claudeObserver).toContain("totalBytes");
+    expect(claudeObserver).toContain("walkEntries");
+    expect(claudeObserver).toContain("walkTruncated");
     expect(claudeObserver).not.toContain("readFileSync");
   });
 

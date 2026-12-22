@@ -25,6 +25,7 @@ export const CLAUDE_CREDENTIAL_PATH = "/run/sdlc/claude/oauth-token";
 export const VAULT_TARGET = "/vault/agentic-sdlc";
 export const BOT_HOME_TARGET = "/home/agent/bot-home";
 export const AGENT_UID = 1001;
+export const AGENT_GID = 1001;
 // Every name allowed in tmpfs /run/sdlc. Anything else (for example an OpenCode/GLM key) fails.
 // The dotfile is the injector's delivery marker; secret-write temp files must not linger.
 export const RUN_SDLC_ALLOWED = [
@@ -40,8 +41,12 @@ export const RUN_SDLC_ALLOWED = [
   "attest.key",
   "attest.pub",
 ];
-// Maximum size (1 MiB) for any allowlisted regular file inside /run/sdlc/claude.
+// Maximum size (1 MiB) for any allowlisted top-level regular file inside /run/sdlc/claude.
 export const CLAUDE_CONFIG_FILE_MAX_BYTES = 1024 * 1024;
+// Maximum total byte size (64 MiB) across /run/sdlc/claude via bounded lstat walk (MUST-3).
+export const CLAUDE_CONFIG_DIR_MAX_BYTES = 64 * 1024 * 1024;
+// Maximum entries visited during the bounded lstat size walk of /run/sdlc/claude (MUST-3).
+export const CLAUDE_CONFIG_DIR_MAX_ENTRIES = 10000;
 // Exact top-level regular files allowed inside tmpfs /run/sdlc/claude (mode 0600, uid 1001, <= 1 MiB).
 // Includes Orca-written runtime files (keybindings.json, orca-agent-view.json, settings.json)
 // and Claude CLI runtime files. oauth-token is validated separately (mode 0400, optional).
@@ -373,6 +378,20 @@ function isValidClaudeFileSize(size) {
   );
 }
 
+function isValidClaudeDirNlink(nlink) {
+  // POSIX/tmpfs directories have nlink >= 2 ('.' plus parent entry, plus one per subdir).
+  return typeof nlink === "number" && Number.isInteger(nlink) && nlink >= 2;
+}
+
+function isValidClaudeFileNlink(nlink) {
+  // Regular files must not be hard-linked (nlink === 1).
+  return nlink === 1;
+}
+
+// Validates /run/sdlc/claude top-level metadata and the bounded total-size walk only.
+// Subdirectory CONTENTS are intentionally NOT recursively validated: the entire dir is
+// tmpfs owned by agent (uid 1001), which can already read the token, so recursive content
+// validation adds cost without a real security boundary (accepted tmpfs-only residual risk).
 function isValidRunSdlcClaude(dir) {
   if (!dir || typeof dir !== "object") return false;
   if (
@@ -384,6 +403,17 @@ function isValidRunSdlcClaude(dir) {
     dir.fsType !== "tmpfs" ||
     dir.mode !== 0o700 ||
     dir.uid !== AGENT_UID ||
+    dir.gid !== AGENT_GID ||
+    !isValidClaudeDirNlink(dir.nlink) ||
+    dir.walkTruncated === true ||
+    typeof dir.totalBytes !== "number" ||
+    !Number.isFinite(dir.totalBytes) ||
+    dir.totalBytes < 0 ||
+    dir.totalBytes > CLAUDE_CONFIG_DIR_MAX_BYTES ||
+    typeof dir.walkEntries !== "number" ||
+    !Number.isInteger(dir.walkEntries) ||
+    dir.walkEntries < 0 ||
+    dir.walkEntries > CLAUDE_CONFIG_DIR_MAX_ENTRIES ||
     !Array.isArray(dir.entries)
   )
     return false;
@@ -393,12 +423,13 @@ function isValidRunSdlcClaude(dir) {
     if (typeof entry.name !== "string" || seen.has(entry.name)) return false;
     seen.add(entry.name);
     if (isForbiddenClaudeEntryName(entry.name)) return false;
-    if (entry.isSymbolicLink === true || entry.uid !== AGENT_UID) return false;
+    if (entry.isSymbolicLink === true || entry.uid !== AGENT_UID || entry.gid !== AGENT_GID) return false;
     if (entry.name === "oauth-token") {
       if (
         entry.isFile !== true ||
         entry.isDirectory === true ||
         entry.mode !== 0o400 ||
+        !isValidClaudeFileNlink(entry.nlink) ||
         !isValidClaudeFileSize(entry.size)
       )
         return false;
@@ -407,11 +438,17 @@ function isValidRunSdlcClaude(dir) {
         entry.isFile !== true ||
         entry.isDirectory === true ||
         entry.mode !== 0o600 ||
+        !isValidClaudeFileNlink(entry.nlink) ||
         !isValidClaudeFileSize(entry.size)
       )
         return false;
     } else if (CLAUDE_CONFIG_DIRS_ALLOWED.includes(entry.name)) {
-      if (entry.isDirectory !== true || entry.isFile === true || entry.mode !== 0o700)
+      if (
+        entry.isDirectory !== true ||
+        entry.isFile === true ||
+        entry.mode !== 0o700 ||
+        !isValidClaudeDirNlink(entry.nlink)
+      )
         return false;
     } else {
       return false;

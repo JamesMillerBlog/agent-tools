@@ -1,4 +1,4 @@
-=== JAM-359 Proof (rebased on PR 98 head 0efac28bb7f82260ae16f786cf58b0ba8486a5b5) ===
+=== JAM-359 Proof (rebased on main 7f2a352 after PR 98 squash merge) ===
 
 --- 1. Failing-first (before implementation): npx vitest run test/pr-open-ticket-conventions.test.js ---
 
@@ -12,19 +12,19 @@
 
 EXIT_CODE=1
 
---- 2. Full npm test in detached-HEAD clone with zero branch/remote refs ---
-     ✓ attestation for another head fails (replay after a new push) 605ms
-     ✓ certificate from an untrusted CA fails 539ms
-     ✓ certificate for another repository fails 634ms
-     ✓ expired certificate fails against the trusted PR update time 598ms
-     ✓ tampered signature and garbage blocks fail without echoing input 774ms
+--- 2. Full test suite in detached-HEAD clone with zero branch/remote refs (--maxWorkers=2 --testTimeout=20000) ---
+ ✓ test/proof-contract-writer.test.js (3 tests) 22ms
+ ✓ test/grant-page-presentation.test.js (8 tests) 18ms
+ ✓ test/keith-auth-tmpfs.test.js (9 tests) 10ms
+ ✓ test/proof-summary-report.test.js (9 tests) 10ms
+ ✓ test/skill.test.js (6 tests) 5ms
 
  Test Files  77 passed (77)
       Tests  1816 passed | 73 expected fail | 6 skipped (1895)
-   Start at  01:32:27
-   Duration  36.34s (tests 91%, import 6%, transform 2%)
+   Start at  08:01:57
+   Duration  63.64s (tests 95%, import 3%, transform 2%)
 
-    Isolate  77 workers spawned · ~369ms startup each (spawn + environment, per file)
-             at least ~3.69s faster with isolate: false — reuses workers across files instead of one per file
+    Isolate  77 workers spawned · ~122ms startup each (spawn + environment, per file)
+             at least ~4.58s faster with isolate: false — reuses workers across files instead of one per file
 
-DETACHED_EXIT_CODE=0
+DETACHED_MAIN_EXIT_CODE=0

@@ -4,6 +4,14 @@
 // are metadata only (names, paths, modes, fs types), never values.
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  CLAUDE_BIN_DIR,
+  CLAUDE_BIN_PATH,
+  CLAUDE_BINARY_PATH,
+  CLAUDE_INSTALL_DIR,
+  CLAUDE_SETTINGS_PATH,
+  CLAUDE_VERSION,
+} from "./keith-claude.mjs";
 
 export const REPO = "JamesMillerBlog/agent-tools";
 export const SDLC_NAME = "sdlc-computer";
@@ -253,6 +261,20 @@ export function planComputer(input) {
         uid: AGENT_UID,
         implemented: false,
       },
+      claudeCli: {
+        installedPath: CLAUDE_INSTALL_DIR,
+        binDir: CLAUDE_BIN_DIR,
+        binPath: CLAUDE_BIN_PATH,
+        binaryPath: CLAUDE_BINARY_PATH,
+        settingsPath: CLAUDE_SETTINGS_PATH,
+        version: CLAUDE_VERSION,
+        readOnlyForAgent: true,
+        pinned: true,
+        checksumVerified: true,
+        cacheSource: "host-build-cache",
+        credentialMode: "apiKeyHelper",
+        detected: true,
+      },
       autoStartBot: false,
     },
   };
@@ -376,6 +398,34 @@ function evaluateEgress(input, o) {
   return { status: "PASS", hosts: expected, ports: [443] };
 }
 
+function evaluateClaudeCli(o) {
+  const c = o.claudeCli;
+  if (c === undefined) return undefined;
+  const bad = (why) => refuse("CLAUDE_CLI_BOUNDARY", `Claude CLI boundary violated: ${why}`);
+  if (!c || typeof c !== "object") return bad("invalid claudeCli metadata");
+  if (
+    c.installed !== true ||
+    c.detected !== true ||
+    c.path !== CLAUDE_BIN_PATH ||
+    c.binDir !== CLAUDE_BIN_DIR ||
+    c.binaryPath !== CLAUDE_BINARY_PATH ||
+    c.settingsPath !== CLAUDE_SETTINGS_PATH ||
+    c.ownerUid !== 0 ||
+    c.readOnlyForAgent !== true ||
+    c.onOrcadPath !== true
+  ) {
+    return bad("missing, writable by agent, wrong path, or absent from orcad PATH");
+  }
+  return {
+    status: "PASS",
+    detected: true,
+    path: CLAUDE_BIN_PATH,
+    readOnlyForAgent: true,
+    onOrcadPath: true,
+    version: c.version ?? null,
+  };
+}
+
 /** REQ-KEITH-02/03. First failure wins; all three sections must PASS. */
 export function evaluateProbe(input, observations) {
   const badRelay = relayRefusal(input);
@@ -386,7 +436,15 @@ export function evaluateProbe(input, observations) {
   if (mounts.exitCode) return mounts;
   const egress = evaluateEgress(input, observations);
   if (egress.exitCode) return egress;
-  return { exitCode: 0, credentials, mounts, egress };
+  const claudeCli = evaluateClaudeCli(observations);
+  if (claudeCli?.exitCode) return claudeCli;
+  return {
+    exitCode: 0,
+    credentials,
+    mounts,
+    egress,
+    ...(claudeCli ? { claudeCli } : {}),
+  };
 }
 
 /** One structured command per check. Never a shell string, never a credential. */

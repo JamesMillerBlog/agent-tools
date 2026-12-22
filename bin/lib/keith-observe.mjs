@@ -112,12 +112,54 @@ const observeRunSdlcAuth = () => {
   return dir;
 };
 
+function observeClaudeCli() {
+  const binDir = "/opt/keith-tools/bin";
+  const path = "/opt/keith-tools/bin/claude";
+  const binaryPath = "/opt/keith-tools/libexec/claude";
+  const settingsPath = "/opt/keith-tools/claude-settings.json";
+  const versionPath = "/opt/keith-tools/version";
+  const flagPath = "/opt/sdlc-orca/keith-tools-path";
+  const ro = (p) => {
+    try {
+      const s = fs.statSync(p);
+      return s.uid === 0 && (s.mode & 0o022) === 0;
+    } catch {
+      return false;
+    }
+  };
+  const installed = fs.existsSync(path) && fs.existsSync(binaryPath) && fs.existsSync(settingsPath);
+  const readOnlyForAgent = installed && ro(binDir) && ro(path) && ro(binaryPath) && ro(settingsPath);
+  let ownerUid = null;
+  try {
+    ownerUid = fs.statSync(path).uid;
+  } catch {}
+  const version = read(versionPath) ?? null;
+  const onOrcadPath =
+    fs.existsSync(flagPath) ||
+    String(process.env.PATH || "")
+      .split(":")
+      .includes(binDir);
+  return {
+    installed,
+    detected: installed && readOnlyForAgent && onOrcadPath,
+    path,
+    binDir,
+    binaryPath,
+    settingsPath,
+    ownerUid,
+    readOnlyForAgent,
+    onOrcadPath,
+    version,
+  };
+}
+
 async function observe(args) {
   const relay = args[args.indexOf("--relay") + 1];
   const slack = args.includes("--slack");
   const token = { ...meta("/run/sdlc/token"), repo: read("/run/sdlc/repo") };
   const claude = meta(CREDENTIAL);
   const runSdlcAuth = observeRunSdlcAuth();
+  const claudeCli = observeClaudeCli();
   const hosts = (read("/etc/sdlc/egress-allow") || "")
     .split("\n")
     .map((l) => l.replace(/#.*/, ""))
@@ -156,6 +198,7 @@ async function observe(args) {
     ...(claude.exists
       ? { claudeCredential: { ...claude, delivery: read("/run/sdlc/.claude-credential.delivery") } }
       : {}),
+    ...(claudeCli.installed ? { claudeCli } : {}),
     egress: {
       hosts: allowed,
       ports: [443],

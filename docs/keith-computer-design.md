@@ -81,6 +81,64 @@ false`. `probe` verifies, by metadata only, that the credential appears nowhere
 but that tmpfs: not in image layers, outside tmpfs, any process env, `docker
 inspect`, or logs. Until James decides, no code path writes it.
 
+### Claude CLI installation and `orcad` availability (JAM-349, item 104)
+
+`keith-computer` stays on the shared pinned SDLC image (`image.lock` untouched;
+no new image layer; `sdlc-computer` and `authtest-computer` untouched). Because
+runtime egress forbids `registry.npmjs.org` and `downloads.claude.ai`, the host
+(`bin/container-computer.mjs` via `bin/lib/keith-claude.mjs`) installs a
+**version-pinned, SHA-256-verified** native Linux `claude` binary from a Mac
+host build cache into a root-owned, read-only path inside `keith-computer`:
+
+- **Pinned release:** Claude Code `2.1.355` (commit
+  `19164ba72eec79de40fc30ae8e6ecc23bb2584a9`, built `2026-12-22T02:55:04Z`,
+  `manifest.json` SHA-256
+  `88e9186ee342ce39770241ec698eaeaf13abe579e1c558c40babab834dbb7663`):
+  - `linux-arm64`: SHA-256 `9122e782be1afe2477fc686d38ef821670a92d5a9ae1b7a24835bf924b4d9947` (`350545480` bytes)
+  - `linux-x64`: SHA-256 `74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2` (`326361776` bytes)
+- **Provenance & verification:** Artifacts originate from Anthropic's official
+  release CDN (`https://downloads.claude.ai/claude-code-releases/{version}/{platform}/claude`)
+  alongside `{version}/manifest.json` and detached `{version}/manifest.json.sig`
+  (signing key fingerprint `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`).
+  The Mac host caches downloads at
+  `${XDG_CACHE_HOME:-~/.cache}/sdlc/claude/<version>/<platform>/claude`. Every
+  `create` and `restart` verifies exact byte size and SHA-256 on the host before
+  copying into the container, refusing on any mismatch. The container never
+  fetches binaries at runtime.
+- **Container layout (read-only for `agent`, uid 1001):**
+  - `/opt/keith-tools/` (`root:root`, `0755`)
+  - `/opt/keith-tools/libexec/claude` (`root:root`, `0755`) — native binary
+  - `/opt/keith-tools/claude-settings.json` (`root:root`, `0644`) —
+    `{"apiKeyHelper":"/bin/cat /run/sdlc/claude-credential"}`
+  - `/opt/keith-tools/version` (`root:root`, `0644`) — pinned version string
+  - `/opt/keith-tools/bin/claude` (`root:root`, `0755`) — POSIX launcher:
+    `exec /opt/keith-tools/libexec/claude --settings /opt/keith-tools/claude-settings.json "$@"`
+- **`orcad` PATH wiring (keith-only):** `installKeith` and `keith-computer`
+  `restart` write flag file `/opt/sdlc-orca/keith-tools-path` (`0644`,
+  `root:root`). `computer-supervisor.mjs` checks that flag on every start and
+  prepends `/opt/keith-tools/bin` to `orcad`'s `PATH` (mirroring the
+  `/opt/sdlc-orca/auth-guard` pattern). `sdlc-computer` and `authtest-computer`
+  never receive `/opt/keith-tools/` or the flag file.
+- **Memory-only credential boundary:** The launcher uses Claude Code's
+  `apiKeyHelper` to read `/run/sdlc/claude-credential` (`0400`, uid `1001`,
+  `tmpfs`) directly into memory. It never sets `ANTHROPIC_API_KEY` or
+  `CLAUDE_CODE_OAUTH_TOKEN` in process env, never passes the value on cmdline,
+  never writes it outside tmpfs, and never logs it.
+- **Observability:** `plan` reports `claudeCli` metadata (preserving `provider`
+  unchanged for compatibility). `probe` and `keith-observe.mjs` report metadata
+  only (`installed`, `readOnlyForAgent`, `onOrcadPath`, `version`, `detected`)
+  and fail `CLAUDE_CLI_BOUNDARY` if the install is writable by `agent`, wrong
+  path, or missing from `orcad`'s `PATH`. `status` reports `claudeCli` metadata
+  when the container is running.
+- **Egress unchanged:** Exact list remains `api.anthropic.com`,
+  `api.github.com`, `api.linear.app`, `github.com`, `login.onorca.dev`,
+  `www.onorca.dev` on TCP 443.
+- **Live verification risk:** Live restart and `orca agent list --environment keith-computer`
+  verification are operator-run after merge. If `/run/sdlc/claude-credential`
+  contains an OAuth token (`sk-ant-oat01-...`) rather than a standard API key
+  (`sk-ant-api03-...`), confirm during live verification whether Claude Code
+  accepts it via `apiKeyHelper`.
+
 ### Orca auth tmpfs guard (JAM-349)
 
 When `orcad` restarts inside `computer-supervisor.mjs`, Orca rewrites

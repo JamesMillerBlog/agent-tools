@@ -28,6 +28,16 @@ if (authGuardEnabled) {
   const { startAuthGuard } = await import("./keith-auth-guard.mjs");
   await startAuthGuard({ userData: "/home/agent/.local/share/orca-computer" });
 }
+// JAM-349: keith-computer only — prepend read-only /opt/keith-tools/bin to orcad PATH
+// when flag file exists. Absent on sdlc-computer and authtest-computer.
+let keithToolsEnabled = false;
+try {
+  await access(`${root}/keith-tools-path`);
+  keithToolsEnabled = true;
+} catch {}
+const orcadPath = keithToolsEnabled
+  ? `/opt/keith-tools/bin:${process.env.PATH || "/usr/local/bin:/usr/bin:/bin"}`
+  : process.env.PATH;
 // Host loopback port the pairing offer advertises. Absent file = sdlc-computer's 17678;
 // keith-computer's install writes its own so the two never advertise the same port.
 let transportPort = "17678";
@@ -58,6 +68,7 @@ for (;;) {
     {
       env: {
         ...process.env,
+        ...(orcadPath !== undefined ? { PATH: orcadPath } : {}),
         // Entrypoint runs as root: HOME would otherwise be /root, unreadable by agent.
         HOME: "/home/agent",
         USER: "agent",

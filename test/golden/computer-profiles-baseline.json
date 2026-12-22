@@ -84,6 +84,20 @@
         "uid": 1001,
         "implemented": false
       },
+      "claudeCli": {
+        "installedPath": "/opt/keith-tools",
+        "binDir": "/opt/keith-tools/bin",
+        "binPath": "/opt/keith-tools/bin/claude",
+        "binaryPath": "/opt/keith-tools/libexec/claude",
+        "settingsPath": "/opt/keith-tools/claude-settings.json",
+        "version": "2.1.355",
+        "readOnlyForAgent": true,
+        "pinned": true,
+        "checksumVerified": true,
+        "cacheSource": "host-build-cache",
+        "credentialMode": "apiKeyHelper",
+        "detected": true
+      },
       "autoStartBot": false
     }
   },
@@ -149,6 +163,20 @@
         "mode": 256,
         "uid": 1001,
         "implemented": false
+      },
+      "claudeCli": {
+        "installedPath": "/opt/keith-tools",
+        "binDir": "/opt/keith-tools/bin",
+        "binPath": "/opt/keith-tools/bin/claude",
+        "binaryPath": "/opt/keith-tools/libexec/claude",
+        "settingsPath": "/opt/keith-tools/claude-settings.json",
+        "version": "2.1.355",
+        "readOnlyForAgent": true,
+        "pinned": true,
+        "checksumVerified": true,
+        "cacheSource": "host-build-cache",
+        "credentialMode": "apiKeyHelper",
+        "detected": true
       },
       "autoStartBot": false
     }

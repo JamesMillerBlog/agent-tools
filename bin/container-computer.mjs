@@ -44,6 +44,7 @@ import {
   cleanupAuthtest,
   usageForAuthtest,
 } from "./lib/authtest-computer.mjs";
+import { installKeithClaude, readKeithClaudeStatus } from "./lib/keith-claude.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 export const NAME = "sdlc-computer";
@@ -261,6 +262,7 @@ async function installKeith(kin) {
       `${P.container}:/opt/sdlc-orca/${file}`,
     ]);
   await syncKeithAuthGuard();
+  await installKeithClaude({ profile: P, exec: run });
 }
 
 // authtest-computer only (JAM-349): exact egress allowlist and its own host transport port.
@@ -569,6 +571,7 @@ export async function restart(state, deps = {}) {
   if (profile.kind === "keith") {
     await writeKeithConfig(deps.kin, exec, profile);
     await syncKeithAuthGuard(exec, profile);
+    await (deps.installKeithClaude ?? installKeithClaude)({ profile, exec });
   }
   await exec("docker", ["restart", profile.container]);
   if (deps.refresh) await deps.refresh(state);
@@ -815,6 +818,12 @@ export async function main(args, deps = {}) {
     if (!pairedReachable)
       throw new Error("Stored computer pairing is not reachable");
   }
+  let claudeCli;
+  if (P.kind === "keith" && info.State.Running) {
+    try {
+      claudeCli = await readKeithClaudeStatus(P, { exec: run });
+    } catch {}
+  }
   return {
     name: P.name,
     container: P.container,
@@ -823,6 +832,7 @@ export async function main(args, deps = {}) {
     restartPolicy: info.HostConfig.RestartPolicy.Name,
     pairedReachable,
     installed: state.installed,
+    ...(claudeCli ? { claudeCli } : {}),
     ...(proof ? { proof } : {}),
   };
 }

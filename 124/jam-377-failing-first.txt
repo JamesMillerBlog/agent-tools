@@ -1,0 +1,70 @@
+
+ RUN  v3.2.7 <repo>
+
+ ❯ test/proof-context-contract.test.js (7 tests | 4 failed) 13ms
+   × validateContext optional contract field > accepts a valid contract block in production mode 3ms
+     → proof enrollment invalid
+   ✓ validateContext optional contract field > rejects malformed contract shapes and mismatched ticket 1ms
+   ✓ validateContext optional contract field > legacy context without contract remains valid 0ms
+   × contract proof-context provisioning and end-to-end binding > provisions /run/sdlc/proof-context.json from approved ledger comment, emits signed record, and passes bindRecordsToContract 4ms
+     → (0 , provisionContractProofContext) is not a function
+   × contract proof-context provisioning and end-to-end binding > rejects provisioning when ledger comment hash does not match contract 1ms
+     → (0 , provisionContractProofContext) is not a function
+   ✓ contract proof-context provisioning and end-to-end binding > missing contract in context emits no contract block (legacy path unchanged) 2ms
+   × push-from-container --reqs support > forwards explicit --reqs instead of hardcoding REQ-CONT-01 1ms
+     → Invalid or repeated publish option
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/proof-context-contract.test.js > validateContext optional contract field > accepts a valid contract block in production mode
+Error: proof enrollment invalid
+ ❯ validateContext src/lib/proof-runtime.js:43:11
+     41|     Array.isArray(value.requirements)
+     42|   )
+     43|     throw new Error("proof enrollment invalid");
+       |           ^
+     44|   const entries = Object.entries(value.requirements);
+     45|   if (
+ ❯ test/proof-context-contract.test.js:111:27
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  test/proof-context-contract.test.js > contract proof-context provisioning and end-to-end binding > provisions /run/sdlc/proof-context.json from approved ledger comment, emits signed record, and passes bindRecordsToContract
+TypeError: (0 , provisionContractProofContext) is not a function
+ ❯ test/proof-context-contract.test.js:155:60
+    153|     let provisionedArgs = /** @type {string[]} */ ([]);
+    154| 
+    155|     const provisioned = await provisionContractProofContext({
+       |                                                            ^
+    156|       id: CONTAINER_ID,
+    157|       repo: REPO,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  test/proof-context-contract.test.js > contract proof-context provisioning and end-to-end binding > rejects provisioning when ledger comment hash does not match contract
+TypeError: (0 , provisionContractProofContext) is not a function
+ ❯ test/proof-context-contract.test.js:273:36
+    271|     const tamperedDescription = `## Proof contract\n\`\`\`json\n${JSON…
+    272|     await expect(
+    273|       provisionContractProofContext({
+       |                                    ^
+    274|         id: CONTAINER_ID,
+    275|         repo: REPO,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  test/proof-context-contract.test.js > push-from-container --reqs support > forwards explicit --reqs instead of hardcoding REQ-CONT-01
+Error: Invalid or repeated publish option
+ ❯ publish src/commands/push-from-container.js:65:200
+
+ ❯ test/proof-context-contract.test.js:374:30
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  4 failed | 3 passed (7)
+   Start at  13:25:49
+   Duration  273ms (transform 66ms, setup 0ms, collect 86ms, tests 13ms, environment 0ms, prepare 45ms)
+
+FAILING_FIRST_EXIT=1

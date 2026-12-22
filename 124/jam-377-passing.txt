@@ -1,0 +1,18 @@
+
+ RUN  v3.2.7 <repo>
+
+ ✓ test/contract-gate.test.js (9 tests) 12ms
+ ✓ test/proof-contract-writer.test.js (3 tests) 13ms
+ ✓ test/contract-flow.test.js (5 tests) 60ms
+ ✓ test/proof-security.test.js (30 tests) 17ms
+ ✓ test/proof-context-contract.test.js (7 tests) 24ms
+ ✓ test/push-from-container.test.js (18 tests) 46ms
+ ✓ test/recipe.test.js (33 tests) 706ms
+   ✓ REQ-CONT-01 SSH lifecycle and credentials > serializes concurrent host-key additions/removals without losing unrelated entries  600ms
+
+ Test Files  7 passed (7)
+      Tests  105 passed (105)
+   Start at  13:26:34
+   Duration  1.03s (transform 243ms, setup 0ms, collect 754ms, tests 878ms, environment 1ms, prepare 391ms)
+
+PASSING_EXIT=0

@@ -1,0 +1,13 @@
+diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
+--- a/.sdlc/protected-paths
++++ b/.sdlc/protected-paths
+@@ -13,3 +13,9 @@
+ image.lock
+ patches/cp5/**
+ .mergify.yml
++tsconfig.json
++eslint.config.js
++.prettierrc
++.dependency-cruiser.cjs
++knip.json
++checks/baseline.json

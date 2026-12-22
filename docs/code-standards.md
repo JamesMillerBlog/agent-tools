@@ -68,20 +68,19 @@ Migration happens module by module without blocking feature work:
 
 ## Protecting Configs and Adding CI (S2 Admin Patches)
 
-Slice S1 does **not** touch locked paths (`.github/workflows/**`, `.sdlc/protected-paths`, etc.). The following S2 admin patches are required to enforce the gate in CI:
+Slice S1 does **not** touch locked paths (`.github/workflows/**`, `.sdlc/protected-paths`, etc.). Stage 2 (S2) delivers admin patches under [`patches/ts-gate-s2/`](../patches/ts-gate-s2/README.md):
 
-1. **`.sdlc/protected-paths`**: add entries for:
+1. **`01-protected-paths.patch`** (`.sdlc/protected-paths`): adds entries for:
    - `tsconfig.json`
    - `eslint.config.js`
    - `.prettierrc`
    - `.dependency-cruiser.cjs`
    - `knip.json`
    - `checks/baseline.json`
-2. **`.github/workflows/`**: add a CI job (e.g., `code-standards`) that installs dependencies with `npm ci --ignore-scripts` and runs:
-   ```sh
-   bin/sdlc check --base "${{ github.event.pull_request.base.sha || 'origin/main' }}" --json
-   ```
-   Once validated on a few PRs, mark the job as a required check in branch protection.
+2. **`02-sdlc-check-job.patch`** (`.github/workflows/self-gate.yml`): adds the `sdlc / check` job with minimal `permissions: { contents: read }`. It is **off by default** unless the PR base commit contains `.sdlc/code-standards` with strict JSON `{ "enabled": true }` (already protected by `.sdlc/**`). A reference snippet for caller repositories' `.github/workflows/sdlc.yml` is provided in `patches/ts-gate-s2/sdlc-check-job.yml.fragment`.
+3. **`package-lock.json` change policy** (`src/lib/lockfile-policy.js`): `package-lock.json` is intentionally not unconditionally locked in `.sdlc/protected-paths`. Instead, the `check` job reads `src/lib/lockfile-policy.js` from the trusted base commit and requires any changed `package-lock.json` (root or nested) to be paired with a change to `package.json` in the same directory.
+
+Once validated on a few PRs, mark `sdlc / check` as a required check in branch protection.
 
 ## Note on Install Safety
 

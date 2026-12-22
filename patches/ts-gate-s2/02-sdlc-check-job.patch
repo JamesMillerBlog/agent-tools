@@ -1,0 +1,68 @@
+diff --git a/.github/workflows/self-gate.yml b/.github/workflows/self-gate.yml
+--- a/.github/workflows/self-gate.yml
++++ b/.github/workflows/self-gate.yml
+@@ -73,3 +73,64 @@
+           }
+           console.log('Current-head passkey grant valid');
+           JS
++  check:
++    name: sdlc / check
++    runs-on: ubuntu-latest
++    timeout-minutes: 15
++    permissions:
++      contents: read
++    steps:
++      - name: Check out PR repository
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
++        with:
++          persist-credentials: false
++          fetch-depth: 0
++      - name: Select Node.js version
++        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
++        with:
++          node-version: '22'
++      - name: Check opt-in marker on base commit (.sdlc/code-standards)
++        id: optin
++        env:
++          BASE_SHA: ${{ github.event.pull_request.base.sha }}
++        run: |
++          if ! raw="$(git show "${BASE_SHA}:.sdlc/code-standards" 2>/dev/null)"; then
++            echo "enabled=false" >> "$GITHUB_OUTPUT"
++            echo "code-standards gate not opted in on base ${BASE_SHA}; skipping."
++            exit 0
++          fi
++          enabled="$(node --input-type=module -e '
++            const raw = process.argv[1];
++            try {
++              const p = JSON.parse(raw.trim());
++              console.log(p && typeof p === "object" && !Array.isArray(p) && p.enabled === true ? "true" : "false");
++            } catch {
++              console.log("false");
++            }
++          ' "$raw")"
++          echo "enabled=${enabled}" >> "$GITHUB_OUTPUT"
++          if [ "$enabled" != "true" ]; then
++            echo "code-standards gate disabled on base ${BASE_SHA}; skipping."
++          fi
++      - name: Enforce package-lock.json change policy (base-side script)
++        if: steps.optin.outputs.enabled == 'true'
++        env:
++          BASE_SHA: ${{ github.event.pull_request.base.sha }}
++          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
++        run: |
++          POLICY_SCRIPT="$RUNNER_TEMP/lockfile-policy.mjs"
++          git show "${BASE_SHA}:src/lib/lockfile-policy.js" > "$POLICY_SCRIPT"
++          node "$POLICY_SCRIPT" --base "$BASE_SHA" --head "$HEAD_SHA"
++      - name: Install dependencies (no lifecycle scripts)
++        if: steps.optin.outputs.enabled == 'true'
++        run: npm ci --ignore-scripts
++      - name: Run code standards ratchet check
++        if: steps.optin.outputs.enabled == 'true'
++        env:
++          BASE_SHA: ${{ github.event.pull_request.base.sha }}
++        run: |
++          if ! git show "${BASE_SHA}:checks/baseline.json" > "$RUNNER_TEMP/baseline.json" 2>/dev/null; then
++            echo "base commit ${BASE_SHA} lacks checks/baseline.json; failing closed." >&2
++            exit 1
++          fi
++          node bin/sdlc check --base "$BASE_SHA" --json

@@ -91,6 +91,9 @@ if (existsSync(blogPatch)) {
     }
     return line;
   });
+  if (blogHits === 0 && readFileSync(blogPatch, 'utf8').includes('ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:')) {
+    console.log('note: patches/grant-waiting/blog.patch keeps its base context digest for git apply; bump blog image digest in blog after applying blog.patch');
+  }
   if (blogHits > 0) {
     writeFileSync(blogPatch, updated.join('\n'), 'utf8');
     totalReplacements += blogHits;

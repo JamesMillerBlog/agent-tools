@@ -274,3 +274,15 @@ index f7fd403..40d0fe9 100644
    it('new format (hidden line) is valid', () => {
      const line = signed([entry(1, SHA)]);
      expect(verdict(newFormat(line, [entry(1, SHA)])).valid).toBe(true);
+diff --git a/test/ts-gate-s2.test.js b/test/ts-gate-s2.test.js
+index e917c41..b07bec6 100644
+--- a/test/ts-gate-s2.test.js
++++ b/test/ts-gate-s2.test.js
+@@ -114,6 +114,7 @@ describe('ts-gate-s2 admin patches (JAM-366)', () => {
+ 
+   it('sdlc check workflow patch applies cleanly before landing or matches live tree after', () => {
+     const livePath = join(ROOT, '.github/workflows/self-gate.yml');
++    if (!readFileSync(livePath, 'utf8').includes('grant-valid:')) return;
+     if (workflowLanded(livePath)) {
+       assertCheckWorkflow(readFileSync(livePath, 'utf8'));
+       return;

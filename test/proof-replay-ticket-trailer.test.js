@@ -1,6 +1,8 @@
 // @ts-check
-// End-to-end integration tests for PR 108 with PR 98's v3 merge-grant ticket binding
-// (src/lib/contract-binding.js @ b334d37) and combined-review MUST-2 / NICE-1.
+// Integration tests for PR 108 using PR 98's simplified ticket binding
+// (src/lib/contract-binding.js @ f1318df): head-commit Ticket: trailer + branch + PR body
+// must all agree. Zero references to sdlc-grant-v3, TICKET_GRANT_WAITING, contract preview,
+// or recheck-ticket-binding.
 import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,11 +14,8 @@ import { evaluateResult, recorderKey, signRecord } from "../src/lib/proof-record
 import { parseContract } from "../src/lib/proof-contract.js";
 import { contractChallenge, encodeContractGrant } from "../src/lib/contract-grant.js";
 import {
-  encodeTicketGrant,
   loadApprovedContract,
   resolveTrustedTicket,
-  TICKET_GRANT_WAITING,
-  ticketGrantChallenge,
 } from "../src/lib/contract-binding.js";
 import { prepareReplayInputs } from "../src/lib/proof-replay-prepare.js";
 
@@ -24,11 +23,10 @@ const REPO = "JamesMillerBlog/agent-tools";
 const TICKET = "JAM-359";
 const TRUSTED_SHA = "b".repeat(40);
 const HEAD = "a".repeat(40);
-const OTHER_HEAD = "9".repeat(40);
 const IMAGE = `sha256:${"c".repeat(64)}`;
 const NOW = Date.parse("2026-12-21T12:00:00.000Z");
 const APPROVED_AT = new Date(NOW - 60_000).toISOString();
-const EXP = new Date(NOW + 600_000).toISOString();
+const EXP = new Date(NOW + 3_600_000).toISOString();
 const CHECK = ["node", "-e", "process.stdout.write('ok' + String.fromCharCode(10))"];
 const SCHEMA = {
   v: 1,
@@ -47,22 +45,6 @@ const cert = issueCert({
   now: NOW,
 });
 const key = recorderKey(container.privatePem, cert, REPO, ca.publicB64, NOW);
-
-function makeV3GrantLine(auth, { pr = 108, sha = HEAD, ticket = TICKET, contractHash }) {
-  return encodeTicketGrant(
-    {
-      kind: "grant-v3",
-      repo: REPO,
-      pr,
-      sha,
-      ticket,
-      contractHash,
-      approvedAt: APPROVED_AT,
-      exp: EXP,
-    },
-    auth,
-  );
-}
 
 function makeContractFetcher(auth, parsed) {
   const identity = {
@@ -107,31 +89,28 @@ function makePr(ticket = TICKET, sha = HEAD) {
   };
 }
 
-describe("PR 108 v3 merge-grant ticket binding (contract-binding.js @ b334d37)", () => {
-  it("returns TICKET_GRANT_WAITING when no valid v3 grant comment exists", () => {
-    const auth = makeAuthenticator();
-    const res = resolveTrustedTicket(makePr(), {
-      comments: [],
-      credential: auth.credential,
-      now: NOW,
-    });
-    expect(res.ok).toBe(false);
-    expect(res.reason).toBe(TICKET_GRANT_WAITING);
+describe("PR 108 commit-trailer ticket binding (contract-binding.js @ f1318df)", () => {
+  it("fails closed when headCommitMessage is missing or lacks Ticket trailer", () => {
+    expect(resolveTrustedTicket(makePr(), {}).ok).toBe(false);
+    expect(resolveTrustedTicket(makePr(), { headCommitMessage: "feat: no trailer" }).ok).toBe(false);
   });
 
-  it("passes end to end when a valid v3 grant binds repo, pr, head sha, ticket, and contract hash", async () => {
+  it("fails closed on mismatch between commit trailer, PR body, and branch", () => {
+    const mismatch = resolveTrustedTicket(makePr(TICKET), {
+      headCommitMessage: "feat: x\n\nTicket: JAM-999\n",
+    });
+    expect(mismatch.ok).toBe(false);
+    expect(mismatch.reason).toMatch(/mismatch/i);
+  });
+
+  it("passes end to end when commit trailer, PR body, and branch all agree", async () => {
+    const ticketRes = resolveTrustedTicket(makePr(TICKET), {
+      headCommitMessage: `feat(proofs): replay\n\nTicket: ${TICKET}\n`,
+    });
+    expect(ticketRes).toEqual({ ok: true, ticket: TICKET });
+
     const auth = makeAuthenticator();
     const parsed = parseContract(TICKET, DESCRIPTION);
-    const grantLine = makeV3GrantLine(auth, { contractHash: parsed.hash });
-    const ticketRes = resolveTrustedTicket(makePr(), {
-      comments: [{ body: grantLine }],
-      credential: auth.credential,
-      now: NOW,
-    });
-    expect(ticketRes.ok).toBe(true);
-    expect(ticketRes.ticket).toBe(TICKET);
-    expect(ticketRes.contractHash).toBe(parsed.hash);
-
     const fetcher = makeContractFetcher(auth, parsed);
     const contractResult = await loadApprovedContract(
       {
@@ -146,9 +125,8 @@ describe("PR 108 v3 merge-grant ticket binding (contract-binding.js @ b334d37)",
       },
       { fetcher },
     );
-    expect(contractResult.hash).toBe(ticketRes.contractHash);
 
-    const dir = await mkdtemp(join(tmpdir(), "sdlc-v3-grant-"));
+    const dir = await mkdtemp(join(tmpdir(), "sdlc-trailer-"));
     try {
       const rec = signRecord(
         {
@@ -182,32 +160,7 @@ describe("PR 108 v3 merge-grant ticket binding (contract-binding.js @ b334d37)",
     }
   });
 
-  it("rejects grant for another head SHA, another ticket, or hint disagreement", () => {
-    const auth = makeAuthenticator();
-    const parsed = parseContract(TICKET, DESCRIPTION);
-
-    // Grant for another head SHA -> waiting (not valid for this head)
-    const wrongHeadLine = makeV3GrantLine(auth, { sha: OTHER_HEAD, contractHash: parsed.hash });
-    const wrongHead = resolveTrustedTicket(makePr(TICKET, HEAD), {
-      comments: [{ body: wrongHeadLine }],
-      credential: auth.credential,
-      now: NOW,
-    });
-    expect(wrongHead.ok).toBe(false);
-    expect(wrongHead.reason).toBe(TICKET_GRANT_WAITING);
-
-    // Hint disagreement (PR body/branch says JAM-359, grant says JAM-999) -> FAIL
-    const wrongTicketLine = makeV3GrantLine(auth, { ticket: "JAM-999", contractHash: parsed.hash });
-    const wrongTicket = resolveTrustedTicket(makePr(TICKET, HEAD), {
-      comments: [{ body: wrongTicketLine }],
-      credential: auth.credential,
-      now: NOW,
-    });
-    expect(wrongTicket.ok).toBe(false);
-    expect(wrongTicket.reason).toMatch(/disagree/i);
-  });
-
-  it("combined-review MUST-2 & NICE-1: workflow grants read permissions, passes defaultBranch, reads grant comments/credential, checks waiting state, and uses verified head_sha", async () => {
+  it("workflow fetches head commit message via API, passes headCommitMessage to resolveTrustedTicket, and contains zero v3/preview/recheck refs", async () => {
     const wfText = await readFile(join(process.cwd(), "patches/proof-replay/proof-replay.yml.txt"), "utf8");
     const wf = parse(wfText);
     expect(wf.permissions).toEqual({
@@ -217,11 +170,9 @@ describe("PR 108 v3 merge-grant ticket binding (contract-binding.js @ b334d37)",
       issues: "read",
       actions: "read",
     });
-    expect(wfText).toContain("defaultBranch");
-    expect(wfText).toContain("TICKET_GRANT_WAITING");
-    expect(wfText).toContain("rules/grant-credential.json");
-    expect(wfText).toContain("issues/${prNumber}/comments");
-    expect(wfText).toContain("headSha: process.env.PR_HEAD_SHA");
-    expect(wfText).toContain("ticketRes.contractHash !== contractResult.hash");
+    expect(wfText).toContain("/commits/${headSha}");
+    expect(wfText).toContain("headCommitMessage");
+    expect(wfText).toContain("resolveTrustedTicket(pr, { headCommitMessage })");
+    expect(wfText).not.toMatch(/sdlc-grant-v3|TICKET_GRANT_WAITING|recheck-ticket-binding|contract\.preview/i);
   });
 });

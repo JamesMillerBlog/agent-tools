@@ -1,0 +1,22 @@
+diff --git a/test/grant-valid.test.js b/test/grant-valid.test.js
+index 102db32..607440a 100644
+--- a/test/grant-valid.test.js
++++ b/test/grant-valid.test.js
+@@ -51,7 +51,7 @@ describe('human SHA-bound grant', () => {
+       expect(writes).toHaveLength(0);
+     }
+   });
+-  it('API error publishes failure, never success', async () => {
++  it('API error publishes nothing, never success', async () => {
+     const writes = [];
+     const api = async (path, method, body) => {
+       if (method) { writes.push(body); return { id: 42 }; }
+@@ -60,7 +60,7 @@ describe('human SHA-bound grant', () => {
+       return pr;
+     };
+     await expect(checkPullRequest(api, 'JamesMillerBlog/blog', 1)).rejects.toThrow('offline');
+-    expect(writes.at(-1).conclusion).toBe('failure');
++    expect(writes).toHaveLength(0);
+   });
+   it('head race cannot receive success', async () => {
+     let reads = 0; const writes = [];

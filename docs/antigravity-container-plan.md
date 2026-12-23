@@ -2,589 +2,462 @@
 
 Ticket: [JAM-381](https://linear.app/james-miller-home-lab/issue/JAM-381)
 
-This is a plan document only. It changes no code, no image and no configuration;
-the later build ticket(s) listed under [Files to change](#files-to-change) do the
-work. The goal is that the Antigravity CLI (models `gemini-helium` and
-`gemini-neon`) can run **contained** in the sdlc container as planner, watcher
-and fix roles, exactly the way Pi+GLM already does per
-[docs/computer.md](computer.md), instead of being host-placement-only as today
-(`src/lib/sdlc-config.js` allows `antigravity` only for `host` placement).
+This is a plan document only. It changes no code, no image, and no configuration;
+the later build tickets listed under [Files to change](#files-to-change) do the
+work. The goal is that the Antigravity CLI (`agy` `1.6.1`, models `gemini-neon`
+and `gemini-helium`) runs **contained** in a dedicated paired container computer
+(`antigravity-computer`) as `planner`, `fix-planner`, `watcher`, and
+`fix-builder` roles, following the same containment architecture that Pi+GLM
+uses in `sdlc-computer` ([docs/computer.md](computer.md)) instead of being
+host-placement-only as today (`src/lib/sdlc-config.js` currently allows
+`antigravity` only for `host` placement).
 
-Everything below follows the existing containment patterns that are already
-live for Pi+GLM and Keith:
+Everything below aligns with the existing containment mechanisms in this repo:
 
-- image build and publication: `image/Dockerfile`, [image/README.md](../image/README.md),
-  and the admin `image.lock` pin step ([JAM-373](https://linear.app/james-miller-home-lab/issue/JAM-373),
-  [PR #122](https://github.com/JamesMillerBlog/agent-tools/pull/122));
-- tmpfs credential injection: `SECRET_WRITE` / `CLAUDE_WRITE` in
-  [src/commands/recipe.js](../src/commands/recipe.js) and
-  [bin/keith-inject-credential.mjs](../bin/keith-inject-credential.mjs)
-  ([JAM-349](https://linear.app/james-miller-home-lab/issue/JAM-349),
-  [PR #114](https://github.com/JamesMillerBlog/agent-tools/pull/114));
-- fail-closed egress: [recipes/mac-docker/entrypoint.sh](../recipes/mac-docker/entrypoint.sh)
-  with [image/egress-allow](../image/egress-allow);
-- fail-closed placement config: [src/lib/sdlc-config.js](../src/lib/sdlc-config.js)
-  and [docs/config.md](config.md) ([PR #99](https://github.com/JamesMillerBlog/agent-tools/pull/99)).
+- image build, multi-arch publication, and admin `image.lock` + `gate.yml`
+  pinning: `image/Dockerfile`, `image/install-gitleaks.mjs`,
+  [image/README.md](../image/README.md), and [docs/computer.md](computer.md);
+- tmpfs-only credential injection: `CLAUDE_WRITE` in
+  [bin/lib/keith-host.mjs](../bin/lib/keith-host.mjs) and `SECRET_WRITE` /
+  `credentialPlan` in [src/commands/recipe.js](../src/commands/recipe.js);
+- paired container computer profiles and lifecycle:
+  [bin/container-computer.mjs](../bin/container-computer.mjs) and `profileFor`
+  in [bin/lib/keith-computer.mjs](../bin/lib/keith-computer.mjs);
+- fail-closed egress:
+  [recipes/mac-docker/entrypoint.sh](../recipes/mac-docker/entrypoint.sh) and
+  [image/egress-allow](../image/egress-allow);
+- fail-closed placement config:
+  [src/lib/sdlc-config.js](../src/lib/sdlc-config.js),
+  [bin/lib/start-agent.mjs](../bin/lib/start-agent.mjs),
+  [docs/config.md](config.md), and
+  [docs/protected-paths.md](protected-paths.md).
 
-What I could not verify from inside this container (egress allowlist blocks
-Google hosts; Linear is not connected here) is marked honestly under
-[Open questions](#open-questions) and must be confirmed before the image slice
-lands.
+## Fixed inputs (James, 2026-12-22)
+
+The six design decisions below are fixed inputs approved by James; build tickets
+must implement them directly rather than re-opening them:
+
+1. **CLI and version:** standalone `agy` `1.6.1` (not npm; the Mac has a
+   standalone Mach-O arm64 binary at `~/.local/bin/agy`). Slice A locates the
+   official Linux `amd64` and `arm64` releases of `agy` `1.6.1` and pins each
+   architecture's SHA-256 digest.
+2. **Egress endpoints:** confirmed by the live probe; drop
+   `storage.googleapis.com` / telemetry if `agy` works without it.
+3. **Config location:** `.sdlc/agents.json` in the repository, admin-landed by
+   Patricia (`.sdlc/**` is a locked path under
+   [docs/protected-paths.md](protected-paths.md)).
+4. **Role-to-model assignment (container placement):** `gemini-neon` at effort
+   `medium` for `planner` and `fix-planner`; `gemini-helium` at effort `medium`
+   for `watcher` and `fix-builder`. Both models are approved for `container`
+   placement.
+5. **Row shape:** one config row per role, unique by `role`.
+6. **Keychain item:** `sdlc-antigravity-credential`.
+
+Only the genuinely unverified CLI runtime details (official Linux release
+URLs/digests, exact auth mechanism, filesystem write paths, and confirmed
+endpoint set) remain under [Open questions](#open-questions) to be resolved by
+the pre-build live probe.
 
 ## Image
 
-The Antigravity CLI must be installed in the sdlc image itself, next to the
-already-contained Pi CLI, so container workers can run it without any host
-mount or post-hoc bootstrap.
+The standalone `agy` `1.6.1` binary is installed directly into the sdlc image
+next to Pi so contained workers run with zero host mounts and zero runtime
+downloads.
 
-Install step, added to `image/Dockerfile` (the only image file the build
-ticket touches):
+Install step added to `image/Dockerfile`:
 
 ```dockerfile
-# Pinned, checksum-verified Antigravity CLI for contained planner/watcher/fix
-# roles. Fail closed if absent or the checksum mismatches.
+# Pinned, checksum-verified agy 1.6.1 for contained planner/watcher/fix roles.
+# Fail closed on unsupported architecture, download error, or sha256 mismatch.
 COPY image/install-antigravity.mjs /tmp/install-antigravity.mjs
 RUN node /tmp/install-antigravity.mjs /usr/local/bin && rm /tmp/install-antigravity.mjs
 ```
 
-`image/install-antigravity.mjs` (new) mirrors the existing
-`image/install-gitleaks.mjs` pattern, including its **per-architecture
-pinning**: [.github/workflows/image.yml](../.github/workflows/image.yml)
-builds, tests and publishes **both amd64 and arm64**, so a single
-artifact/checksum cannot work — the build ticket must not pin "one
-artifact, one sha256". The script hard-codes one `SHA256` record per
-architecture — the official linux `amd64` and linux `arm64` artifacts of
-the same version, each with its own sha256 — and exits nonzero with
-nothing installed on an unsupported architecture, a missing download, or
-a digest mismatch, exactly like the gitleaks record. The download happens
-**only at image build time, never at run time**: the CLI is fully installed
-in the image layer, with no runtime platform fetch. If the npm channel is
-chosen instead of the release archive, the install must run with
-`--ignore-scripts` and a lockfile-pinned integrity covering every platform
-package, so npm cannot fetch or execute anything at run time either. The
-pinned version and the per-arch checksums are written into this plan's
-build ticket before work starts; the ticket's contract check verifies
-`antigravity --version` prints exactly the pinned version inside the built
-image **on both architectures**, so a silent version bump or a one-arch pin
-cannot pass.
+`image/install-antigravity.mjs` (new) follows the exact pattern of
+`image/install-gitleaks.mjs`, including **per-architecture pinning**:
+`.github/workflows/image.yml` builds, tests, and publishes both `amd64` (`x64`)
+and `arm64`, so the script hard-codes `VERSION = '1.6.1'` and separate `SHA256`
+records for Linux `x64` and Linux `arm64` official release artifacts (standalone
+binary/archive, never npm). The installer:
 
-Trade-off, stated explicitly: baking the CLI into the shared pinned image
-ships it to **every** recipe container (keith, authtest, containment),
-where its egress is dropped anyway, as unused attack surface and image
-weight. The alternative — installing at container start via the bootstrap
-route [docs/computer.md](computer.md) uses for host CLIs — was not chosen
-because contained workers must run with no host mounts and no post-hoc
-network fetch. This cost is accepted for one reproducible pinned image
-everywhere; James can reject it when approving the image slice.
+- accepts HTTPS URLs only;
+- verifies the SHA-256 digest of the downloaded bytes **before** any extraction
+  or installation;
+- installs `/usr/local/bin/agy` at mode `0755` owned `0:0` (read-only for
+  `agent`);
+- exits nonzero with nothing installed on an unsupported architecture, download
+  failure, or digest mismatch.
 
-The base image stays `node:22.19.0-slim@sha256:4a4884e8a...` as already pinned
-in `image/Dockerfile`; no other `RUN` layer changes. No host config,
-credentials or working tree ever enter the build context (existing
-`image/Dockerfile` comment stays true).
+The download runs **only at image build time, never at container runtime**.
+`image/test-image.sh` verifies `agy --version` exits 0 printing `1.6.1` on both
+architectures under `--network=none` and confirms `/usr/local/bin/agy` is owned
+by root and not writable by `agent`.
 
-Rebuild path (admin step, Patricia lands): the build ticket's PR only edits
-`image/Dockerfile` plus the new `image/install-antigravity.mjs` and extends
-`image/test-image.sh`. Publication then follows the existing flow in
-[image/README.md](../image/README.md): `.github/workflows/image.yml` tests
-both architectures and publishes one multi-arch index to
-`ghcr.io/jamesmillerblog/agent-tools/sdlc:sha-<sha>`; after a successful
-publish the index digest is copied into `image.lock`. `image.lock`,
-`.github/workflows/**` are locked paths
-([docs/protected-paths.md](protected-paths.md)), so the pin bump and any
-workflow change are landed by Patricia through her authorized image-release
-path, never by the worker PR — the same rule
-[docs/computer.md](computer.md) already states for JAM-351 ("Patricia must
-rebuild all supported architectures and update image.lock and gate.yml
-together"). Until the pin is bumped, the change is inert: CI keeps running
-from the old image.
+Trade-off: baking `agy` into the shared pinned image includes the binary in all
+containers derived from that image (where Antigravity egress is dropped anyway).
+This is accepted in exchange for one reproducible, mount-free, no-runtime-fetch
+image. The base image `node:22.19.0-slim@sha256:4a4884e8a...` stays unchanged,
+and no host config, credentials, or working tree ever enter the build context.
+
+Rebuild path (admin step, Patricia lands): Slice A's PR edits only
+`image/Dockerfile`, `image/install-antigravity.mjs`, and `image/test-image.sh`.
+Once `.github/workflows/image.yml` passes on both `amd64` and `arm64` and
+publishes the multi-arch index to
+`ghcr.io/jamesmillerblog/agent-tools/sdlc:sha-<sha>`, Patricia updates
+`image.lock` and `.github/workflows/gate.yml` together through her authorized
+image-release path (per [docs/computer.md](computer.md) and
+[docs/protected-paths.md](protected-paths.md)). Until that pin bump lands, the
+change is inert in CI.
 
 ## Credential
 
 The Antigravity credential is **tmpfs-only inside the container**, re-injected
-from the macOS Keychain by the host injector at container start, and never
-baked into the image, a volume, a repo, or a `docker run` argument.
+from the macOS Keychain by the host injector, and never baked into the image, a
+volume, a repository, a `docker run` argument, or a container environment
+variable.
 
-- **tmpfs-only in the container.** The recipe already mounts
-  `--tmpfs /run/sdlc:rw,noexec,nosuid,size=1m,mode=0700`
-  (`dockerRunArgs` in [src/commands/recipe.js](../src/commands/recipe.js)).
-  The Antigravity credential lands at `/run/sdlc/antigravity/credential`
-  (dir `0700`, file `0400`, uid 1001), written by a **dedicated tmpfs-checked
-  writer modeled on `CLAUDE_WRITE`** (which lives in
-  [bin/lib/keith-host.mjs](../bin/lib/keith-host.mjs); the mount args live
-  in [src/commands/recipe.js](../src/commands/recipe.js)), not by
-  `SECRET_WRITE`: `SECRET_WRITE` only writes flat `/run/sdlc/<name>` files
-  at mode `0600`, so on a fresh container it would fail at `mv` into the
-  missing `/run/sdlc/antigravity` directory — and `SECRET_WRITE` has no
-  `0400` check of its own, so the second failure would be the proof
-  contract's own `0400` assertion catching the wrong mode. Like `CLAUDE_WRITE`, the new writer pipes the
-  value over `docker exec -i` stdin, verifies `stat -f -c %T` reports `tmpfs`
-  on both `/run/sdlc` and the target directory, creates the `0700` dir
-  owned `1001:1001` with `install -d` first, then does the atomic
-  `mktemp` + `chmod 0400` + `chown 1001:1001` + `mv`, and leaves a
-  mode-`0444` delivery marker. `noexec,nosuid` and the 1m size stay. When
-  the container exits, the tmpfs is destroyed with it: no credential file
-  exists on any disk.
-- **Re-injected by the host injector.** At `recipe create` and at every
-  `refresh`, the host reads the credential from the macOS Keychain with
-  `/usr/bin/security find-generic-password -s sdlc-antigravity-credential -w`
-  — the exact existing pattern for `sdlc-opencode-api-key` — and writes it
-  into tmpfs over `docker exec` stdin. The Keychain item name, the tmpfs
-  path, and the provider config are Antigravity's **own**: each harness has
-  its own credential, never shared with Pi/GLM's
-  `sdlc-opencode-api-key` → `/run/sdlc/opencode-api-key`, so revoking one
-  never affects the other and no config file can accidentally point
-  Antigravity at the OpenCode key (the reverse of how
-  `credentialPlan(instance)` already denies Keith the OpenCode key).
-- **Setup-token flow.** First-entry follows the JAM-349/JAM-358 setup-token
-  design in [bin/keith-inject-credential.mjs](../bin/keith-inject-credential.mjs):
-  operator-run only (never called from create/restart/refresh or any
-  lifecycle path), reads a fresh setup-token from stdin — an OAuth JSON blob
-  piped on stdin is refused — writes it to the tmpfs path, prints nothing
-  about it, and nothing is logged or committed. The injector script never
-  reads the Keychain itself; the Keychain item is created by James in
-  Keychain Access from that same setup token.
-- **Rotation.** The existing `sdlc recipe refresh-token --watch` detached
-  watcher pattern (re-mint on host, replace the tmpfs file until the
-  container is gone, timestamps-and-outcomes-only log) is extended with one
-  Antigravity branch: on a fixed 60-second interval (the same retry interval
-  the existing watcher already uses; the value is fixed in the build ticket,
-  not tuned live) it re-reads the Keychain and re-runs
-  the same stdin injection, so rotating is `security add-generic-password`
-  on the Mac plus one refresh — no container rebuild, no image change, no
-  repo change. Scope, stated plainly: unlike today's scoped one-hour App
-token or repo-scoped keys, this credential is a long-lived James
-Google-account grant; per [docs/computer.md](computer.md) container auth
-never substitutes broader host authentication, and revocation is the
-Google account's app revoke plus deleting the Keychain item. The build
-ticket must prefer the narrowest auth route that serves these models —
-the API-key route on `generativelanguage.googleapis.com` over the full
-OAuth account route that also drags in `accounts.google.com` and
-`oauth2.googleapis.com` — and record which route it chose.
-- **On expiry.** Nothing falls back and nothing is written to disk: the
-  contained Antigravity CLI simply fails its next request with its auth
-  error (fail closed) and each failed refresh is visible at the transport
-  `/status` endpoint and in the timestamps-and-outcomes-only `.refresh.log`
-  exactly like the App-token refresh failures in
-  [docs/computer.md](computer.md). While the watcher is running, its next
-  successful re-injection restores service; but the existing `watchToken`
-  loop ([src/lib/refresh-watch.js](../src/lib/refresh-watch.js)) retries
-  every 60 seconds and **stops permanently after 5 consecutive failures**
-  (`{stopped: "failures"}`), so after a stop the recovery is manual: fix or
-  rotate the Keychain item, then run `sdlc recipe refresh-token <container>`
-  which re-injects immediately and restarts the detached watcher. The build
-  ticket decides whether Keychain-read failures get their own non-stopping
-  retry policy or keep this stop condition; either way a dead credential
-  never degrades into an unauthenticated host run.
-
-What is verified versus unverified here:
-
-- **Verified** (this repo, today): the tmpfs mount and the dedicated writer
-  above; the host injector reading the Keychain and piping over
-  `docker exec` stdin; and that no lifecycle path ever passes a credential
-  as an env var or a `docker run` argument.
-- **Unverified** (cannot be checked from this container): whether the
-  Antigravity CLI actually supports request-time file auth the way Pi uses
-  `!cat /run/sdlc/opencode-api-key` — the plan targets an equivalent that
-  reads `/run/sdlc/antigravity/credential`, but that mechanism must be
-  confirmed by the build ticket's live probe before Slice B's contract is
-  approved. If the CLI only supports env-var auth, that is a fail-closed
-  blocker to redesign (env vars are visible to every process and to
-  `docker inspect`), not a fallback to accept.
-- **The CLI's own persistence — open risk until probed.** Gemini-family
-  CLIs typically persist OAuth credentials under `$HOME` on first auth
-  (gemini-cli writes `~/.gemini/oauth_creds.json`), and the setup-token flow
-  implies an OAuth route; the container filesystem — including
-  `/home/agent` — persists across restarts
-  ([docs/computer.md](computer.md)), so any auth state the CLI writes under
-  its default `HOME` would break the tmpfs-only guarantee. Countermeasure
-  (required by Slice B): the launcher runs the contained CLI with `HOME`
-  and `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`XDG_CACHE_HOME` pointed at paths
-  under `/run/sdlc/antigravity/` (tmpfs), so any auth-state file the CLI
-  writes lands on tmpfs and dies with the container; the live probe audits
-  every filesystem write (a `HOME` snapshot diff before/after one prompt
-  plus a `docker diff` review of the exited container), documents the
-  actual auth config mechanism, and derives the extended
-  `CREDENTIAL_NAME`/`CREDENTIAL_SHAPE` from what is actually observed —
-  never from an assumed token shape. If the probe shows the CLI persisting
-  state somewhere the env redirect cannot cover, Slice B is redesigned
-  (state dir redirected to tmpfs, or the mount made read-only) before the
-  smoke assertions are approved.
-
-The provider/model configuration handed to the contained CLI stays
-credential-free like Pi's
-[bin/lib/computer-provider.mjs](../bin/lib/computer-provider.mjs) config:
-the model entry (`gemini-helium`, `gemini-neon`) is explicit, the
-credential is resolved by command at request time from the tmpfs path —
-never an env var, never a repo file, and never a file under `/home/agent`
-**once the HOME/XDG redirect above is in place**.
+- **Dedicated tmpfs mount and permissions.** `/run/sdlc` remains
+  `rw,noexec,nosuid,size=1m,mode=0700` for core recipe secrets (`token`, `repo`,
+  `private-terms`, attestation). Because redirecting CLI state/caches onto a
+  1 MiB tmpfs would exhaust space (`ENOSPC`), `antigravity-computer` mounts a
+  dedicated `/run/sdlc/antigravity` tmpfs (`rw,noexec,nosuid,size=64m,mode=0700`,
+  matching the 64 MiB cap in `keith-computer.mjs`). The credential lands at
+  `/run/sdlc/antigravity/credential` (dir `0700`, file `0400`, uid `1001`, gid
+  `1001`), written by a **dedicated `CLAUDE_WRITE`-style tmpfs-checked writer**
+  (not `SECRET_WRITE`, which writes flat `/run/sdlc/<name>` at mode `0600`).
+  The writer pipes the value over `docker exec -i` stdin, verifies
+  `stat -f -c %T` reports `tmpfs` on both `/run/sdlc` and
+  `/run/sdlc/antigravity`, creates the `0700` dir owned `1001:1001`, performs
+  atomic `mktemp` + `chmod 0400` + `chown 1001:1001` + `mv`, and writes a
+  mode-`0444` delivery marker. When the container exits, the tmpfs is destroyed.
+- **Two-step Keychain bootstrap vs lifecycle host injector.**
+  1. *One-time operator bootstrap (manual, never a lifecycle path):* James
+     stores the Antigravity credential in macOS Keychain item
+     `sdlc-antigravity-credential` (via a stdin-only helper or
+     `security add-generic-password`; never passed on argv, never logged,
+     refusing malformed blobs if a setup-token format is confirmed by the
+     probe).
+  2. *Lifecycle host injector (`recipe create`, `refresh-token`,
+     `container-computer refresh`):* the host reads
+     `/usr/bin/security find-generic-password -s sdlc-antigravity-credential -w`
+     and pipes it over `docker exec -i` stdin into
+     `/run/sdlc/antigravity/credential`. Each computer gets only its own
+     provider credential: `credentialPlan(instance)` denies
+     `antigravity-computer` the OpenCode key (`sdlc-opencode-api-key`) and
+     denies `sdlc-computer` / `keith-computer` / `authtest-computer` the
+     Antigravity credential.
+- **Rotation and refresh cadence.** Re-injection runs on the existing
+  `watchToken` cadence in [src/lib/refresh-watch.js](../src/lib/refresh-watch.js):
+  every ~40–45 minutes alongside the GitHub App installation token (plus
+  immediately on container restart or manual `sdlc recipe refresh-token`).
+  `retryMs = 60_000` is the **failure retry** interval only, stopping after 5
+  consecutive failures (`{stopped: "failures"}`). Rotating the credential is
+  updating the Keychain item on the Mac plus running
+  `sdlc recipe refresh-token` — no image rebuild or container recreation.
+- **Scope and expiry.** Unlike the 1-hour repo-scoped GitHub App token, this
+  credential may be a longer-lived Google account or API grant; the build
+  ticket must prefer the narrowest auth route that serves `gemini-neon` and
+  `gemini-helium` (API-key route on `generativelanguage.googleapis.com` over a
+  broader OAuth account route if `agy` supports it) and record the chosen route.
+  On expiry or missing credential, `agy` fails closed with its auth error,
+  failed refreshes surface on transport `/status` and `.refresh.log`
+  (timestamps and outcomes only), and nothing degrades into an unauthenticated
+  or host-side run.
+- **Process-scoped XDG/state redirect (never global `HOME`).** Per
+  [docs/computer.md](computer.md), `orcad` requires `HOME=/home/agent` and
+  persists workspaces under `/home/agent/orca/workspaces`. Changing the
+  container's global `HOME` would break `orcad` and `git`. Instead, a thin
+  root-owned wrapper around `agy` sets `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and
+  `XDG_CACHE_HOME` under `/run/sdlc/antigravity/` (and scopes `HOME` only to
+  the `agy` subprocess if the live probe shows `agy` ignores XDG variables),
+  keeping all CLI auth/session state on tmpfs.
+- **Fail-closed probe gate (unverified until Slice B probe).** If the live
+  probe shows `agy` `1.6.1` only accepts credentials via environment variables
+  (which expose secrets to `/proc/*/environ` and `docker inspect`) or persists
+  auth state outside redirectable directories, Slice B stops as a fail-closed
+  redesign blocker before approval.
 
 ## Container topology
 
-One recipe instance per harness placement. Contained Antigravity roles do
-**not** share the existing Pi/GLM `sdlc-computer` container: egress scope
-is fixed per container at `docker run` (one env, one allowlist — the
-existing computer's single env cannot carry both scopes), the credential
-plan is keyed by exact instance name
-([src/commands/recipe.js](../src/commands/recipe.js)), and
-[bin/provision-proof-context.mjs](../bin/provision-proof-context.mjs)
-refuses a second proof context in one container, so each placement needs
-its own instance. Concretely:
+One paired container computer per harness placement. Contained Antigravity
+roles run in a dedicated computer named `antigravity-computer`, separate from
+`sdlc-computer` (Pi+GLM), `keith-computer`, and `authtest-computer`:
 
-- a new recipe instance named `antigravity`, created/adopted/refreshed/
-  destroyed through the same `sdlc recipe` commands under that instance
-  name, with `dockerRunArgs` carrying only its own
-  `SDLC_EGRESS_BASE`/`SDLC_EGRESS_ALLOW_HOSTS` pair and its own
-  `credentialPlan` branch;
-- [bin/container-computer.mjs](../bin/container-computer.mjs) today
-  refuses any env containing `SDLC_EGRESS_ALLOW_HOSTS` when adopting a
-  computer; Slice C extends that refusal fail-closed — only the
-  `antigravity` instance may carry those env keys, every other instance
-  keeps the refusal as-is;
-- the `antigravity` instance provisions its own proof-context receipt
-  (`/run/sdlc/proof-context.json`, one per computer), so two harnesses
-  never contend for one container's context;
-- the Pi/GLM `sdlc-computer` and its `container.workers` row are untouched.
-
-What each slice needs from this topology: Slice B's credential branch is
-keyed to the `antigravity` instance name; Slice C's env pair is passed only
-for that instance and the computer-adoption refusal is updated in the same
-ticket; Slice D's rows place the three roles onto that instance; Slice E's
-smoke runs against it.
+- **Profile registration:** add `antigravity-computer` to `profileFor` in
+  [bin/lib/keith-computer.mjs](../bin/lib/keith-computer.mjs) (or a shared
+  computer-profiles helper) with dedicated identity and non-colliding ports:
+  - `name`: `antigravity-computer`
+  - `kind`: `antigravity`
+  - `container`: `orca-mac-docker-antigravity-computer`
+  - `instance`: `antigravity-computer`
+  - `transportPort`: `17708`, `controlPort`: `17709`
+  - dedicated `stateDir`, `statePath`, `proofPath`, and `receiptPath` under
+    `${XDG_CONFIG_HOME:-~/.config}/sdlc/computers/antigravity-computer`
+- **Lifecycle:** managed through `node bin/container-computer.mjs --name antigravity-computer create|status|restart|refresh|prove|destroy`, using the same manifest-verified `orcad` runtime, loopback transport, single proof context (`/run/sdlc/proof-context.json`), and zero host bind mounts as `sdlc-computer`.
+- **Isolation:** `sdlc-computer` (Pi+GLM) and `keith-computer` remain untouched.
 
 ## Egress
 
-Contained Antigravity may reach only its own API endpoints, resolved at
-container start by the existing fail-closed iptables policy in
-[recipes/mac-docker/entrypoint.sh](../recipes/mac-docker/entrypoint.sh):
-everything outbound is dropped except TCP 443 to resolved allowlist
-addresses, and a 10-second refresher only adds addresses (never removes,
-never opens a gap). One accuracy note for the build ticket: the entrypoint
-fails startup only when **no** host resolves at all — a single
-unresolvable host is silently skipped and fails later at request time, so
-the live probe must record per-host resolution outcomes (metadata only),
-not just a pass/fail for the whole list.
+Contained Antigravity may reach only its own API endpoints on TCP 443, enforced
+by the fail-closed iptables policy in
+[recipes/mac-docker/entrypoint.sh](../recipes/mac-docker/entrypoint.sh) (all
+other outbound IPv4 and all IPv6 dropped; 10-second refresher adds rotated CDN
+IPs only, never removes). Because `entrypoint.sh` only fails startup when zero
+hosts resolve, the live probe records per-host DNS resolution outcomes
+(metadata only).
 
 ### Egress allowlist
 
-The Antigravity entry is added **with its own scope, not shared with
-Pi/GLM**, and this requires more than the per-container env var: the
-entrypoint always resolves hosts from the shared
-[image/egress-allow](../image/egress-allow) **and then** merges
-`SDLC_EGRESS_ALLOW_HOSTS`, and that shared file already contains
-`opencode.ai` — so env-only extension cannot remove OpenCode from an
-Antigravity container. Slice C therefore adds an instance-keyed base
-selection: `dockerRunArgs` passes
-`-e SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity` only for containers
-placed with the Antigravity harness, and
-[recipes/mac-docker/entrypoint.sh](../recipes/mac-docker/entrypoint.sh)
-reads its base file from `SDLC_EGRESS_BASE` (default
-`/etc/sdlc/egress-allow`, so Pi/GLM containers are unchanged) before merging
-`SDLC_EGRESS_ALLOW_HOSTS` as today. The new `image/egress-allow-antigravity`
-file keeps the shared baseline minus `opencode.ai` plus the Antigravity
-hosts below. Both separation directions are behaviourally tested (Slice C):
-an Antigravity container cannot reach `opencode.ai`, and a Pi/GLM container
-cannot reach the Antigravity hosts.
+Keep `validateComputer`'s strict ban on `SDLC_EGRESS_ALLOW_HOSTS` in
+[bin/container-computer.mjs](../bin/container-computer.mjs) intact — do **not**
+allow arbitrary host lists in container env. Instead:
 
-Candidate hosts (to be confirmed before landing — see
-[Open questions](#open-questions), I could not verify these from inside this
-container because the egress allowlist already blocks Google endpoints):
+- `dockerRunArgs` in [src/commands/recipe.js](../src/commands/recipe.js) passes
+  `-e SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity` **only** for the
+  `antigravity-computer` instance (and `validateComputer` verifies that only
+  `antigravity-computer` may carry `SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity`,
+  while all instances still refuse `SDLC_EGRESS_ALLOW_HOSTS`).
+- [recipes/mac-docker/entrypoint.sh](../recipes/mac-docker/entrypoint.sh)
+  validates `SDLC_EGRESS_BASE` against a **closed whitelist of root-owned image
+  files** and fails closed on any other value:
+  ```sh
+  case "${SDLC_EGRESS_BASE:-/etc/sdlc/egress-allow}" in
+    /etc/sdlc/egress-allow|/etc/sdlc/egress-allow-antigravity)
+      EGRESS_BASE="${SDLC_EGRESS_BASE:-/etc/sdlc/egress-allow}"
+      ;;
+    *)
+      printf '%s\n' 'egress: unsupported SDLC_EGRESS_BASE' >&2
+      exit 1
+      ;;
+  esac
+  ```
+- `image/egress-allow-antigravity` (new, baked into `/etc/sdlc/egress-allow-antigravity`
+  by `image/Dockerfile`) contains the shared GitHub/npm baseline **minus
+  `opencode.ai`**, plus only the live-probe-confirmed Antigravity hosts.
+
+Candidate Antigravity hosts (to be narrowed by the Slice B live probe before
+Slice C lands; no wildcards):
 
 | Host | Purpose |
 | --- | --- |
-| `cloudcode-pa.googleapis.com` | Gemini API inference endpoint (OAuth/Code Assist route used by Gemini-family CLIs) |
-| `generativelanguage.googleapis.com` | Gemini API inference endpoint (API-key route, fallback auth path) |
-| `accounts.google.com` | Google account login/setup-token exchange |
-| `oauth2.googleapis.com` | Token refresh for the setup-token flow |
-| `storage.googleapis.com` | **Unverified purpose, default-deny.** A generic storage host is also a generic exfil channel (any GCS bucket's content is reachable through it), so it is not allowed by default. Keeping it requires a sustained probe (a long session plus CLI exit, since telemetry can be batched, periodic or on-exit) and an explicit risk acceptance recorded in the build ticket; per the pending proposal in [Open questions](#open-questions) it is dropped if the CLI works without it. |
+| `cloudcode-pa.googleapis.com` | Gemini/Antigravity API inference endpoint (OAuth / Code Assist route) |
+| `generativelanguage.googleapis.com` | Gemini API inference endpoint (API-key route, preferred if `agy` supports it) |
+| `accounts.google.com` | Google account login / token exchange (only if OAuth route is required) |
+| `oauth2.googleapis.com` | OAuth token refresh (only if OAuth route is required) |
+| `storage.googleapis.com` | **Default-deny.** Generic GCS storage host is an exfil channel; dropped per Fixed Input #2 if `agy` works without it. Keeping it requires a sustained probe and explicit risk acceptance. |
 
-No wildcard hosts exist in the current or proposed lists, and the build
-ticket must keep it that way.
-
-Verification rule for the build ticket: each host is added only after a live
-probe from a candidate container shows the CLI answering one prompt with it
-allowed and failing closed with it dropped; a host the CLI never contacts is
-not added. The smoke test below includes the negative direction (non-allowlisted
-host unreachable) so the egress slice's proof contract is behavioural, not a
-grep of a config file.
+Verification rule: each candidate host is included in
+`image/egress-allow-antigravity` only after the live probe shows `agy`
+answering a prompt with it allowed and failing closed with it dropped. Both
+separation directions are behaviourally tested in Slice C: `antigravity-computer`
+cannot reach `opencode.ai`, and `sdlc-computer` cannot reach Antigravity hosts.
 
 ## Config
 
-Placement stays fail-closed and config-driven, extending the existing
-validated local config ([docs/config.md](config.md),
-[PR #99](https://github.com/JamesMillerBlog/agent-tools/pull/99)) with a
-`.sdlc/agents.json` style entry. Proposed entry shape (illustrative JSON; the
-build ticket fixes the exact file location — see
-[Open questions](#open-questions), because `.sdlc/**` is currently a locked
-path under [docs/protected-paths.md](protected-paths.md)):
+Role-based placement lives in `.sdlc/agents.json` in the repository,
+admin-landed by Patricia (Fixed Input #3; `.sdlc/**` is locked in
+`.sdlc/protected-paths` so worker PRs cannot alter it). `bin/start-agent` reads
+`.sdlc/agents.json` from the **trusted host checkout** (never from an untrusted
+PR worktree) and gains `--role <role>`.
+
+Approved initial `.sdlc/agents.json` (Fixed Inputs #4 and #5):
 
 ```json
 {
   "v": 1,
   "agents": [
     {
+      "role": "planner",
       "harness": "antigravity",
       "model": "gemini-neon",
-      "role": "planner",
-      "placement": "container",
-      "effort": "medium"
+      "effort": "medium",
+      "placement": "container"
+    },
+    {
+      "role": "fix-planner",
+      "harness": "antigravity",
+      "model": "gemini-neon",
+      "effort": "medium",
+      "placement": "container"
+    },
+    {
+      "role": "watcher",
+      "harness": "antigravity",
+      "model": "gemini-helium",
+      "effort": "medium",
+      "placement": "container"
+    },
+    {
+      "role": "fix-builder",
+      "harness": "antigravity",
+      "model": "gemini-helium",
+      "effort": "medium",
+      "placement": "container"
+    },
+    {
+      "role": "builder",
+      "harness": "pi",
+      "model": "opencode/glm-5.3",
+      "effort": "medium",
+      "placement": "container"
     }
   ]
 }
 ```
 
-Validation rules (exact, fail closed — an unknown anything refuses the worker
-start with an error naming the field, never a silent default):
+Validation rules (exact, **fail closed** — any invalid or missing value refuses
+worker start with an error naming the offending field, never a silent default):
 
-- `harness` must be one of the frozen allowlist `antigravity`, `pi`,
-  `claude` (the existing `ALLOWED_AGENTS` in
-  [src/lib/sdlc-config.js](../src/lib/sdlc-config.js)); an unknown harness
-  exits nonzero with `harness must be one of antigravity, pi, claude`.
-- `model` must be an exact member of a frozen approved-model list (an
-  explicit enumeration in code, starting with `gemini-helium` and adding
-  `gemini-neon` only after Open question 4 confirms it); an unknown model
-  fails closed naming the field. The existing
-  `/^gemini-[a-z0-9._-]+$/` shape regex stays only as a first-stage shape
-  check — by itself it would admit `gemini-unknown`, so membership in the
-  approved list, not the regex, is what fails closed. If the pending
-  role→model proposal in Open question 4 is confirmed, Slice D ships both
-  models in the approved list from the start, and the role→model assignment
-  (proposal: `gemini-neon` for planner and fix-planner, `gemini-helium` for
-  watcher and fix-builder, both at `medium`) is recorded per row — one row
-  per role — as the config owner's decision, never inferred from the role.
-- `role` must be exactly one of `planner`, `builder`, `reviewer`, `watcher`,
-  `fix-planner`, `fix-builder`; unknown roles fail closed (no fallback role).
-- `effort` is required on every row and must be exactly one of the existing
-  allowed efforts (`low`, `medium`, `high` — the same set the launcher
-  already validates); unknown or missing effort refuses the worker start.
-- The dispatch supplies the role explicitly; a missing or unknown role
-  refuses the worker start (no fallback row, no last-wins). Row selection is
-  an exact `(harness, role)` match: a config with duplicate `(harness, role)`
-  rows refuses to start, and an agents file that exists but has no row for
-  the dispatched `(harness, role)` also refuses rather than silently falling
-  back to the `container.workers` pi default — that misplacement is exactly
-  the fail-open this slice exists to prevent.
-- An **existing but invalid** agents file (unparseable JSON) refuses the
-  worker start; it must not copy `loadSdlcConfig`'s silent
-  fall-back-to-defaults behavior, which would let a mid-flight JSON typo
-  silently disable Antigravity placement.
-- `v` validates exactly like `config.json`'s `version` field today.
-- Precedence, stated once: when the agents file exists, its
-  `(harness, role)` rows are authoritative for that dispatch; the
-  `config.json` `container.workers` row continues to serve only harnesses
-  with no agents-file row, and the refusal rule above is what keeps that
-  boundary fail-closed.
-- `placement` must be exactly `host` or `container`; anything else fails
-  closed naming the field.
-- Cross-rules keep today's hard rules: `opencode/*` and any `glm` model stay
-  container-only, `opencode-go` is refused everywhere, and the
-  caller-override ban in [bin/lib/start-agent.mjs](../bin/lib/start-agent.mjs)
-  (`--model`/`--agent`/`--effort` flags refused) is untouched.
+- `v` must be integer `1`.
+- `role` must be one of `planner`, `builder`, `reviewer`, `watcher`,
+  `fix-planner`, `fix-builder` and **unique across `agents`** (duplicate `role`
+  rows fail closed).
+- Lookup is by **`role` alone** (one row per role). Callers remain strictly
+  forbidden from passing `--agent`, `--model`, or `--effort`
+  ([bin/lib/start-agent.mjs](../bin/lib/start-agent.mjs)); the row determines
+  `harness`, `model`, `effort`, and `placement`.
+- `harness` must be in `ALLOWED_AGENTS` (`antigravity`, `pi`, `claude`).
+- `model` must be an exact member of a frozen per-`(harness, placement)`
+  allowlist in `src/lib/sdlc-config.js` — for `(antigravity, container)`,
+  exactly `['gemini-helium', 'gemini-neon']` (exact membership, not regex-only,
+  so `gemini-unknown` fails closed).
+- `effort` is required on every row and must be in `ALLOWED_EFFORTS`
+  (`['off', 'minimal', 'low', 'medium', 'high', 'xhigh']`, matching
+  `src/lib/sdlc-config.js`; `claude` remains restricted to `medium`).
+- `placement` must be `host` or `container`. A `--target` that conflicts with
+  the row's `placement` or harness (e.g. `--target host` for a `container` role,
+  or `--target sdlc-computer` for an `antigravity` role, or
+  `--target antigravity-computer` for a `pi` role) fails closed.
+- An **existing-but-invalid** `.sdlc/agents.json` (unparseable JSON or wrong
+  root type) fails closed — it must not copy `loadSdlcConfig`'s fallback to
+  defaults.
+- When `--role` is supplied and `.sdlc/agents.json` has no row for that role,
+  worker start fails closed (no silent fallback to `config.json`). When
+  `--role` is omitted, legacy `config.json` behaviour continues unchanged for
+  backward compatibility until callers migrate.
+- Existing hard rules remain untouched: `opencode/*` and `glm` models stay
+  container-only, `opencode-go` is refused everywhere, and `--agent`/`--model`/
+  `--effort` caller overrides are refused everywhere.
 
-Failing-first tests: the config slice lands with
-`test/agents-config.test.js` (new) written red first: unknown harness,
-unknown model, unknown role, unknown placement, unknown or missing effort,
-duplicate `(harness, role)` rows, an existing-but-invalid (unparseable)
-file, and a dispatch whose `(harness, role)` has no matching row each fail
-with the field-naming error, plus green cases for valid Antigravity
-planner/watcher/fix entries at `placement=container` — including one
-`gemini-neon` row once Open question 4's proposal is confirmed; the same
-assertions cover
-`bin/lib/start-agent.mjs` refusing an out-of-allowlist placement exactly like
-the existing refusal tests in `test/start-agent.test.js`.
+Failing-first tests: Slice D lands `test/agents-config.test.js` (new) written
+red first covering unknown harness, unknown model (`gemini-unknown`), unknown
+role, unknown placement, missing/unknown effort, duplicate `role` rows,
+unparseable `.sdlc/agents.json`, missing row for a dispatched `--role`,
+`--target` conflicting with `placement`/harness, and caller override flags
+combined with `--role`, plus green cases for all 4 Antigravity container rows
+and the Pi `builder` row.
 
 ## Smoke test
 
-Behavioural, run from a built candidate image before any pin bump:
+Behavioural, run against a built candidate image before any pin bump:
 
-1. **CLI starts in the container.**
-   `docker run --rm --user agent <candidate-image> antigravity --version`
-   exits 0 and prints the pinned version from the Image slice.
-2. **Answers one prompt.** With the tmpfs credential injected by the host
-   injector, one scripted one-shot prompt (for example "Reply with the single
-   word: ready") through the contained CLI exits 0 and the answer is observed
-   in the CLI's output. This runs the real egress path: it only works with
-   the [Egress allowlist](#egress-allowlist) entries active.
-3. **No credential or auth state on any persistent path.** In the live
-   container before exit: `/run/sdlc/antigravity/credential` is on tmpfs
-   (`stat -f -c %T` reports `tmpfs`), the CLI's `HOME`/XDG redirect (see
-   [Credential](#credential)) is in effect, and a before/after snapshot diff
-   of the container's persistent paths shows no credential or CLI auth state
-   written under `/home/agent`, `/work` or anywhere outside `/run/sdlc`.
-   Image layers and the writable layer are indistinguishable from inside a
-   live container, so the enforceable outside-the-container legs are the
-   build-time assertions plus a `docker diff` review of the exited
-   container. The `scanBotHome` credential scan from
-   [bin/lib/keith-host.mjs](../bin/lib/keith-host.mjs) is the base, but it
-   must be extended first (Slice E): today its `CREDENTIAL_NAME` matches
-   `credentials*` filenames, not the singular `credential`, and its
-   `CREDENTIAL_SHAPE` covers Claude, GitHub and private-key shapes, not an
-   Antigravity token. Slice E adds the exact `credential` filename and the
-   **probe-observed** Antigravity token shape (derived from the live
-   probe's findings, never an assumed shape) to both patterns, still
-   reporting only existence, never content.
-4. **Host Keychain untouched.** The injector only ever reads the Keychain
-   (`find-generic-password`); the smoke test verifies the
-   `sdlc-antigravity-credential` item's modification timestamp is unchanged
-   across a full create → prompt → exit → re-inject cycle, and that no new
-   Keychain item appears.
-
-The smoke test slices into `image/test-image.sh` (steps 1) and
-`recipes/mac-docker/containment-test.sh`-style host-driven checks (steps 2–4),
-with sanitized exit-code proof recorded like the existing
-[proofs/](../proofs/README.md) records.
+1. **CLI starts in the container (offline).**
+   `docker run --rm --network=none --user agent <candidate-image> agy --version`
+   exits 0 printing `1.6.1`, and `stat -c '%u:%g %a' /usr/local/bin/agy` shows
+   root-owned `0:0 755` (not writable by `agent`).
+2. **Answers one prompt over real egress.** With the tmpfs credential injected
+   from macOS Keychain `sdlc-antigravity-credential` by the host injector into
+   `antigravity-computer`, one scripted one-shot prompt ("Reply with the single
+   word: ready") through `agy` exits 0 and returns `ready`.
+3. **No credential or auth state on any persistent path or env.** In the live
+   container before exit: `/run/sdlc/antigravity/credential` is on `tmpfs` at
+   mode `0400` uid `1001`, `docker inspect` / `docker logs` / `/proc/*/environ`
+   contain no credential value, the extended `scanBotHome` scan (with exact
+   `credential` filename and probe-observed Antigravity token shape,
+   existence-only reporting) is clean across `/home/agent` and `/work`, and a
+   `docker diff` review of the exited container shows no credential or CLI auth
+   state written outside `/run/sdlc/antigravity`.
+4. **Host Keychain untouched.** The host injector only calls
+   `find-generic-password`; the smoke test verifies `sdlc-antigravity-credential`
+   modification metadata is unchanged across a full create → prompt → exit →
+   re-inject cycle and no new Keychain item is created (never printing the
+   value).
 
 ## Files to change
 
-Ticket-sized slices for the later build ticket(s), each with a proposed proof
-contract of behavioural checks (no grep-only checks). Order matters: A → C →
-B → D → E; **C, D and E need a rebuilt candidate image for their live
-legs** (the entrypoint, the allowlist files and the CLI are baked into the
-image by `COPY` — the recipe asserts zero host bind mounts, so there is no
-mount route); their unit fail-closed legs do not.
+Ticket-sized slices with behavioural proof contracts (no grep-only checks).
+Order matters: **A → B → C → D → E** (no circular dependencies; Slice B's live
+probe runs first against Slice A's candidate image to confirm the auth
+mechanism, filesystem writes, and egress hosts before Slice C bakes the
+confirmed allowlist).
 
-**Slice A — image install (build ticket A).**
-
-| File | Change |
-| --- | --- |
-| `image/Dockerfile` | add the pinned `install-antigravity.mjs` COPY/RUN step |
-| `image/install-antigravity.mjs` (new) | per-arch `SHA256` records (official linux `amd64` and `arm64` of the same version, each with its own sha256), fail closed on unsupported arch, missing download or digest mismatch; npm channel (if chosen) requires `--ignore-scripts` and lockfile-pinned integrity covering all platform packages |
-| `image/test-image.sh` | assert `antigravity --version` exit 0 with the pinned version |
-| `.github/workflows/image.yml` | **admin, Patricia lands**: publish after tests pass |
-| `image.lock` | **admin, Patricia lands**: digest bump after publish (locked path) |
-
-Proposed contract: REQ-IMG-1 `docker run --rm --user agent <image> antigravity --version`
-exits 0 printing the pinned version **on both amd64 and arm64**; REQ-IMG-2
-tampering the checksum in the install script makes the build fail (exit
-nonzero, no CLI installed); REQ-IMG-3 an unsupported architecture exits
-nonzero with nothing installed.
-
-**Slice B — credential injection (build ticket B).**
+**Slice A — image install (`agy` `1.6.1`).**
 
 | File | Change |
 | --- | --- |
-| `src/commands/recipe.js` | `credentialPlan` gains the Antigravity branch; Keychain read `sdlc-antigravity-credential`; dedicated `CLAUDE_WRITE`-style tmpfs writer to `/run/sdlc/antigravity/credential` (dir `0700`, file `0400`, uid 1001) at create and in the refresh watcher |
-| `bin/lib/computer-provider.mjs` (or new `bin/lib/antigravity-provider.mjs`) | credential-free Antigravity provider/model config resolving the tmpfs path at request time, plus the launcher's `HOME`/`XDG_*` redirect of the CLI's state dirs under `/run/sdlc/antigravity` (see [Credential](#credential)) |
-| `bin/keith-inject-credential.mjs` style operator script (new) | stdin-only setup-token injector, never a lifecycle path |
-| live probe (Slice B's first step, no separate file) | audit the CLI's filesystem writes (HOME snapshot diff before/after one prompt, `docker diff` of the exited container), document the actual auth mechanism, derive the scan patterns from what is observed |
+| `image/Dockerfile` | add pinned `install-antigravity.mjs` COPY/RUN step |
+| `image/install-antigravity.mjs` (new) | HTTPS-only, per-arch `SHA256` records for Linux `x64` and `arm64` of `agy` `1.6.1`, pre-extract digest verification, installs `/usr/local/bin/agy` `0755` owned `0:0`, fail closed on unsupported arch/download/mismatch |
+| `image/test-image.sh` | assert `agy --version` exits 0 with `1.6.1` under `--network=none` and root-owned `0755` |
+| `.github/workflows/image.yml` | **admin, Patricia lands**: multi-arch build/test/publish |
+| `image.lock` & `.github/workflows/gate.yml` | **admin, Patricia lands together**: digest bump after publish |
 
-Proposed contract: REQ-CRED-1 inject into a fresh container then assert
-the file is tmpfs `0400` uid 1001 at that path with its directory `0700`
-(live `docker exec` check, exercising the fresh-container path); REQ-CRED-2
-the extended `scanBotHome` scan (Slice E) finds no credential file anywhere
-in `/home/agent` or `/work`; REQ-CRED-3 an OAuth JSON blob piped to the
-injector is refused (exit nonzero, nothing written); REQ-CRED-4 after 5
-consecutive failed refreshes the watcher reports `{stopped: "failures"}`
-and a manual `sdlc recipe refresh-token` run re-injects and restores
-service (the stop condition is observable, not silent); REQ-CRED-5 after
-one answered prompt the HOME snapshot diff and the exited container's
-`docker diff` show no credential or auth state written anywhere outside
-`/run/sdlc` (the HOME/XDG redirect is observable, not assumed).
+Proposed contract: `REQ-IMG-1` `docker run --rm --network=none --user agent <image> agy --version` exits 0 with `1.6.1` on both `amd64` and `arm64` and `/usr/local/bin/agy` is `0:0 755`; `REQ-IMG-2` tampering either per-arch sha256 fails the build with nothing installed; `REQ-IMG-3` unsupported arch exits nonzero with nothing installed.
 
-**Slice C — egress scope (build ticket C).**
+**Slice B — live probe, credential injection, and scan extension.**
 
 | File | Change |
 | --- | --- |
-| `src/commands/recipe.js` | `dockerRunArgs` passes `-e SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity` and `-e SDLC_EGRESS_ALLOW_HOSTS=<confirmed hosts>` only for Antigravity-placed containers |
-| `recipes/mac-docker/entrypoint.sh` | read the base allowlist file from `SDLC_EGRESS_BASE` (default `/etc/sdlc/egress-allow` — Pi/GLM containers unchanged) before the existing `SDLC_EGRESS_ALLOW_HOSTS` merge |
-| `image/Dockerfile` | `COPY image/egress-allow-antigravity /etc/sdlc/egress-allow-antigravity`, and the rebuilt `COPY recipes/mac-docker/entrypoint.sh` step — the entrypoint runs from inside the image, so without this row every existing image silently ignores `SDLC_EGRESS_BASE` (the exact fail-open this slice exists to prevent) and REQ-EG-1/2 have no candidate image to run against |
-| `image/egress-allow-antigravity` (new) | the shared baseline minus `opencode.ai`, plus the confirmed Antigravity hosts |
-| `bin/container-computer.mjs` | extend the adopted-computer env refusal fail-closed: only the `antigravity` instance may carry `SDLC_EGRESS_BASE`/`SDLC_EGRESS_ALLOW_HOSTS` (see [Container topology](#container-topology)) |
-| `recipes/mac-docker/containment-test.sh` | negative probes both ways: an Antigravity container cannot reach `opencode.ai` or any dropped host; a Pi/GLM container cannot reach the Antigravity hosts |
+| live probe (first step of Slice B) | run against Slice A's candidate image: confirm `agy` `1.6.1` auth mechanism, filesystem writes (`HOME`/XDG diff + `docker diff`), confirmed endpoint list (dropping `storage.googleapis.com` if unneeded), and `sdlc-build` skill discovery |
+| `src/commands/recipe.js` | add `/run/sdlc/antigravity` (`size=64m`) tmpfs mount and `credentialPlan` branch for `antigravity-computer`; read Keychain `sdlc-antigravity-credential`; dedicated `CLAUDE_WRITE`-style stdin writer to `/run/sdlc/antigravity/credential` (`0400`, uid `1001`) at create and on `watchToken` refresh cadence |
+| `bin/lib/antigravity-provider.mjs` (new) | credential-free provider config + root-owned `agy` wrapper setting `XDG_*` (and process-scoped `HOME` if probe requires) under `/run/sdlc/antigravity/` |
+| `bin/lib/keith-host.mjs` | extend `CREDENTIAL_NAME` / `CREDENTIAL_SHAPE` in `scanBotHome` with exact `credential` filename and probe-observed token shape (existence-only, never content) |
 
-Proposed contract (live legs run against the rebuilt candidate image,
-not an old one): REQ-EG-1 from inside an Antigravity container each
-allowlisted host's TCP 443 connects, while `opencode.ai` and one
-non-allowlisted public host are dropped, and each host's resolution outcome
-is recorded (metadata only); REQ-EG-2 the same probe from a
-Pi/GLM container shows the Antigravity hosts dropped (scope separation is
-real, not configured-by-convention).
+Proposed contract: `REQ-CRED-1` fresh-container injection produces `tmpfs` `/run/sdlc/antigravity/credential` at `0400` uid `1001` inside `0700` dir; `REQ-CRED-2` extended `scanBotHome` + `docker diff` + `inspect`/`logs`/`environ` scans find zero credential or auth state outside `/run/sdlc/antigravity` after one answered prompt; `REQ-CRED-3` `agy` fails closed when `/run/sdlc/antigravity/credential` is absent; `REQ-CRED-4` after 5 consecutive refresh failures `watchToken` stops with `{stopped: "failures"}` and manual `sdlc recipe refresh-token` restores service.
 
-**Slice D — fail-closed config and launcher (build ticket D).**
+**Slice C — `antigravity-computer` profile and egress scope.**
 
 | File | Change |
 | --- | --- |
-| `src/lib/sdlc-config.js` | role/placement/harness validation rules from [Config](#config) |
-| `bin/lib/start-agent.mjs` | role-aware contained placement for planner/watcher/fix roles |
-| `test/agents-config.test.js` (new) | failing-first unknown-harness/model/role/placement cases |
-| `test/start-agent.test.js` | refusal assertions for out-of-allowlist placement |
-| `docs/config.md` | schema and hard rules for the agents entries |
-| `docs/computer.md` | container placement documented next to the Pi+GLM default |
+| `bin/lib/keith-computer.mjs` | register `antigravity-computer` in `profileFor` (ports `17708`/`17709`, container `orca-mac-docker-antigravity-computer`, dedicated state/proof/receipt paths) |
+| `bin/container-computer.mjs` | support `--name antigravity-computer` lifecycle (`create`/`status`/`restart`/`refresh`/`prove`/`destroy`); keep `SDLC_EGRESS_ALLOW_HOSTS` refused for all instances; allow `SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity` only for `antigravity-computer` |
+| `src/commands/recipe.js` | pass `-e SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity` in `dockerRunArgs` only for `antigravity-computer` |
+| `recipes/mac-docker/entrypoint.sh` | closed whitelist for `SDLC_EGRESS_BASE` (`/etc/sdlc/egress-allow` or `/etc/sdlc/egress-allow-antigravity`; anything else exits 1) |
+| `image/egress-allow-antigravity` (new) | shared baseline minus `opencode.ai`, plus Slice B probe-confirmed Antigravity hosts |
+| `image/Dockerfile` | `COPY image/egress-allow-antigravity /etc/sdlc/egress-allow-antigravity` (plus rebuilt entrypoint layer) |
+| `recipes/mac-docker/containment-test.sh` | two-way egress isolation probes + invalid `SDLC_EGRESS_BASE` refusal test |
 
-Proposed contract: REQ-CFG-1 each of unknown harness, model, role,
-placement, unknown or missing effort, duplicate `(harness, role)` rows, an
-existing-but-invalid (unparseable) agents file, and a dispatched
-`(harness, role)` with no matching row refuses the worker start with the
-field-naming error (exit nonzero, exit-zero wrapper asserting the
-refusals); REQ-CFG-2 a valid antigravity `gemini-helium`
-planner/watcher/fix entry at `placement=container` resolves to the
-container placement command, plus one `gemini-neon` row once Open question
-4's proposal is confirmed.
+Proposed contract (against rebuilt candidate image): `REQ-EG-1` from `antigravity-computer`, every allowlisted host connects on TCP 443 while `opencode.ai` and a non-allowlisted public host are dropped (per-host resolution outcomes recorded, metadata only); `REQ-EG-2` from `sdlc-computer`, Antigravity hosts are dropped; `REQ-EG-3` starting the image with `SDLC_EGRESS_BASE=/tmp/evil` exits nonzero at entrypoint startup.
 
-**Slice E — smoke test (build ticket E).**
+**Slice D — fail-closed `.sdlc/agents.json` and role-aware launcher.**
+
+| File | Change |
+| --- | --- |
+| `.sdlc/agents.json` (new) | **admin, Patricia lands** (locked path): initial 5-row role map (4 Antigravity roles + Pi `builder`) |
+| `src/lib/sdlc-config.js` | fail-closed `.sdlc/agents.json` loader/validator (unique `role`, frozen `(harness, placement)` model allowlist including `gemini-helium`/`gemini-neon`, `ALLOWED_EFFORTS`, no silent fallback on invalid JSON) |
+| `bin/lib/start-agent.mjs` | add `--role <role>`, read `.sdlc/agents.json` from trusted checkout, enforce `placement`/target/harness agreement, keep `--agent`/`--model`/`--effort` caller overrides refused |
+| `test/agents-config.test.js` (new) & `test/start-agent.test.js` | failing-first refusal cases + valid Antigravity container resolution |
+| `docs/config.md` & `docs/computer.md` | document `.sdlc/agents.json`, `--role`, and `antigravity-computer` next to `sdlc-computer` |
+
+Proposed contract: `REQ-CFG-1` every invalid field, duplicate `role`, unparseable `.sdlc/agents.json`, missing role row, conflicting `--target`, and caller override flag exits nonzero naming the offending field; `REQ-CFG-2` valid `--role planner|fix-planner|watcher|fix-builder` dispatches resolve to `antigravity` with the exact Fixed Input #4 model/effort on `antigravity-computer`.
+
+**Slice E — end-to-end smoke test and runbook.**
 
 | File | Change |
 | --- | --- |
 | `image/test-image.sh` | step 1 of [Smoke test](#smoke-test) |
-| `recipes/mac-docker/containment-test.sh` | steps 2–4 (one-prompt answer, no on-disk credential, Keychain timestamps unchanged) |
-| `bin/lib/keith-host.mjs` | extend `CREDENTIAL_NAME`/`CREDENTIAL_SHAPE` (see [Smoke test](#smoke-test) step 3) with the exact `credential` filename and the confirmed Antigravity token shape — existence-only reporting, never content |
-| `docs/computer.md` | runbook section for contained Antigravity roles |
+| `recipes/mac-docker/containment-test.sh` | steps 2–4 (one-prompt answer, zero persistent credential/auth state, Keychain metadata untouched) |
+| `docs/computer.md` | operator runbook for `antigravity-computer` |
 
-Proposed contract: REQ-SMOKE-1 the full smoke sequence exits 0 end to end with
-all four assertions (version, one answered prompt, no credential or auth
-state on any persistent path, Keychain item untouched); a failing leg exits
-nonzero naming the leg.
+Proposed contract: `REQ-SMOKE-1` full 4-step smoke sequence exits 0 end to end; a failing leg exits nonzero naming the leg.
 
 ## Open questions
 
-1. **Antigravity CLI distribution channel, package name and pinned
-   version.** I could not verify from inside this container how the
-   Antigravity CLI is distributed — the container's own egress allowlist
-   blocks Google properties and Linear is not connected here. Proposal
-   (Patricia, **pending James's confirmation, not a fact**): the Mac has a
-   standalone `agy` 1.6.1 at `~/.local/bin/agy` (Mach-O arm64, not an npm
-   package); the build ticket finds the official linux `amd64` and `arm64`
-   releases of the same version and pins their per-arch sha256 values
-   (per [Image](#image), one record per architecture). James must still
-   confirm the channel and the exact version before Slice A's contract is
-   approved.
-2. **Confirmed endpoint list.** The hosts in the
-   [Egress allowlist](#egress-allowlist) are candidates from Gemini-family
-   CLI behavior, not verified observations of this CLI. Proposal (Patricia,
-   **pending confirmation**): the endpoint list is confirmed by the build
-   ticket's live probe, and `storage.googleapis.com` telemetry is dropped
-   if the CLI works without it. Keeping any storage host requires the
-   sustained probe and explicit risk acceptance stated in its table row.
-3. **Where the agents config file lives.** `.sdlc/**` is a locked path
-   ([docs/protected-paths.md](protected-paths.md)), so a worker contract
-   cannot touch `.sdlc/agents.json`. Proposal (Patricia, **pending
-   confirmation**): the config lives in `.sdlc/agents.json`, admin-landed
-   by Patricia — the locked path is precisely why that file needs an admin
-   landing. The alternative (joining the existing local
-   `${XDG_CONFIG_HOME:-~/.config}/sdlc/config.json`, outside the repo and
-   already validated) stays open; the decision is needed before Slice D's
-   contract is approved.
-4. **Container model allowlist and per-role models.** `gemini-helium` is the
-   confirmed host default. Proposal (Patricia, **pending confirmation**):
-   `gemini-neon` at effort `medium` for planner and fix-planner, and
-   `gemini-helium` at effort `medium` for watcher and fix-builder. If
-   confirmed, Slice D ships both models in the approved list from the
-   start and the role→model assignment is recorded per row (one row per
-   role), never inferred from the role (see [Config](#config)).
-5. **Role mapping and row shape.** Proposal (Patricia, **pending
-   confirmation**): one config row per role; the dispatch supplies the role
-   and selection is an exact `(harness, role)` match with no fallback (see
-   [Config](#config)). This plan's earlier draft assumed one entry per
-   harness with a scalar `role` field; that assumption is withdrawn — a
-   scalar `role` cannot serve six roles without exactly the silent-match
-   fail-open the review flagged.
-6. **Keychain item name.** Proposal (Patricia, **pending confirmation**):
-   `sdlc-antigravity-credential` — already used throughout this plan so
-   the injector and the runbook agree from day one.
-7. **Antigravity auth mechanism and auth-state persistence (new).**
-   Unverified from this container: whether the CLI supports request-time
-   file auth at all, and where it persists OAuth/auth state on first auth.
-   Slice B's `HOME`/XDG redirect and the extended scan patterns are
-   designed against gemini-cli's `~/.gemini/oauth_creds.json` behavior as
-   the worst case, but the actual mechanism, file set and auth route
-   (API-key vs OAuth — see [Credential](#credential)) must come from the
-   build ticket's live probe before Slice B's contract is approved.
+Only genuinely unverified pre-build items remain (all six prior policy
+questions are resolved under [Fixed inputs](#fixed-inputs-james-2026-12-22)):
+
+1. **Official Linux `amd64` and `arm64` release URLs and SHA-256 digests for
+   `agy` `1.6.1`.** Must be verified on the Mac host and written into Slice A's
+   proof contract before Slice A build starts.
+2. **Live-probe runtime findings for `agy` `1.6.1` (Slice B first step):**
+   - Exact auth mechanism: confirm `agy` supports request-time file auth from
+     `/run/sdlc/antigravity/credential` (and whether the narrower API-key route
+     works for `gemini-neon`/`gemini-helium`). If `agy` only supports env-var
+     auth, stop and redesign before Slice B proceeds.
+   - Exact filesystem writes: confirm whether `XDG_*` redirection under
+     `/run/sdlc/antigravity/` captures all auth/session files or whether the
+     `agy` wrapper must also set a process-scoped `HOME`.
+   - Exact required endpoint list: confirm which candidate hosts are contacted
+     and verify `storage.googleapis.com` can be dropped.
+   - Skill discovery path: confirm whether `agy` needs
+     `skills/worker/sdlc-build/SKILL.md` installed at a specific path in the
+     image.

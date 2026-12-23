@@ -57,7 +57,7 @@ function makePr({
   baseRef = 'main',
   headRef = 'feature/test',
   repo = REPO,
-  changedFiles = 1,
+  changedFiles = 0,
 } = {}) {
   return {
     number,
@@ -125,7 +125,7 @@ function completedRun({
 }
 
 function makeApi({
-  pr = makePr(),
+  pr = null,
   comments = [],
   reviews = [],
   files = [],
@@ -135,6 +135,7 @@ function makeApi({
   credential = null,
   onCall = null,
 } = {}) {
+  const effectivePr = pr ?? makePr({ changedFiles: files.length });
   const writes = [];
   const runs = existing.map(r => structuredClone(r));
   let nextId = Math.max(500, ...runs.map(r => Number(r.id) || 0));
@@ -164,11 +165,11 @@ function makeApi({
       return { check_runs: contractGateRuns.map(r => structuredClone(r)) };
     }
     if (p.includes('/check-runs?')) return { check_runs: [] };
-    if (p.includes(`/issues/${pr.number}/comments`)) return comments;
-    if (p.includes(`/pulls/${pr.number}/reviews`)) return reviews;
-    if (p.includes(`/pulls/${pr.number}/files`)) return files;
-    if (p.includes('/pulls?state=open')) return openPrs ?? [pr];
-    if (p.endsWith(`/pulls/${pr.number}`)) return pr;
+    if (p.includes(`/issues/${effectivePr.number}/comments`)) return comments;
+    if (p.includes(`/pulls/${effectivePr.number}/reviews`)) return reviews;
+    if (p.includes(`/pulls/${effectivePr.number}/files`)) return files;
+    if (p.includes('/pulls?state=open')) return openPrs ?? [effectivePr];
+    if (p.endsWith(`/pulls/${effectivePr.number}`)) return effectivePr;
     if (p === `/repos/${REPO}`) return { default_branch: 'main' };
     if (p.includes('/contents/rules/grant-credential.json')) {
       if (credential === null) throw new Error('GitHub API GET failed: HTTP 404');
@@ -180,7 +181,7 @@ function makeApi({
     return [];
   };
 
-  return { api, writes, runs, pr };
+  return { api, writes, runs, pr: effectivePr };
 }
 
 describe('REQ-GVAPI-1: transient API errors publish nothing and reject / exit non-zero', () => {
@@ -552,6 +553,25 @@ describe('REQ-GVAPI-2: real invalid states still POST completed/failure', () => 
     expect(f.writes[0].body.output.summary).toContain('code=files_truncated');
   });
 
+  it('REQ-GVAPI-2 posts completed/failure when files list is shorter than pr.changed_files (changed_files > files.length)', async () => {
+    const mod = await loadGrantValid();
+    const auth = makeAuthenticator();
+    const f = makeApi({
+      pr: makePr({ changedFiles: 3 }),
+      comments: [grantComment(auth, { sha: SHA_A })],
+      files: [{ filename: 'README.md' }],
+      credential: auth.credential,
+    });
+    const res = await mod.checkPullRequest(f.api, REPO, 7, { mode: 'passkey', now: () => NOW });
+    expect(res.valid).toBe(false);
+    expect(res.state).toBe('invalid');
+    expect(res.code).toBe('files_truncated');
+    expect(f.writes).toHaveLength(1);
+    expect(f.writes[0].method).toBe('POST');
+    expect(f.writes[0].body).toMatchObject({ status: 'completed', conclusion: 'failure' });
+    expect(f.writes[0].body.output.summary).toContain('code=files_truncated');
+  });
+
   it('REQ-GVAPI-2 posts completed/failure when default-branch credential file is missing (HTTP 404)', async () => {
     const mod = await loadGrantValid();
     const f = makeApi({ credential: null });
@@ -599,7 +619,9 @@ describe('REQ-GVAPI-3: existing api_error failure run self-heals on valid grant'
     const auth = makeAuthenticator();
     const oldRun = oldApiErrorRun({ id: 158190824903, pr: 7, sha: SHA_A });
     const f = makeApi({
+      pr: makePr({ changedFiles: 1 }),
       comments: [grantComment(auth, { sha: SHA_A })],
+      files: [{ filename: 'README.md' }],
       existing: [oldRun],
       credential: auth.credential,
     });

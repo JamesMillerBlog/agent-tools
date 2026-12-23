@@ -317,7 +317,8 @@ async function start(options, context, dependencies) {
     SDLC_REPO: options.repo,
     // Standalone workers get the same host-provisioned contract proof context as
     // recipe workspaces: one container per ticket, each with its own /run/sdlc.
-    SDLC_TICKET: options.ticket,
+    // Public-clone mode has no app token, so proof provisioning stays off there.
+    ...(env.SDLC_PUBLIC_CLONE === "1" ? {} : { SDLC_TICKET: options.ticket }),
   };
   if (options["container-image-override"])
     runEnv.SDLC_IMAGE = options["container-image-override"];

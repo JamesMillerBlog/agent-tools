@@ -1,5 +1,5 @@
 diff --git a/bin/lib/start-agent.mjs b/bin/lib/start-agent.mjs
-index d1d10c4..4b049d6 100644
+index d1d10c4..bdc3734 100644
 --- a/bin/lib/start-agent.mjs
 +++ b/bin/lib/start-agent.mjs
 @@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
@@ -10,15 +10,21 @@ index d1d10c4..4b049d6 100644
  import { readFile, stat } from "node:fs/promises";
  import { resolve } from "node:path";
  import { fileURLToPath } from "node:url";
-@@ -14,6 +15,7 @@ import {
+@@ -14,6 +15,13 @@ import {
  } from "../../src/lib/sdlc-config.js";
  import { readMarker, validateMarker } from "./computer-proof-marker.mjs";
  import { validateComputer } from "../container-computer.mjs";
 +export const WORKSPACE_TARGET = "workspace";
++export const WORKSPACE_RECIPE_ID = "mac-docker";
++// Fail-closed recipe dispatch (JAM-392): Orca CLI 1.4.316 documents
++// worker-start --environment as a saved paired-server selector, not a recipe id.
++// Until the host Orca exposes a verified recipe-dispatch flag pair, this stays
++// null and --target workspace refuses to run instead of guessing a flag.
++export const WORKSPACE_RECIPE_ARGS = null;
  export function parseOptions(args) {
    const options = {};
    const names = {
-@@ -35,7 +37,7 @@ export function parseOptions(args) {
+@@ -35,7 +43,7 @@ export function parseOptions(args) {
      const value = args.shift();
      if (!key || !value || options[key])
        throw new Error(
@@ -27,7 +33,11 @@ index d1d10c4..4b049d6 100644
        );
      options[key] = value;
    }
-@@ -103,6 +105,34 @@ export function planWorkerStart(
+@@ -100,9 +108,58 @@ export function planWorkerStart(
+   remoteRepoId,
+   hostState,
+   config = DEFAULT_SDLC_CONFIG,
++  recipeArgs = WORKSPACE_RECIPE_ARGS,
  ) {
    if (options.model || options.agent || options.effort)
      throw new Error("Agent, model and effort overrides forbidden");
@@ -36,12 +46,32 @@ index d1d10c4..4b049d6 100644
 +    // computer marker, no computer-local repo id; the recipe provisions isolation.
 +    if (!TICKET.test(options.ticket ?? ""))
 +      throw new Error("--ticket JAM-xxx is required for workspace worker start");
++    if (recipeArgs === null || recipeArgs === undefined)
++      throw new Error(
++        "unsupported: --target workspace needs a verified host Orca recipe-dispatch " +
++          "flag, and WORKSPACE_RECIPE_ARGS is unset (null). Run " +
++          "`orca orchestration worker-start --help` and `orca worktree create --help` " +
++          "on the host Mac, then set WORKSPACE_RECIPE_ARGS = [\"<flag>\", WORKSPACE_RECIPE_ID]",
++      );
++    if (
++      !Array.isArray(recipeArgs) ||
++      recipeArgs.length !== 2 ||
++      typeof recipeArgs[0] !== "string" ||
++      !recipeArgs[0].startsWith("--") ||
++      recipeArgs[0] === "--environment" ||
++      recipeArgs[0] === "--on" ||
++      typeof recipeArgs[1] !== "string" ||
++      recipeArgs[1] !== WORKSPACE_RECIPE_ID
++    )
++      throw new Error(
++        "WORKSPACE_RECIPE_ARGS must be a [flag, value] pair whose flag starts with " +
++          "-- (never --environment or --on) and whose value is the workspace recipe id",
++      );
 +    const placement = { ...config.container.workers };
 +    return [
 +      "orchestration",
 +      "worker-start",
-+      "--environment",
-+      "mac-docker",
++      ...recipeArgs,
 +      "--worktree",
 +      "new-child",
 +      "--repo",
@@ -62,7 +92,7 @@ index d1d10c4..4b049d6 100644
    const host = options.target === "host";
    const placement = host
      ? hostPlacement(hostState, config)
-@@ -144,6 +174,18 @@ export function launcherEnv(env = process.env) {
+@@ -144,6 +201,18 @@ export function launcherEnv(env = process.env) {
      delete result[key];
    return result;
  }
@@ -81,7 +111,7 @@ index d1d10c4..4b049d6 100644
  function parseJson(value) {
    try {
      return JSON.parse(value);
-@@ -232,7 +274,19 @@ export async function main(args, dependencies = {}) {
+@@ -232,7 +301,20 @@ export async function main(args, dependencies = {}) {
      for (const warning of hostSelection.warnings) {
        console.error(`warning: ${warning}`);
      }
@@ -94,14 +124,25 @@ index d1d10c4..4b049d6 100644
 +    }
 +    loadedConfig = loaded.config;
    } else {
-+    console.error(
-+      "warning: --target sdlc-computer is deprecated for parallel builders; " +
-+        "migrate to --target workspace (one container per agent workspace)",
-+    );
++    if (options.target === "sdlc-computer")
++      console.error(
++        "warning: --target sdlc-computer is deprecated for parallel builders; " +
++          "migrate to --target workspace (one container per agent workspace)",
++      );
      const loaded = await loadSdlcConfig({ env: process.env });
      for (const warning of loaded.warnings) {
        console.error(`warning: ${warning}`);
-@@ -284,12 +338,16 @@ export async function main(args, dependencies = {}) {
+@@ -276,6 +358,9 @@ export async function main(args, dependencies = {}) {
+     repoId,
+     hostSelection?.hostState,
+     loadedConfig,
++    // Fails closed inside planWorkerStart while WORKSPACE_RECIPE_ARGS is null:
++    // never spawn a guessed recipe flag. Tests inject a verified pair here.
++    dependencies.recipeArgs ?? WORKSPACE_RECIPE_ARGS,
+   );
+   if (options.target === "host") {
+     const placement = hostSelection.placement;
+@@ -284,12 +369,16 @@ export async function main(args, dependencies = {}) {
          `${placement.agent} ${placement.model} --effort ${placement.effort}` +
          ` (${hostSelection.reason})`,
      );
@@ -112,7 +153,7 @@ index d1d10c4..4b049d6 100644
      );
 +  const childEnv =
 +    options.target === WORKSPACE_TARGET
-+      ? workspaceLauncherEnv({ repo: options.repo, ticket: options.ticket })
++      ? workspaceLauncherEnv({ repo, ticket: options.ticket }, process.env)
 +      : launcherEnv();
    return new Promise((resolve, reject) => {
 -    const child = spawn(cli, command, { env: launcherEnv(), stdio: "inherit" });

@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // end to end: contract behavior (REQ-GUARD-1..4), review fixes, and security
 // regressions (newline injection, symlinked write targets, URL-scoped and
 // worktree credential helpers, full foreign-hook skip, aliased self-chains,
-// tampered hooks, env-var poisoning, orphaned shims).
+// tampered hooks, env-var poisoning, orphaned shims, macOS/BSD realpath
+// portability, included core.hooksPath/space paths, --check symlink parity).
 const guard = fileURLToPath(new URL('../scripts/guard-git-push.sh', import.meta.url));
 
 // A hard timeout keeps a regression that turns into an exec loop (a
@@ -567,5 +568,137 @@ describe('guard-git-push (JAM-354)', () => {
     const result = check([work]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('shim');
+  }, 30000);
+
+  // --- Neon blind review round 4 (MUST 1..3, NICE 1..2) -------------------
+
+  it('works when realpath only supports macOS/BSD flags (no GNU -e or -m)', async () => {
+    const fakeBin = join(scratch, 'bsd-bin');
+    await mkdir(fakeBin, { recursive: true });
+    await writeFile(
+      join(fakeBin, 'realpath'),
+      '#!/bin/sh\nfor a in "$@"; do case "$a" in -e|-m|-*) echo "realpath: illegal option -- $a" >&2; exit 1 ;; esac; done\necho "realpath should not be required" >&2\nexit 1\n',
+      { mode: 0o755 },
+    );
+    const bsdEnv = { ...hostEnv, PATH: `${fakeBin}:${hostEnv.PATH || '/usr/bin:/bin'}` };
+
+    const plain = makeRepo('bsd-plain');
+    expect(sh('bash', [guard, plain.work], { env: bsdEnv }).status).toBe(0);
+    expect(sh('bash', [guard, '--check', plain.work], { env: bsdEnv }).status).toBe(0);
+    expect(push(plain.work, hostEnv).status).not.toBe(0);
+    expect(push(plain.work, containerEnv).status).toBe(0);
+
+    const husky = makeRepo('bsd-husky');
+    const marker = join(scratch, 'bsd-husky-marker');
+    await mkdir(join(husky.work, '.husky/_'), { recursive: true });
+    await writeFile(join(husky.work, '.husky/_/pre-push'), `#!/bin/sh\necho ran > "${marker}"\n`, {
+      mode: 0o755,
+    });
+    git(husky.work, ['config', 'core.hooksPath', '.husky/_']);
+    expect(sh('bash', [guard, husky.work], { env: bsdEnv }).status).toBe(0);
+    expect(sh('bash', [guard, '--check', husky.work], { env: bsdEnv }).status).toBe(0);
+    expect(push(husky.work, hostEnv).status).not.toBe(0);
+    expect(push(husky.work, containerEnv).status).toBe(0);
+    expect(existsSync(marker)).toBe(true);
+  }, 30000);
+
+  it('refuses a repo whose core.hooksPath comes from an included config file, and --check reports it open', async () => {
+    const { work } = makeRepo('include-hooks');
+    const gitdir = GIT_DIR(work);
+    const evilHooks = join(scratch, 'evil-included-hooks');
+    await mkdir(evilHooks, { recursive: true });
+    await writeFile(join(gitdir, 'extra-hooks'), `[core]\n\thooksPath = ${evilHooks}\n`);
+    const cfg = await readFile(join(gitdir, 'config'), 'utf8');
+    await writeFile(join(gitdir, 'config'), `${cfg}[include]\n\tpath = extra-hooks\n`);
+
+    const result = apply(work);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('included');
+    const chk = check([work]);
+    expect(chk.status).not.toBe(0);
+    expect(chk.stderr).toContain('included');
+  }, 30000);
+
+  it('refuses an included config file whose path contains a space, and --check reports it open', async () => {
+    const { work } = makeRepo('include-space');
+    const gitdir = GIT_DIR(work);
+    await writeFile(join(gitdir, 'extra config'), '[credential]\n\thelper = store\n');
+    const cfg = await readFile(join(gitdir, 'config'), 'utf8');
+    await writeFile(join(gitdir, 'config'), `${cfg}[include]\n\tpath = extra config\n`);
+
+    const result = apply(work);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('included');
+    const chk = check([work]);
+    expect(chk.status).not.toBe(0);
+    expect(chk.stderr).toContain('included');
+  }, 30000);
+
+  it('--check reports open when .git is a symlink to another guarded repo', async () => {
+    const real = makeRepo('symlink-dotgit-real');
+    expect(apply(real.work).status).toBe(0);
+
+    const fake = join(scratch, 'symlink-dotgit-fake');
+    await mkdir(fake, { recursive: true });
+    await symlink(join(real.work, '.git'), join(fake, '.git'));
+
+    const chk = check([fake]);
+    expect(chk.status).not.toBe(0);
+    expect(chk.stderr).toContain('symlink');
+  }, 30000);
+
+  it('--check reports open when .git/hooks is a symlink to an external directory with a matching guard hook', async () => {
+    const { work } = makeRepo('check-symlink-hooks');
+    expect(apply(work).status).toBe(0);
+    const gitdir = GIT_DIR(work);
+    const body = await readFile(join(gitdir, 'hooks', 'pre-push'), 'utf8');
+
+    const outside = join(scratch, 'check-outside-hooks');
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, 'pre-push'), body, { mode: 0o755 });
+    await rm(join(gitdir, 'hooks'), { recursive: true });
+    await symlink(outside, join(gitdir, 'hooks'));
+
+    const chk = check([work]);
+    expect(chk.status).not.toBe(0);
+    expect(chk.stderr).toContain('symlink');
+  }, 30000);
+
+  it('--check reports open when a shim inside .git/sdlc-guard-hooks is a symlink', async () => {
+    const { work } = makeRepo('check-symlink-shim');
+    await mkdir(join(work, '.husky/_'), { recursive: true });
+    await writeFile(join(work, '.husky/_', 'pre-commit'), '#!/bin/sh\n', { mode: 0o755 });
+    git(work, ['config', 'core.hooksPath', '.husky/_']);
+    expect(apply(work).status).toBe(0);
+
+    const shimPath = join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-commit');
+    const shimBody = await readFile(shimPath, 'utf8');
+    const outsideShim = join(scratch, 'outside-shim');
+    await writeFile(outsideShim, shimBody, { mode: 0o755 });
+    await rm(shimPath);
+    await symlink(outsideShim, shimPath);
+
+    const chk = check([work]);
+    expect(chk.status).not.toBe(0);
+    expect(chk.stderr).toContain('symlink');
+  }, 30000);
+
+  it('--check rejects a trailing-slash self-chain recorded in sdlc:orig-hooks-path', async () => {
+    const { work } = makeRepo('trailing-slash-self-chain');
+    await mkdir(join(work, '.husky/_'), { recursive: true });
+    git(work, ['config', 'core.hooksPath', '.husky/_']);
+    expect(apply(work).status).toBe(0);
+
+    const ghook = join(GIT_DIR(work), 'sdlc-guard-hooks', 'pre-push');
+    const body = await readFile(ghook, 'utf8');
+    await writeFile(
+      ghook,
+      body.replace('# sdlc:orig-hooks-path .husky/_', '# sdlc:orig-hooks-path .git/sdlc-guard-hooks/'),
+      { mode: 0o755 },
+    );
+
+    const chk = check([work]);
+    expect(chk.status).not.toBe(0);
+    expect(chk.stderr).toContain('chains to itself');
   }, 30000);
 });

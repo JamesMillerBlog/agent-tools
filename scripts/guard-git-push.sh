@@ -54,6 +54,46 @@ resolve() {
   git -C "$1" rev-parse --show-toplevel 2>/dev/null
 }
 
+# Portable replacements for GNU realpath -e / -m (macOS /bin/realpath
+# rejects both flags, so the guard must not depend on them).
+canonical_dir() {
+  [ -d "$1" ] || return 1
+  (cd -P -- "$1" 2>/dev/null && pwd -P)
+}
+
+canonical_path() {
+  # Canonicalize a path whose tail may not exist yet. Walk upward to the
+  # deepest existing ancestor, resolve it with cd -P (folds symlinks in it),
+  # then append the recorded tail segments lexically: empty and "." segments
+  # are dropped, ".." pops the last segment (clamped at /), no trailing /.
+  local p="$1" anc tail_seg result seg
+  local -a tail=()
+  [ -n "$p" ] || return 1
+  anc="$p"
+  while [ ! -d "$anc" ]; do
+    case "$anc" in
+      */*) tail_seg="${anc##*/}"; anc="${anc%/*}" ;;
+      *) tail_seg="$anc"; anc="." ;;
+    esac
+    tail=("$tail_seg" "${tail[@]}")
+    [ -n "$anc" ] || anc="/"
+  done
+  result="$(cd -P -- "$anc" 2>/dev/null && pwd -P)" || return 1
+  for seg in "${tail[@]}"; do
+    case "$seg" in
+      "" | ".") ;;
+      "..")
+        if [ "$result" != "/" ]; then
+          result="${result%/*}"
+          [ -n "$result" ] || result="/"
+        fi
+        ;;
+      *) result="$result/$seg" ;;
+    esac
+  done
+  printf '%s\n' "$result"
+}
+
 worktree_config_enabled() {
   [ "$(git -C "$1" config --local --get extensions.worktreeConfig 2>/dev/null || true)" = "true" ]
 }
@@ -62,9 +102,12 @@ worktree_config_enabled() {
 # repo's own config files, i.e. pulled in via include.path / includeIf. Those
 # values are invisible to file-scoped reads (git config --local does not
 # follow includes), so both the reset and --check must treat them as foreign.
+# Output is tab-delimited (<scope>\tfile:<path>\t<key>=<value>) and section and
+# key names are lowercased by git, so split on tabs only and match case-
+# insensitively (an included path may contain spaces).
 config_outsiders() {
   git -C "$1" config --list --show-origin --show-scope 2>/dev/null \
-    | awk '
+    | awk -F '\t' '
         ($1 == "local" || $1 == "worktree") && $2 ~ /^file:/ {
           origin = $2; sub(/^file:/, "", origin)
           if (origin != ".git/config" && origin != ".git/config.worktree") {
@@ -75,18 +118,21 @@ config_outsiders() {
 }
 
 guard_relevant_outsider() {
-  config_outsiders "$1" "$2" \
-    | grep -E '^(credential(\..*)?\.helper|core\.hooksPath)$' | head -n 1
+  config_outsiders "$1" \
+    | grep -iE '^(credential(\..*)?\.helper|core\.hookspath)$' | head -n 1
 }
 
-# $1 = secured target path; content on stdin. Write through a temp file and
-# rename: rename replaces a destination symlink instead of following it, so a
-# racing swap of the target cannot redirect the write.
+# $1 = secured target path, $2 = file mode (default 755); content on stdin.
+# Write through a temp file and rename: rename replaces a destination symlink
+# instead of following it, and the mode is set before the rename so no window
+# exists with a non-executable hook in place.
 install_file() {
-  local t="$1" tmp
-  tmp="$t.tmp.$$"
-  cat > "$tmp" || return 1
-  mv -f -- "$tmp" "$t" || return 1
+  local t="$1" mode="${2:-755}" tmp
+  tmp="$(mktemp "$t.tmp.XXXXXX")" || return 1
+  if ! cat > "$tmp" || ! chmod "$mode" "$tmp" || ! mv -f -- "$tmp" "$t"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
 }
 
 # Paths reach generated shell text and config writes; a path containing
@@ -167,7 +213,14 @@ reset_credential_helpers() {
 hook_script() {
   # $1 = original hooks dir relative to worktree top ("" if none). Callers
   # reject control characters in $1 first, so the comment stays one line and
-  # nothing after it can execute.
+  # nothing after it can execute. A trailing slash on a guard-owned dir is
+  # refused here too, so apply and --check (byte-exact regeneration) agree.
+  case "${1%/}" in
+    */sdlc-guard-hooks | sdlc-guard-hooks)
+      echo "guard: refusing self-chain onto $1" >&2
+      return 1
+      ;;
+  esac
   cat <<EOF
 #!/bin/sh
 $MARKER
@@ -181,7 +234,9 @@ fi
 orig="\$(sed -n 's/^# sdlc:orig-hooks-path //p' "\$0")"
 if [ -n "\$orig" ]; then
   # Never exec a guard-owned hooks dir: a self-chain would loop forever.
-  case "\$orig" in
+  # A trailing slash must not sneak past the guard-owned-dir patterns.
+  orig_clean="\${orig%/}"
+  case "\$orig_clean" in
     */sdlc-guard-hooks|sdlc-guard-hooks)
       echo "guard: refusing self-chain onto \$orig" >&2
       exit 1
@@ -222,7 +277,7 @@ apply_repo() {
     echo "guard: refusing symlinked .git in $repo" >&2
     return 1
   fi
-  gitdir_real="$(realpath -e "$gitdir" 2>/dev/null)" \
+  gitdir_real="$(canonical_dir "$gitdir")" \
     || { echo "guard: cannot resolve git dir of $repo" >&2; return 1; }
 
   # git config writes follow a symlinked config file outside the repo, so
@@ -239,7 +294,7 @@ apply_repo() {
   # file-scoped reset below, so refuse instead of printing guarded over a
   # config the guard never controlled.
   local outsider
-  outsider="$(guard_relevant_outsider "$top" "$gitdir_real")"
+  outsider="$(guard_relevant_outsider "$top")"
   if [ -n "$outsider" ]; then
     echo "guard: refusing $top: $outsider is set by an included config file; merge it into .git/config or remove the include" >&2
     return 1
@@ -263,8 +318,8 @@ apply_repo() {
   local guarddir_real="$gitdir_real/sdlc-guard-hooks" hooks_real=""
   case "$hooks" in
     "") ;;
-    /*) hooks_real="$(realpath -m "$hooks")" ;;
-    *) hooks_real="$(realpath -m "$top/$hooks")" ;;
+    /*) hooks_real="$(canonical_path "$hooks")" ;;
+    *) hooks_real="$(canonical_path "$top/$hooks")" ;;
   esac
 
   if [ -z "$hooks_real" ]; then
@@ -284,8 +339,7 @@ apply_repo() {
     mkdir -p "$gitdir_real/hooks" \
       || { echo "guard: cannot create hooks dir in $top" >&2; return 1; }
     secure_write_path "$hook" "$gitdir_real" || return 1
-    hook_script "" | install_file "$hook" || return 1
-    chmod 755 "$hook" || return 1
+    hook_script "" | install_file "$hook" 755 || return 1
     echo "guarded: $top (default hooks)" >&2
     return 0
   fi
@@ -306,8 +360,8 @@ apply_repo() {
     assert_no_control "$orig" "recorded original hooks path" || return 1
     local orig_recover_real
     case "$orig" in
-      /*) orig_recover_real="$(realpath -m "$orig")" ;;
-      *) orig_recover_real="$(realpath -m "$top/$orig")" ;;
+      /*) orig_recover_real="$(canonical_path "$orig")" ;;
+      *) orig_recover_real="$(canonical_path "$top/$orig")" ;;
     esac
     if [ "$orig_recover_real" = "$guarddir_real" ]; then
       echo "guard: guard-owned core.hooksPath in $top has no recoverable original; reset core.hooksPath manually and re-apply" >&2
@@ -329,8 +383,7 @@ apply_repo() {
   mkdir -p "$guarddir_real" \
     || { echo "guard: cannot create guard hooks dir in $top" >&2; return 1; }
   secure_write_path "$guarddir_real/pre-push" "$gitdir_real" || return 1
-  hook_script "$orig" | install_file "$guarddir_real/pre-push" || return 1
-  chmod 755 "$guarddir_real/pre-push" || return 1
+  hook_script "$orig" | install_file "$guarddir_real/pre-push" 755 || return 1
 
   # Pass-through shims so the repo's own other hooks (pre-commit, commit-msg...)
   # keep running from the guard-owned dir. Each shim is a no-op when the
@@ -349,8 +402,7 @@ apply_repo() {
       kept+=("$name")
       target="$(shell_escape "$orig")/$(shell_escape "$name")"
       secure_write_path "$guarddir_real/$name" "$gitdir_real" || return 1
-      shim_script "$target" | install_file "$guarddir_real/$name" || return 1
-      chmod 755 "$guarddir_real/$name" || return 1
+      shim_script "$target" | install_file "$guarddir_real/$name" 755 || return 1
     done
   fi
   # Prune orphaned shims from earlier applies so the guard dir mirrors the
@@ -378,8 +430,19 @@ apply_repo() {
 check_repo() {
   local repo="$1" top gitdir gitdir_real ok=1
   top="$(resolve "$repo")" || { echo "open: $repo (not a git working repo)" >&2; return 1; }
+  # Mirror apply's layout refusals: a gitfile/linked-worktree layout is out
+  # of scope, and a symlinked .git means every check below would examine
+  # another repo's state, so fail open instead of reporting a false OK.
+  if [ ! -d "$top/.git" ]; then
+    echo "open: $top (linked worktree or gitfile layout not supported)" >&2
+    return 1
+  fi
+  if [ -L "$top/.git" ]; then
+    echo "open: $top (symlinked .git)" >&2
+    return 1
+  fi
   gitdir="$(git -C "$top" rev-parse --absolute-git-dir)"
-  gitdir_real="$(realpath -e "$gitdir" 2>/dev/null)" \
+  gitdir_real="$(canonical_dir "$gitdir")" \
     || { echo "open: $top (no git dir)" >&2; return 1; }
 
   # git config writes follow a symlinked config file outside the repo; such a
@@ -395,7 +458,7 @@ check_repo() {
   # Values pulled in through include.path / includeIf are invisible to the
   # file-scoped checks below; fail open while any of them is active.
   local outsider
-  outsider="$(guard_relevant_outsider "$top" "$gitdir_real")"
+  outsider="$(guard_relevant_outsider "$top")"
   if [ -n "$outsider" ]; then
     echo "open: $top ($outsider is set by an included config file)" >&2
     ok=0
@@ -425,16 +488,19 @@ check_repo() {
   done
 
   local hooks guarddir_real="$gitdir_real/sdlc-guard-hooks" hooks_real=""
-  hooks="$(git -C "$top" config --get core.hooksPath 2>/dev/null || true)"
+  hooks="$(git -C "$top" config --path --get core.hooksPath 2>/dev/null || true)"
   case "$hooks" in
     "") ;;
-    /*) hooks_real="$(realpath -m "$hooks")" ;;
-    *) hooks_real="$(realpath -m "$top/$hooks")" ;;
+    /*) hooks_real="$(canonical_path "$hooks")" ;;
+    *) hooks_real="$(canonical_path "$top/$hooks")" ;;
   esac
 
   if [ -z "$hooks_real" ]; then
     local hook="$gitdir_real/hooks/pre-push" expected
-    if [ -L "$hook" ]; then
+    if [ -L "$gitdir_real/hooks" ]; then
+      echo "open: $top (hooks dir is a symlink: $gitdir_real/hooks)" >&2
+      ok=0
+    elif [ -L "$hook" ]; then
       echo "open: $top (pre-push hook is a symlink: $hook)" >&2
       ok=0
     elif [ -f "$hook" ] && [ -x "$hook" ] \
@@ -452,7 +518,10 @@ check_repo() {
     fi
   elif [ "$hooks_real" = "$guarddir_real" ]; then
     local ghook="$guarddir_real/pre-push" orig expected oabs f name
-    if [ -L "$ghook" ] || [ ! -f "$ghook" ] || [ ! -x "$ghook" ] \
+    if [ -L "$guarddir_real" ]; then
+      echo "open: $top (guard hooks dir is a symlink: $guarddir_real)" >&2
+      ok=0
+    elif [ -L "$ghook" ] || [ ! -f "$ghook" ] || [ ! -x "$ghook" ] \
       || ! head -n 3 "$ghook" 2>/dev/null | grep -qF "$MARKER"; then
       echo "open: $top (no executable guard pre-push hook)" >&2
       ok=0
@@ -462,12 +531,17 @@ check_repo() {
         echo "open: $top (guard pre-push missing its recorded original; re-run apply)" >&2
         ok=0
       else
+        # A recorded original that canonicalizes to the guard dir itself is a
+        # self-chain (trailing slashes and ../ aliases included).
+        local orig_real
         case "$orig" in
-          */sdlc-guard-hooks | sdlc-guard-hooks)
-            echo "open: $top (guard pre-push chains to itself; reset core.hooksPath and re-apply)" >&2
-            ok=0
-            ;;
+          /*) orig_real="$(canonical_path "$orig")" ;;
+          *) orig_real="$(canonical_path "$top/$orig")" ;;
         esac
+        if [ "$orig_real" = "$guarddir_real" ]; then
+          echo "open: $top (guard pre-push chains to itself; reset core.hooksPath and re-apply)" >&2
+          ok=0
+        fi
         expected="$(hook_script "$orig")"
         if ! printf '%s\n' "$expected" | cmp -s - "$ghook"; then
           echo "open: $top (guard pre-push modified; re-run apply)" >&2
@@ -495,9 +569,15 @@ check_repo() {
         # current original hook; anything else is orphaned or tampered.
         local gf gname
         for gf in "$guarddir_real"/*; do
-          [ -f "$gf" ] || continue
+          [ -e "$gf" ] || [ -L "$gf" ] || continue
           gname="$(basename "$gf")"
           [ "$gname" = "pre-push" ] && continue
+          if [ -L "$gf" ]; then
+            echo "open: $top (shim $gname is a symlink; re-run apply)" >&2
+            ok=0
+            continue
+          fi
+          [ -f "$gf" ] || continue
           if [ ! -f "$oabs/$gname" ]; then
             echo "open: $top (orphaned shim $gname; re-run apply)" >&2
             ok=0

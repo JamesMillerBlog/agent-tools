@@ -12,7 +12,7 @@ ungranted PR that turned "waiting for grant" into a red required check (see PR
 
 - `bin-grant-valid.patch` — admin patch against `bin/grant-valid.mjs` (locked path; apply on `main`, never edit in a worker PR).
 - `test-grant-valid.patch` — companion patch against `test/grant-valid.test.js`; updates the legacy `'API error publishes failure, never success'` assertion to the new behaviour (`expect(writes).toHaveLength(0)`).
-- `test/grant-api-error.test.js` (already in the repo via this PR, not a patch) — the planner-written suite (REQ-GVAPI-1..4, 16 tests). It tests the live file once the admin patch has landed, and until then applies `bin-grant-valid.patch` to a temp copy.
+- `test/grant-api-error.test.js` (already in the repo via this PR, not a patch) — the planner-written suite (REQ-GVAPI-1..4, 17 tests). It tests the live file once the admin patch has landed, and until then applies `bin-grant-valid.patch` to a temp copy.
 
 ## What `bin-grant-valid.patch` changes
 
@@ -26,15 +26,10 @@ ungranted PR that turned "waiting for grant" into a red required check (see PR
    `in_progress` retirement), `main()`, and every real invalid-state failure path
    (expired, revoked, pr_changed, ambiguous_head, files_truncated,
    credential_unavailable, contract_gate_failed, ...).
-2. **Truncation heuristic fix (required by the planner tests).** The old
-   `pr.changed_files > files.length` clause counted any short fetched file list
-   as truncation. GitHub pagination returns complete pages: a short final page
-   means the list ended, and real truncation only happens at the 3000-file cap.
-   The condition is now `files.length >= MAX_PR_FILES || (integer
-   pr.changed_files && pr.changed_files >= MAX_PR_FILES)` — still fail-closed at
-   the cap (verified by the existing 3000-file-cap test in
-   `test/grant-waiting-exception.test.js`), but no false `files_truncated` when
-   the fetched list is simply shorter than the PR's `changed_files` count.
+2. **No other behaviour change.** The fail-closed file-truncation check in
+   `checkPullRequest()` (`pr.changed_files > files.length ||
+   pr.changed_files >= MAX_PR_FILES`) is **intact**, asserted by the planner
+   suite (REQ-GVAPI-2) including a short-list-still-fails-closed test.
 
 ## How Patricia lands it (order matters)
 

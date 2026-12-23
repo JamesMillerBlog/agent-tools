@@ -3,9 +3,21 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { failure, success } from "../lib/json.js";
 import { parseContract, TICKET } from "../lib/proof-contract.js";
-import { contractAuthority } from "../lib/contract-authority.js";
+import {
+  contractAuthority,
+  ghTokenFromEnv,
+  isMetadataFailure,
+  metadataFailureText,
+} from "../lib/contract-authority.js";
 import { ALLOWED_REPOS } from "../lib/grant.js";
 const exec = promisify(execFile);
+/** Child processes never inherit SDLC_GH_TOKEN: it is only for our own
+ * GitHub metadata calls via fetch, never for git, browsers or other tools. */
+function scrubEnv(env = process.env) {
+  const childEnv = { ...env };
+  delete childEnv.SDLC_GH_TOKEN;
+  return childEnv;
+}
 async function input(path) {
   if (path !== "-") {
     const bytes = await readFile(path);
@@ -25,7 +37,10 @@ async function input(path) {
 async function openPage(url) {
   const command = process.platform === "darwin" ? "open" : "xdg-open";
   await new Promise((resolve, reject) => {
-    const child = spawn(command, [url], { stdio: "ignore" });
+    const child = spawn(command, [url], {
+      stdio: "ignore",
+      env: scrubEnv(process.env),
+    });
     child.once("error", () =>
       reject(new Error("browser could not open; use approval URL")),
     );
@@ -59,7 +74,7 @@ export async function run(args, context, dependencies = {}) {
       const { stdout } = await exec(
         "git",
         ["config", "--get", "remote.origin.url"],
-        { cwd: context.cwd, env: context.env, timeout: 5000 },
+        { cwd: context.cwd, env: scrubEnv(context.env), timeout: 5000 },
       );
       repo =
         /^(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\s*$/.exec(
@@ -86,7 +101,22 @@ export async function run(args, context, dependencies = {}) {
         throw new Error("ticket export identity differs");
       description = issue.description;
     }
-    const authority = await (dependencies.authority || contractAuthority)(repo);
+    // Only SDLC_GH_TOKEN, loosely validated; malformed values behave as absent.
+    const token = ghTokenFromEnv(context.env);
+    let authority;
+    try {
+      authority = await (dependencies.authority || contractAuthority)(repo, {
+        token,
+      });
+    } catch (error) {
+      // Honest failure when an authenticated metadata call was refused or failed
+      // (401 bad credentials, 403/429 rate limit, any other HTTP status, or a
+      // network failure); without a token today's error text stays exactly
+      // unchanged.
+      if (token && isMetadataFailure(error))
+        throw new Error(metadataFailureText(error));
+      throw error;
+    }
     const { contract, hash } = parseContract(
       ticket,
       description,

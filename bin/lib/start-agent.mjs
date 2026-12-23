@@ -1,6 +1,9 @@
 // Single deterministic worker launcher. Placement & local config select model; callers cannot.
 import { spawn } from "node:child_process";
-import { requireApprovedContract } from "../../src/lib/contract-authority.js";
+import {
+  ContractMetadataError,
+  requireApprovedContract,
+} from "../../src/lib/contract-authority.js";
 import { TICKET, preworkMessage } from "../../src/lib/proof-contract.js";
 import { ALLOWED_REPOS } from "../../src/lib/grant.js";
 import { readFile, stat } from "node:fs/promises";
@@ -140,6 +143,7 @@ export function launcherEnv(env = process.env) {
     "ORCA_PAIRING_CODE",
     "ORCA_REMOTE_PAIRING",
     "OPENCODE_API_KEY",
+    "SDLC_GH_TOKEN",
   ])
     delete result[key];
   return result;
@@ -215,8 +219,11 @@ export async function main(args, dependencies = {}) {
     await (dependencies.approveContract || requireApprovedContract)({
       repo,
       ticket: options.ticket,
+      env: process.env,
     });
-  } catch {
+  } catch (error) {
+    // A rate-limited/refused metadata read must not masquerade as "no approved contract".
+    if (error instanceof ContractMetadataError) throw error;
     throw new Error(preworkMessage(options.ticket));
   }
   const cli =

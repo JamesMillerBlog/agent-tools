@@ -116,6 +116,9 @@ export const CPU_LIMIT = "2";
 export const DEFAULT_MAX_CONTAINERS = 4;
 export const MAX_CONTAINERS_CEILING = 8;
 export const DEFAULT_PRUNE_MAX_AGE_HOURS = 24;
+/** Startup grace before a running container without a receipt counts as orphaned:
+ * create() polls up to 30 s for SSH readiness before it writes the receipt. */
+export const RECEIPT_GRACE_MS = 5 * 60_000;
 
 /** Collision-free safe workspace instance ID: ws-<ticket-lowercase>-<8 hex>. */
 export function workspaceInstanceId(ticket, suffix) {
@@ -402,6 +405,25 @@ async function create(env, dependencies, stderr) {
       "Public proof mode is limited to JamesMillerBlog/blog",
       2,
     );
+  // SDLC_TICKET becomes container label metadata and contract proof provisioning,
+  // so it is validated before any credential is minted or Docker is started.
+  if (env.SDLC_TICKET !== undefined) {
+    if (!TICKET.test(env.SDLC_TICKET))
+      throw new RecipeError("Invalid SDLC_TICKET", 2);
+    const refTicket = /(?:^|\/)(JAM-\d+)(?:\/|$)/i
+      .exec(ref)?.[1]
+      ?.toUpperCase();
+    if (refTicket && refTicket !== env.SDLC_TICKET)
+      throw new RecipeError(
+        `SDLC_TICKET (${env.SDLC_TICKET}) does not match ref branch ticket (${refTicket})`,
+        2,
+      );
+    if (publicOnly)
+      throw new RecipeError(
+        "Contract proof provisioning requires authenticated app token",
+        2,
+      );
+  }
   const execute = dependencies.processRunner || runProcess;
   // Ephemeral workspace containers (every non-persistent instance) are capped before any
   // credential is minted or Docker is started; persistent computer profiles are exempt.
@@ -751,15 +773,7 @@ async function create(env, dependencies, stderr) {
       "rm -f /run/sdlc/askpass /home/agent/.sdlc-askpass",
     ]);
     if (env.SDLC_TICKET !== undefined) {
-      if (!TICKET.test(env.SDLC_TICKET))
-        throw new RecipeError("Invalid SDLC_TICKET", 2);
-      const refTicket = /(?:^|\/)(JAM-\d+)(?:\/|$)/i.exec(ref)?.[1]?.toUpperCase();
-      if (refTicket && refTicket !== env.SDLC_TICKET)
-        throw new RecipeError(
-          `SDLC_TICKET (${env.SDLC_TICKET}) does not match ref branch ticket (${refTicket})`,
-          2,
-        );
-      if (publicOnly || !token)
+      if (!token)
         throw new RecipeError(
           "Contract proof provisioning requires authenticated app token",
           2,
@@ -933,16 +947,33 @@ export async function prune(env, dependencies = {}, options = {}) {
     .split(/\s+/)
     .filter(Boolean);
   const liveIds = new Set(ids);
+  /** Live container instances by name (from inspect), for corrupt-receipt protection. */
+  const liveInstances = new Set();
+  /** Instances already handled by forgetReceipt; prevents dry-run double-counting. */
+  const handled = new Set();
   /** @type {string[]} */
   const reapedContainers = [];
   /** @type {string[]} */
   const removedReceipts = [];
   const forgetReceipt = async (instance) => {
+    if (handled.has(instance)) return;
+    handled.add(instance);
     const statePath = receiptFor(instance);
     let state = null;
+    let hadReceipt = false;
     try {
       state = JSON.parse(await readFile(statePath, "utf8"));
+      hadReceipt = true;
+    } catch (error) {
+      // Corrupt (but present) receipts still count; only missing files do not.
+      if (error.code !== "ENOENT") hadReceipt = true;
+    }
+    let hadRefreshLog = false;
+    try {
+      await readFile(`${statePath}.refresh.log`, "utf8");
+      hadRefreshLog = true;
     } catch {}
+    if (!hadReceipt && !hadRefreshLog) return;
     if (!dryRun) {
       if (state?.endpoint && state?.hostKey)
         await updateKnownHosts(knownHosts, state.endpoint, state.hostKey, true);
@@ -952,8 +983,17 @@ export async function prune(env, dependencies = {}, options = {}) {
     removedReceipts.push(instance);
   };
   for (const id of ids) {
-    const info = parseDockerJson(await execute("docker", ["inspect", id]))[0];
+    let info;
+    try {
+      info = parseDockerJson(await execute("docker", ["inspect", id]))[0];
+    } catch {
+      // Another worker's destroy removed it between docker ps and inspect.
+      liveIds.delete(id);
+      continue;
+    }
     const instance = info?.Config?.Labels?.["dev.sdlc.instance"];
+    if (info?.Name?.startsWith("/orca-mac-docker-"))
+      liveInstances.add(info.Name.slice("/orca-mac-docker-".length));
     if (
       !instance ||
       PERSISTENT_INSTANCES.includes(instance) ||
@@ -964,15 +1004,26 @@ export async function prune(env, dependencies = {}, options = {}) {
     const createdAt = Date.parse(
       info.Config?.Labels?.["dev.sdlc.created-at"] || info.Created || "",
     );
-    const expired = Number.isFinite(createdAt) && now() - createdAt > maxAgeMs;
+    const ageMs = Number.isFinite(createdAt) ? now() - createdAt : Infinity;
+    const expired = Number.isFinite(createdAt) && ageMs > maxAgeMs;
     let receiptExists = true;
     try {
       await readFile(receiptFor(instance), "utf8");
     } catch {
       receiptExists = false;
     }
-    if (info.State?.Running === true && !expired && receiptExists) continue;
-    if (!dryRun) await execute("docker", ["rm", "-f", id]);
+    // Startup grace: create() polls for SSH readiness before writing the receipt,
+    // so a live container without one is only orphaned once the grace has elapsed.
+    const receiptMissingAfterGrace = !receiptExists && ageMs > RECEIPT_GRACE_MS;
+    if (info.State?.Running === true && !expired && !receiptMissingAfterGrace)
+      continue;
+    if (!dryRun) {
+      try {
+        await execute("docker", ["rm", "-f", id]);
+      } catch {
+        // Already removed by a concurrent destroy; the receipt is still stale.
+      }
+    }
     await forgetReceipt(instance);
     reapedContainers.push(instance);
   }
@@ -988,13 +1039,18 @@ export async function prune(env, dependencies = {}, options = {}) {
       name.length - ".json".length,
     );
     if (PERSISTENT_INSTANCES.includes(instance)) continue;
+    if (handled.has(instance)) continue;
     let state = null;
+    let corrupt = false;
     try {
       state = JSON.parse(await readFile(join(instancesDir, name), "utf8"));
-    } catch {
-      continue;
+    } catch (error) {
+      if (error.code === "ENOENT") continue; // removed concurrently
+      corrupt = true;
     }
-    if (state?.id && liveIds.has(state.id)) continue;
+    if (!corrupt && state?.id && liveIds.has(state.id)) continue;
+    // A corrupt receipt is only kept while some live container still owns its name.
+    if (liveInstances.has(instance)) continue;
     await forgetReceipt(instance);
   }
   return { dryRun, reapedContainers, removedReceipts };

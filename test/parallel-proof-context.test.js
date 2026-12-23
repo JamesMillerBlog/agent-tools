@@ -762,27 +762,72 @@ describe("JAM-392 parallel one-container-per-agent-workspace", () => {
     expect(seen[0].instanceId).not.toBe(seen[1].instanceId);
   });
 
-  it("REQ-PAR-6 admin patch adds --target workspace to start-agent with mac-docker placement and sanitized SDLC_TICKET env", async () => {
+  it("REQ-PAR-6 admin patch adds --target workspace to start-agent with fail-closed recipe constant and sanitized SDLC_TICKET env", async () => {
     const startAgent = await loadPatchedStartAgent();
     expect(startAgent.WORKSPACE_TARGET).toBe("workspace");
+    expect(startAgent.WORKSPACE_RECIPE_ID).toBe("mac-docker");
+    expect("WORKSPACE_RECIPE_ARGS" in startAgent).toBe(true);
     expect(typeof startAgent.workspaceLauncherEnv).toBe("function");
 
+    const wsOptions = {
+      target: "workspace",
+      repo: REPO,
+      ticket: "JAM-392",
+      spec: "/tmp/task.md",
+      item: "42",
+      name: "jam-392-builder",
+    };
+
+    // Fail closed when host Orca lacks a verified recipe-dispatch flag (WORKSPACE_RECIPE_ARGS is null).
+    // Never silently emit --environment mac-docker (which targets a paired server, not a recipe).
+    if (startAgent.WORKSPACE_RECIPE_ARGS === null) {
+      expect(() =>
+        startAgent.planWorkerStart(
+          wsOptions,
+          undefined,
+          undefined,
+          null,
+          DEFAULT_SDLC_CONFIG,
+        ),
+      ).toThrow(/unsupported|recipe/i);
+    }
+
+    // Never allow --environment or --on as recipe-selection args (paired-server confusion).
+    for (const badRecipeArgs of [
+      ["--environment", "mac-docker"],
+      ["--on", "mac-docker"],
+      ["--recipe", "other-recipe"],
+      ["--recipe"],
+    ]) {
+      expect(() =>
+        startAgent.planWorkerStart(
+          wsOptions,
+          undefined,
+          undefined,
+          null,
+          DEFAULT_SDLC_CONFIG,
+          badRecipeArgs,
+        ),
+      ).toThrow();
+    }
+
+    // When a verified recipe-selection argument pair is supplied (or configured in WORKSPACE_RECIPE_ARGS),
+    // planWorkerStart emits that exact pair with container GLM placement and no --on / --environment / --setup.
+    const verifiedRecipeArgs = startAgent.WORKSPACE_RECIPE_ARGS ?? [
+      "--recipe",
+      startAgent.WORKSPACE_RECIPE_ID,
+    ];
     const wsArgs = startAgent.planWorkerStart(
-      {
-        target: "workspace",
-        repo: REPO,
-        ticket: "JAM-392",
-        spec: "/tmp/task.md",
-        item: "42",
-        name: "jam-392-builder",
-      },
+      wsOptions,
       undefined,
       undefined,
       null,
       DEFAULT_SDLC_CONFIG,
+      verifiedRecipeArgs,
     );
-    expect(wsArgs).toContain("--environment");
-    expect(wsArgs[wsArgs.indexOf("--environment") + 1]).toBe("mac-docker");
+    const flagIdx = wsArgs.indexOf(verifiedRecipeArgs[0]);
+    expect(flagIdx).toBeGreaterThan(-1);
+    expect(wsArgs[flagIdx + 1]).toBe(verifiedRecipeArgs[1]);
     expect(wsArgs).toContain("--worktree");
     expect(wsArgs[wsArgs.indexOf("--worktree") + 1]).toBe("new-child");
     expect(wsArgs[wsArgs.indexOf("--repo") + 1]).toBe(REPO);
@@ -790,30 +835,45 @@ describe("JAM-392 parallel one-container-per-agent-workspace", () => {
     expect(wsArgs[wsArgs.indexOf("--model") + 1]).toBe("opencode/glm-5.3");
     expect(wsArgs[wsArgs.indexOf("--effort") + 1]).toBe("medium");
     expect(wsArgs[wsArgs.indexOf("--item") + 1]).toBe("42");
+    expect(wsArgs).not.toContain("--environment");
     expect(wsArgs).not.toContain("--on");
     expect(wsArgs).not.toContain("--setup");
 
     // Refuses model/agent/effort override and missing ticket.
     expect(() =>
-      startAgent.planWorkerStart({
-        target: "workspace",
-        repo: REPO,
-        ticket: "JAM-392",
-        spec: "/tmp/task.md",
-        item: "42",
-        model: "opencode/glm-5.3",
-      }),
+      startAgent.planWorkerStart(
+        {
+          target: "workspace",
+          repo: REPO,
+          ticket: "JAM-392",
+          spec: "/tmp/task.md",
+          item: "42",
+          model: "opencode/glm-5.3",
+        },
+        undefined,
+        undefined,
+        null,
+        DEFAULT_SDLC_CONFIG,
+        verifiedRecipeArgs,
+      ),
     ).toThrow(/override/i);
     expect(() =>
-      startAgent.planWorkerStart({
-        target: "workspace",
-        repo: REPO,
-        spec: "/tmp/task.md",
-        item: "42",
-      }),
+      startAgent.planWorkerStart(
+        {
+          target: "workspace",
+          repo: REPO,
+          spec: "/tmp/task.md",
+          item: "42",
+        },
+        undefined,
+        undefined,
+        null,
+        DEFAULT_SDLC_CONFIG,
+        verifiedRecipeArgs,
+      ),
     ).toThrow(/ticket/i);
 
-    // Launcher env strips host secrets and sets SDLC_TICKET, SDLC_REPO, ORCA_VM_INSTANCE_ID.
+    // Launcher env strips host secrets and sets canonical SDLC_REPO, SDLC_TICKET, ORCA_VM_INSTANCE_ID.
     const env = startAgent.workspaceLauncherEnv(
       { repo: REPO, ticket: "JAM-392" },
       {

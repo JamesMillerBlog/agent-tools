@@ -8,21 +8,31 @@ without it; this patch only changes the host launcher.
 
 ## What the patch adds
 
-- `WORKSPACE_TARGET` (`"workspace"`) and `workspaceLauncherEnv(options, env)`:
-  starts from `launcherEnv(env)`, additionally strips `GH_TOKEN` and
-  `GITHUB_TOKEN`, and sets `SDLC_TICKET`, `SDLC_REPO` and a safe default
-  `ORCA_VM_INSTANCE_ID` (`workspaceInstanceId(ticket)` from
-  `src/commands/recipe.js`).
+- `WORKSPACE_TARGET` (`"workspace"`), `WORKSPACE_RECIPE_ID`
+  (`"mac-docker"`) and `WORKSPACE_RECIPE_ARGS` (default `null`):
+  `WORKSPACE_RECIPE_ARGS` is the single recipe-selection argument pair for
+  `orca orchestration worker-start`. It defaults to `null` — fail closed —
+  because the bundled Orca CLI (1.4.316) documents `--environment` as a saved
+  paired-server selector, not a recipe id, so no flag is guessed.
+- `workspaceLauncherEnv(options, env)`: starts from `launcherEnv(env)`,
+  additionally strips `GH_TOKEN` and `GITHUB_TOKEN`, and sets `SDLC_TICKET`,
+  canonical `SDLC_REPO` and a safe default `ORCA_VM_INSTANCE_ID`
+  (`workspaceInstanceId(ticket)` from `src/commands/recipe.js`).
 - `planWorkerStart` with `--target workspace`: refuses model/agent/effort
-  overrides and invalid/missing tickets, selects `config.container.workers`
-  (Pi / `opencode/glm-5.3` / medium), skips the computer proof marker and
-  computer-local repo id, and returns
-  `orca orchestration worker-start --environment mac-docker --worktree new-child --repo <repo> --agent pi --model opencode/glm-5.3 --effort medium --item <n> --spec-file <path> [--name <name>]`
+  overrides and invalid/missing tickets; while `WORKSPACE_RECIPE_ARGS` is
+  `null` it throws an explicit unsupported error instead of planning a
+  command; once a verified `[flag, value]` pair is set (flag starts with `--`,
+  is never `--environment` or `--on`, value is `WORKSPACE_RECIPE_ID`), it
+  returns
+  `orca orchestration worker-start <flag> mac-docker --worktree new-child --repo <repo> --agent pi --model opencode/glm-5.3 --effort medium --item <n> --spec-file <path> [--name <name>]`
   (no `--on`, no `--setup`).
 - `main()` with `--target workspace`: skips `readMarker`, `environment list`,
-  `docker inspect` and `repo list`, and spawns Orca with
-  `workspaceLauncherEnv`. `--target sdlc-computer` keeps its existing behavior
-  and prints a deprecation warning to stderr. The `host` target is unchanged.
+  `docker inspect` and `repo list`, resolves the canonical repo from
+  `ALLOWED_REPOS`, passes `dependencies.recipeArgs ?? WORKSPACE_RECIPE_ARGS`
+  into `planWorkerStart` (failing closed before spawning while it is unset),
+  and spawns Orca with `workspaceLauncherEnv`. `--target sdlc-computer`
+  keeps its existing behavior and prints a deprecation warning to stderr.
+  The `host` target is unchanged.
 
 ## Apply order
 
@@ -34,26 +44,38 @@ without it; this patch only changes the host launcher.
 
 ## Two-stage image landing
 
-This patch touches host launcher code only; no image rebuild is required for
-the launcher itself. Stage 1 is the ordinary merge of the patched
-`bin/lib/start-agent.mjs` to `main`. If a later change touches image code
-(`image/**` or the container entrypoint), Stage 1 additionally triggers
-`.github/workflows/image.yml`, which publishes
-`ghcr.io/jamesmillerblog/agent-tools/sdlc:sha-<commit>`, and Stage 2 is the
-admin digest bump of `image.lock` (and any workflow pin) to the new
+`.github/workflows/image.yml` triggers on every push to `main` and on PRs
+touching `bin/**` or `src/**`, so Stage 1 — the ordinary merge of the patched
+`bin/lib/start-agent.mjs` to `main` — triggers `image.yml`, which publishes
+`ghcr.io/jamesmillerblog/agent-tools/sdlc:sha-<commit>`. Stage 2 is the admin
+digest bump of `image.lock` (and any workflow pin) to the new
 `sha256:<digest>`. After landing, smoke-test two parallel
 `bin/start-agent --target workspace` workers on two test tickets and verify
 each container's own `/run/sdlc/proof-context.json` and clean destroy on
 workspace removal before retiring `sdlc-computer`.
 
-## Open question for the admin landing (verified in-container)
+## Host verification before Stage 1 (required)
 
 The bundled Orca CLI in the builder container (1.4.316) documents
 `orchestration worker-start --environment <selector>` as selecting a *saved
 paired Orca server* (id or name, `local`, or a WSL relay) — not a recipe id
 from `orca.yaml` `environmentRecipes`. No `--recipe`-style flag exists on
 `worker-start` or `worktree create` in that version; recipes are picked by the
-Orca composer ("Run on") reading the primary checkout's `orca.yaml`. If
-`--environment mac-docker` is rejected by the host Orca, adjust the single
-`"--environment", "mac-docker"` pair in the patched `planWorkerStart` (and the
-matching REQ-PAR-6 expectation) before Stage 1.
+Orca composer ("Run on") reading the primary checkout's `orca.yaml`. That is
+why `WORKSPACE_RECIPE_ARGS` ships as `null` and `--target workspace` fails
+closed. Before enabling Stage 1, run exactly these commands on the host Mac:
+
+```sh
+orca orchestration worker-start --help
+orca worktree create --help
+```
+
+- If the host Orca exposes a dedicated recipe-selection flag (for example
+  `--recipe <id>`), set the single constant in the patched
+  `bin/lib/start-agent.mjs` to
+  `WORKSPACE_RECIPE_ARGS = Object.freeze(["--recipe", WORKSPACE_RECIPE_ID])`
+  (substituting the verified flag name) before applying Stage 1.
+- If the host Orca does not yet expose a CLI recipe-dispatch flag, keep
+  `WORKSPACE_RECIPE_ARGS = null` (fail closed) and dispatch parallel
+  workspaces via `sdlc worker start` or the Orca composer (`orca.yaml`
+  `mac-docker` recipe) until Orca adds CLI recipe dispatch.

@@ -5,6 +5,46 @@ import { ALLOWED_REPOS } from "./grant.js";
 import { approvedContract } from "./contract-grant.js";
 import { LOCKED, parseContract, preworkMessage } from "./proof-contract.js";
 const exec = promisify(execFile);
+/** Honest rate-limit failure from requireApprovedContract: callers must rethrow it
+ * instead of collapsing it into the misleading "no approved contract" text. */
+export class ContractMetadataError extends Error {}
+/** Message boundedJSON uses for every metadata-layer failure (HTTP or network). */
+const METADATA_UNAVAILABLE = "trusted contract metadata unavailable";
+/** True when the error came from the metadata layer (boundedJSON), not from
+ * ticket parsing or grant approval. */
+export function isMetadataFailure(error) {
+  return error instanceof Error && error.message === METADATA_UNAVAILABLE;
+}
+/** Honest explanation for an authenticated metadata failure. Fixed text: the
+ * token value itself is never included. 401 means GitHub rejected the token
+ * (wrong, expired or revoked); 403/429 mean rate limits or missing access;
+ * any other HTTP status is reported by number. */
+export function metadataFailureText(error, ticket) {
+  const status = Number.isInteger(error?.status) ? error.status : 0;
+  const detail =
+    status === 401
+      ? "trusted contract metadata refused with HTTP 401; SDLC_GH_TOKEN may be wrong or expired"
+      : status === 403 || status === 429
+        ? `trusted contract metadata refused with HTTP ${status}; SDLC_GH_TOKEN may be rate-limited or lack access`
+        : status
+          ? `trusted contract metadata refused with HTTP ${status}`
+          : METADATA_UNAVAILABLE;
+  return ticket
+    ? `ticket ${ticket} approved-contract check unavailable: ${detail}`
+    : detail;
+}
+/** ONLY SDLC_GH_TOKEN is honoured (never GH_TOKEN/GITHUB_TOKEN or gh login).
+ * Loose shape validation: a malformed value is ignored, never sent and never echoed.
+ * Printable ASCII only: native fetch header encoding rejects characters above 0xFF,
+ * so a non-ASCII token must behave as absent rather than fail the metadata call. */
+const GH_TOKEN_SHAPE = /^[\x21-\x7e]{1,4096}$/;
+export function sdlcGhToken(value) {
+  return typeof value === "string" && GH_TOKEN_SHAPE.test(value) ? value : "";
+}
+/** @param {{SDLC_GH_TOKEN?: string}} [env] */
+export function ghTokenFromEnv(env = process.env) {
+  return sdlcGhToken(env?.SDLC_GH_TOKEN);
+}
 export async function boundedJSON(
   url,
   init = {},
@@ -17,7 +57,13 @@ export async function boundedJSON(
       redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
-    if (!response.ok || !response.body) throw new Error();
+    if (!response.ok) {
+      // Message stays exactly today's text; status lets token-aware callers report honestly.
+      const error = new Error(METADATA_UNAVAILABLE);
+      error.status = response.status;
+      throw error;
+    }
+    if (!response.body) throw new Error(METADATA_UNAVAILABLE);
     const contentType = response.headers?.get?.("content-type") ?? "";
     if (!/\bapplication\/json\b/i.test(contentType)) throw new Error();
     const chunks = [];
@@ -28,11 +74,23 @@ export async function boundedJSON(
       chunks.push(Buffer.from(chunk));
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    throw new Error("trusted contract metadata unavailable");
+  } catch (error) {
+    // Rethrow only errors this function produced itself; anything a custom
+    // fetcher threw (even with a numeric .status) is redacted so raw request,
+    // header or token details can never leak through the message.
+    if (
+      error instanceof Error &&
+      error.message === METADATA_UNAVAILABLE &&
+      Number.isInteger(error.status)
+    )
+      throw error;
+    throw new Error(METADATA_UNAVAILABLE);
   }
 }
 export function githubContractAPI(token = "", fetcher = fetch) {
+  // Sanitize here too so a caller passing a raw env value cannot smuggle a
+  // malformed token into the Authorization header.
+  const bearer = sdlcGhToken(token);
   return (path) => {
     if (!path.startsWith("/repos/") || /[\r\n]/.test(path))
       throw new Error("invalid GitHub metadata path");
@@ -42,7 +100,7 @@ export function githubContractAPI(token = "", fetcher = fetch) {
         headers: {
           Accept: "application/vnd.github+json",
           "User-Agent": "sdlc-contract",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
         },
       },
       fetcher,
@@ -85,25 +143,26 @@ async function baseFile(api, repo, ref, path, json = true) {
 }
 export async function contractAuthority(
   repo,
-  { api = githubContractAPI(), base } = {},
+  { api, base, token } = {},
 ) {
   if (!ALLOWED_REPOS.includes(repo))
     throw new Error("unsupported contract repository");
+  const caller = api || githubContractAPI(sdlcGhToken(token));
   if (!base) {
-    const repository = await api(`/repos/${repo}`);
+    const repository = await caller(`/repos/${repo}`);
     if (
       repository.full_name !== repo ||
       typeof repository.default_branch !== "string"
     )
       throw new Error("repository metadata invalid");
-    const commit = await api(
+    const commit = await caller(
       `/repos/${repo}/commits/${encodeURIComponent(repository.default_branch)}`,
     );
     base = commit.sha;
   }
   if (!/^[a-f0-9]{40}$/.test(base ?? ""))
     throw new Error("trusted contract base invalid");
-  const config = await baseFile(api, repo, base, "rules/contract-grants.json");
+  const config = await baseFile(caller, repo, base, "rules/contract-grants.json");
   if (
     Object.keys(config ?? {})
       .sort()
@@ -114,13 +173,13 @@ export async function contractAuthority(
   )
     throw new Error("trusted contract ledger not provisioned");
   const credential = await baseFile(
-    api,
+    caller,
     repo,
     base,
     "rules/grant-credential.json",
   );
   const protectedText = await baseFile(
-    api,
+    caller,
     repo,
     base,
     ".sdlc/protected-paths",
@@ -135,11 +194,11 @@ export async function contractAuthority(
     locked.some((line) => /\s|\\|^\/|(?:^|\/)\.\.(?:\/|$)/.test(line))
   )
     throw new Error("trusted protected paths malformed");
-  const issue = await api(`/repos/${repo}/issues/${config.ledgerIssue}`);
+  const issue = await caller(`/repos/${repo}/issues/${config.ledgerIssue}`);
   if (issue?.number !== config.ledgerIssue || issue.pull_request)
     throw new Error("contract ledger is not the designated issue");
   const comments = await pages(
-    api,
+    caller,
     `/repos/${repo}/issues/${config.ledgerIssue}/comments`,
   );
   return {
@@ -183,10 +242,13 @@ export async function readLinearViaOrca(
     const cli =
       env.ORCA_CLI_COMMAND ||
       (process.platform === "linux" ? "orca-ide" : "orca");
+    // The token is only for GitHub metadata calls; never hand it to children.
+    const childEnv = { ...env };
+    delete childEnv.SDLC_GH_TOKEN;
     const { stdout } = await execute(
       cli,
       ["linear", "issue", ticket, "--json"],
-      { timeout: 30000, maxBuffer: 2 * 1024 * 1024, env },
+      { timeout: 30000, maxBuffer: 2 * 1024 * 1024, env: childEnv },
     );
     const data = JSON.parse(stdout);
     if (
@@ -202,14 +264,19 @@ export async function readLinearViaOrca(
   }
 }
 export async function requireApprovedContract(
-  { repo, ticket, env = process.env },
+  { repo, ticket, env = process.env, token },
   dependencies = {},
 ) {
+  // Only SDLC_GH_TOKEN, loosely validated; malformed values behave as absent.
+  const bearer = sdlcGhToken(token !== undefined ? token : env?.SDLC_GH_TOKEN);
   try {
     const description = await (
       dependencies.readLinear || ((id) => readLinearViaOrca(id, { env }))
     )(ticket);
-    const authority = await (dependencies.authority || contractAuthority)(repo);
+    const authority = await (dependencies.authority || contractAuthority)(
+      repo,
+      { token: bearer },
+    );
     const parsed = parseContract(ticket, description, authority.locked);
     const approval = approvedContract(
       authority.comments,
@@ -219,7 +286,13 @@ export async function requireApprovedContract(
     );
     if (!approval) throw new Error();
     return { ...parsed, approval };
-  } catch {
+  } catch (error) {
+    // Honest failure when an authenticated metadata call was refused or failed
+    // (401 bad credentials, 403/429 rate limit, any other HTTP status, or a
+    // network failure); without a token today's not-approved text stays exactly
+    // unchanged, and ticket/grant failures keep their own messages.
+    if (bearer && isMetadataFailure(error))
+      throw new ContractMetadataError(metadataFailureText(error, ticket));
     throw new Error(preworkMessage(ticket));
   }
 }

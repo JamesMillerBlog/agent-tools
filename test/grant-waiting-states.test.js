@@ -108,7 +108,7 @@ function junkComment(id, login = 'spammer', lines = 5) {
 }
 
 describe('REQ-GVS-1: grant-valid waiting/success/failure/stale states', () => {
-  it('completes the SAME in_progress run to success on a valid current-head grant', async () => {
+  it('posts a fresh completed/success run and retires a legacy in_progress run as neutral on a valid current-head grant', async () => {
     const mod = await loadGrantValid();
     const auth = makeAuthenticator();
     const existing = [{
@@ -128,13 +128,18 @@ describe('REQ-GVS-1: grant-valid waiting/success/failure/stale states', () => {
     });
     expect(res.valid).toBe(true);
     expect(res.state).toBe('valid');
-    expect(f.writes).toHaveLength(1);
-    expect(f.writes[0].method).toBe('PATCH');
-    expect(f.writes[0].id).toBe(123);
+    expect(f.writes).toHaveLength(2);
+    expect(f.writes[0].method).toBe('POST');
+    expect(f.writes[0].id).not.toBe(123);
     expect(f.writes[0].body.status).toBe('completed');
     expect(f.writes[0].body.conclusion).toBe('success');
     expect(f.writes[0].body.output.title).toBe('Human grant valid');
     expect(f.writes[0].body.output.summary).toContain('eval_id=');
+    expect(f.writes[1].method).toBe('PATCH');
+    expect(f.writes[1].id).toBe(123);
+    expect(f.writes[1].body.status).toBe('completed');
+    expect(f.writes[1].body.conclusion).toBe('neutral');
+    expect(f.writes[1].body.output.title).toBe('Superseded');
   });
 
   it('produces completed/failure with code bad_signature on tampered signature', async () => {
@@ -155,7 +160,7 @@ describe('REQ-GVS-1: grant-valid waiting/success/failure/stale states', () => {
     expect(f.writes[0].body.output.summary).toContain('bad_signature');
   });
 
-  it('shows in_progress Waiting for grant: PR changed since grant for an older-head grant', async () => {
+  it('stays pending with no check-run write for an older-head grant', async () => {
     const mod = await loadGrantValid();
     const auth = makeAuthenticator();
     const f = makeApi({ sha: SHA_B, comments: [validComment(auth, { sha: SHA_A })] });
@@ -166,12 +171,10 @@ describe('REQ-GVS-1: grant-valid waiting/success/failure/stale states', () => {
     });
     expect(res.valid).toBe(false);
     expect(res.state).toBe('pending');
-    expect(f.writes).toHaveLength(1);
-    expect(f.writes[0].body.status).toBe('in_progress');
-    expect('conclusion' in f.writes[0].body).toBe(false);
-    expect(f.writes[0].body.output.title).toBe('Waiting for grant');
-    expect(f.writes[0].body.output.summary).toContain('PR changed since grant');
-    expect(f.writes[0].body.output.summary).toContain(SHA_A.slice(0, 7));
+    expect(res.code).toBe('sha_mismatch');
+    expect(res.reason).toContain('PR changed since grant');
+    expect(res.reason).toContain(SHA_A.slice(0, 7));
+    expect(f.writes).toHaveLength(0);
   });
 
   it('survives junk-comment flood matrix (before, after, non-owner, owner) and fails closed on pagination bound', async () => {
@@ -264,7 +267,8 @@ describe('REQ-GVS-1: grant-valid waiting/success/failure/stale states', () => {
     });
     expect(res.valid).toBe(false);
     expect(res.state).toBe('pending');
-    expect(f.writes[0].body.output.summary).not.toContain('deadbee');
+    expect(f.writes).toHaveLength(0);
+    expect(res.reason).not.toContain('deadbee');
   });
 
   it('re-checks expiry immediately before writing success (mid-evaluation expiry race, Finding #5)', async () => {

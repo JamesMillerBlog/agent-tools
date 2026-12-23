@@ -48,8 +48,7 @@ describe('human SHA-bound grant', () => {
     if (grant) {
       expect(writes.at(-1).body).toMatchObject({ name: CONTEXT, head_sha: sha, status: 'completed', conclusion: 'success' });
     } else {
-      expect(writes.at(-1).body).toMatchObject({ name: CONTEXT, head_sha: sha, status: 'in_progress' });
-      expect('conclusion' in writes.at(-1).body).toBe(false);
+      expect(writes).toHaveLength(0);
     }
   });
   it('API error publishes failure, never success', async () => {

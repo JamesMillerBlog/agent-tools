@@ -1,0 +1,32 @@
+diff --git a/relay/private-page.acceptance.mjs b/relay/private-page.acceptance.mjs
+index b37d021..e904575 100644
+--- a/relay/private-page.acceptance.mjs
++++ b/relay/private-page.acceptance.mjs
+@@ -661,8 +661,8 @@ async function makeContractFixture({
+     },
+   ];
+   const files = allowedFiles ?? [
+-    "grant-page-src/grant.js",
+-    "relay/contract-page.js",
++    "src/lib/contract-authority.js",
++    "src/lib/proof-contract.js",
+     "src/ui/plain.js",
+   ];
+   const contract = validateContract(ticket, {
+@@ -804,12 +804,12 @@ test("REQ-GRD-3 contract page shows summary card, one card per requirement, and
+     e.className.split(/\s+/).includes("sensitive-file"),
+   );
+   assert.ok(
+-    flagged.some((e) => e.textContent.includes("grant-page-src/grant.js")),
+-    "grant-page-src/grant.js should be red-flagged",
++    flagged.some((e) => e.textContent.includes("src/lib/contract-authority.js")),
++    "src/lib/contract-authority.js should be red-flagged",
+   );
+   assert.ok(
+-    flagged.some((e) => e.textContent.includes("relay/contract-page.js")),
+-    "relay/contract-page.js should be red-flagged",
++    flagged.some((e) => e.textContent.includes("src/lib/proof-contract.js")),
++    "src/lib/proof-contract.js should be red-flagged",
+   );
+   assert.ok(
+     !flagged.some((e) => e.textContent.includes("src/ui/plain.js")),

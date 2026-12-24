@@ -1,5 +1,7 @@
 # Ticket-Scope Lock Design (JAM-374)
 
+> **REVERTED by JAM-391 (see ticket https://linear.app/james-miller-home-lab/issue/JAM-391).** The second-signal exception route described in this document — `sdlc-grant-exception-v1`, `GATE_GRANT_EXCEPTION_PATHS` (in `bin/grant-valid.mjs`), `verifyExceptionGrant`, and the exception-set checks in `sdlc / grant-valid` and `bin/merge-pr.mjs` — has been removed via the admin patch `patches/revert-exception-grant/agent-tools.patch`. There is again a **single** protection mechanism for gate-and-grant files: locked paths (`.sdlc/protected-paths` / `LOCKED`) enforce admin-patch-only changes, while formerly exception-listed unlocked files are governed by contract `allowed-files` scope plus the normal per-PR `sdlc-grant-v2` passkey grant. Every `GATE_GRANT_EXCEPTION_PATHS` / `sdlc-grant-exception-v1` reference below is retained for history only.
+
 Status: **DESIGN ONLY** (docs-only PR; no runtime or workflow behavior changed).
 Applies to: `JamesMillerBlog/agent-tools` (`main`) and `JamesMillerBlog/blog` (same model, repo-specific paths/workflows).
 Approved direction (James, 2026-12-22):

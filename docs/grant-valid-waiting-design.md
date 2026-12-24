@@ -1,5 +1,7 @@
 # JAM-373 Design: Waiting (`in_progress`) State for `sdlc / grant-valid` & Already-Granted Display
 
+> **REVERTED by JAM-391 (see ticket https://linear.app/james-miller-home-lab/issue/JAM-391).** The protected-files exception-grant mechanism described throughout this document — `sdlc-grant-exception-v1`, `EXCEPTION_GRANT_PREFIX`, `GATE_GRANT_EXCEPTION_PATHS`, `touchedExceptionPaths`, `extractExceptionGrantLines`, `verifyExceptionGrant`, `evaluateExceptionGrant`, the `exception_grant_missing` failure code, and the `'sdlc-grant-exception-v1 '` triggers in `.github/workflows/grant-valid.yml` — has been removed from `bin/grant-valid.mjs`, `bin/merge-pr.mjs`, and `.github/workflows/grant-valid.yml` via the admin patch `patches/revert-exception-grant/agent-tools.patch`. Gate-and-grant files are protected again by the single locked-path mechanism (`.sdlc/protected-paths` / `LOCKED`, admin-patch only); a normal `sdlc-grant-v2` per-PR passkey grant is the only grant flow, and `sdlc-grant-exception-v1` comments are ignored. REQ-GV-11 and every `sdlc-grant-exception-v1` reference below are retained for history only.
+
 **Status:** Design revision 7 (approved; cleaned up PR #123 references, `exception-grant-recheck.yml` permissions wording, and shared image rebuild note)
 **Ticket:** JAM-373
 **Repositories:** `JamesMillerBlog/agent-tools` (`main`) and `JamesMillerBlog/blog` (`main`)

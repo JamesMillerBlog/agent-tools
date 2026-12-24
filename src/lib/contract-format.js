@@ -5,6 +5,7 @@ export function contractGrantPayload(grant) {
 }
 export const CONTRACT_LIMIT = 64 * 1024;
 export const TICKET = /^[A-Z][A-Z0-9]*-\d+$/;
+export const DEFAULT_FORBIDDEN_FILES = ["bin/**", "relay/**", ".github/**"];
 export const LOCKED = [
   ".github/workflows/**",
   ".github/CODEOWNERS",
@@ -17,6 +18,7 @@ export const LOCKED = [
   "src/lib/grant.js",
   "src/lib/protected.js",
   "src/lib/attest.js",
+  "src/lib/plan-record.js",
   "src/commands/ci.js",
   "patches/cp2/**",
   "patches/cp2b/**",
@@ -32,11 +34,6 @@ export function canonicalContract(value) {
       .join(",")}}`;
   return JSON.stringify(value);
 }
-const exact = (value, keys) =>
-  value &&
-  typeof value === "object" &&
-  !Array.isArray(value) &&
-  Object.keys(value).sort().join(",") === [...keys].sort().join(",");
 const placeholder = (value) =>
   /^(?:todo|tbd|n\/a|none|placeholder|replace(?:_.*)?|\.\.\.)$/i.test(
     value.trim(),
@@ -53,6 +50,11 @@ const clean = (path) =>
   !path.includes("\\") &&
   path.split("/").every((part) => part && part !== "." && part !== "..") &&
   !path.startsWith("/");
+const exact = (value, keys) =>
+  value &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).sort().join(",") === [...keys].sort().join(",");
 export function matchesContractGlob(glob, path) {
   if (!clean(path)) return false;
   const parts = glob
@@ -72,9 +74,47 @@ export function matchesContractGlob(glob, path) {
     );
   return new RegExp(`^${parts.join("/")}$`).test(path);
 }
-// Deliberately bounded glob language: fixed directory prefix; wildcards only in
-// final filename or a final /**. No brace/extglob/character classes/negation.
-export function validateContractGlob(glob, locked = LOCKED) {
+// Conservative static overlap check for two single-segment glob patterns (* and ?).
+function segmentPatternsOverlap(a, b) {
+  const memo = new Map();
+  const dp = (i, j) => {
+    const key = `${i}:${j}`;
+    if (memo.has(key)) return memo.get(key);
+    let res = false;
+    if (i === a.length && j === b.length) {
+      res = true;
+    } else if (i < a.length && a[i] === "*") {
+      res = dp(i + 1, j) || (j < b.length && dp(i, j + 1));
+    } else if (j < b.length && b[j] === "*") {
+      res = dp(i, j + 1) || (i < a.length && dp(i + 1, j));
+    } else if (i < a.length && j < b.length) {
+      res = (a[i] === "?" || b[j] === "?" || a[i] === b[j]) && dp(i + 1, j + 1);
+    }
+    memo.set(key, res);
+    return res;
+  };
+  return dp(0, 0);
+}
+// Overlap check for bounded contract globs (fixed directory prefix; wildcards
+// only in the final segment or a trailing /**).
+export function globsOverlap(a, b) {
+  if (matchesContractGlob(a, b) || matchesContractGlob(b, a)) return true;
+  const pa = a.split("/");
+  const pb = b.split("/");
+  const aDeep = pa.at(-1) === "**";
+  const bDeep = pb.at(-1) === "**";
+  const aPrefix = pa.slice(0, -1);
+  const bPrefix = pb.slice(0, -1);
+  const isPrefix = (short, long) =>
+    short.length <= long.length && short.every((seg, i) => seg === long[i]);
+  if (aDeep && bDeep) return isPrefix(aPrefix, bPrefix) || isPrefix(bPrefix, aPrefix);
+  if (aDeep) return isPrefix(aPrefix, bPrefix);
+  if (bDeep) return isPrefix(bPrefix, aPrefix);
+  if (aPrefix.length !== bPrefix.length) return false;
+  if (!aPrefix.every((seg, i) => seg === bPrefix[i])) return false;
+  return segmentPatternsOverlap(pa.at(-1), pb.at(-1));
+}
+function checkBoundedGlob(glob) {
   if (!text(glob, 512) || !clean(glob) || /[^A-Za-z0-9_.?*/-]/.test(glob))
     throw new Error("invalid scope glob/path");
   const parts = glob.split("/");
@@ -84,6 +124,18 @@ export function validateContractGlob(glob, locked = LOCKED) {
     (glob.includes("**") && parts.at(-1) !== "**")
   )
     throw new Error("whole-repo or unbounded scope glob refused");
+  return parts;
+}
+// Validates a forbidden-files glob with the same hygiene/bounded rules as
+// validateContractGlob, without rejecting LOCKED paths.
+export function validateForbiddenGlob(glob) {
+  checkBoundedGlob(glob);
+  return glob;
+}
+// Deliberately bounded glob language: fixed directory prefix; wildcards only in
+// final filename or a final /**. No brace/extglob/character classes/negation.
+export function validateContractGlob(glob, locked = LOCKED, plannerTests = []) {
+  const parts = checkBoundedGlob(glob);
   const prefix = parts.length > 1 ? `${parts.slice(0, -1).join("/")}/` : "";
   for (const lock of locked) {
     const staticLock = lock.split(/[*?]/)[0];
@@ -98,12 +150,35 @@ export function validateContractGlob(glob, locked = LOCKED) {
     )
       throw new Error("scope glob overlaps locked path");
   }
+  if (glob.startsWith("test/plan-"))
+    throw new Error("scope glob overlaps planner tests");
+  for (const entry of plannerTests) {
+    const p = typeof entry === "string" ? entry : entry?.path;
+    if (typeof p === "string" && globsOverlap(glob, p))
+      throw new Error("scope glob overlaps planner tests");
+  }
   return glob;
 }
-export function validateContract(ticket, value, locked = LOCKED) {
+const PLANNER_TEST_PATH_RE =
+  /^(?:test|relay)\/[A-Za-z0-9_./-]+\.(?:test\.js|test\.mjs|acceptance\.mjs)$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+export function validateContract(ticket, value, locked = LOCKED, options = {}) {
+  const allowedKeys = new Set([
+    "v",
+    "requirements",
+    "allowed-files",
+    "forbidden-files",
+    "plannerTests",
+  ]);
+  const keys =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.keys(value)
+      : null;
   if (
     !TICKET.test(ticket) ||
-    !exact(value, ["v", "requirements", "allowed-files"]) ||
+    !keys ||
+    keys.some((k) => !allowedKeys.has(k)) ||
+    !["v", "requirements", "allowed-files"].every((k) => keys.includes(k)) ||
     value.v !== 1 ||
     !Array.isArray(value.requirements) ||
     !value.requirements.length ||
@@ -144,12 +219,77 @@ export function validateContract(ticket, value, locked = LOCKED) {
     .sort((a, b) => a.id.localeCompare(b.id, "en"));
   if (new Set(requirements.map((item) => item.id)).size !== requirements.length)
     throw new Error("duplicate contract requirement");
+  const hasForbidden = Object.prototype.hasOwnProperty.call(
+    value,
+    "forbidden-files",
+  );
+  let forbid;
+  if (hasForbidden) {
+    if (
+      !Array.isArray(value["forbidden-files"]) ||
+      !value["forbidden-files"].length ||
+      value["forbidden-files"].length > 256
+    )
+      throw new Error("invalid forbidden-files schema");
+    forbid = [
+      ...new Set(value["forbidden-files"].map((glob) => validateForbiddenGlob(glob))),
+    ].sort();
+  }
+  const hasPlannerTests = Object.prototype.hasOwnProperty.call(
+    value,
+    "plannerTests",
+  );
+  let plannerTests;
+  if (hasPlannerTests) {
+    if (
+      !Array.isArray(value.plannerTests) ||
+      !value.plannerTests.length ||
+      value.plannerTests.length > 64
+    )
+      throw new Error("invalid plannerTests schema");
+    const seenPaths = new Set();
+    plannerTests = value.plannerTests
+      .map((entry) => {
+        if (
+          !exact(entry, ["path", "sha256"]) ||
+          !text(entry.path, 512) ||
+          !clean(entry.path) ||
+          /[*?]/.test(entry.path) ||
+          !PLANNER_TEST_PATH_RE.test(entry.path) ||
+          typeof entry.sha256 !== "string" ||
+          !SHA256_HEX_RE.test(entry.sha256)
+        )
+          throw new Error("invalid plannerTests entry");
+        if (seenPaths.has(entry.path))
+          throw new Error("duplicate plannerTests path");
+        seenPaths.add(entry.path);
+        return { path: entry.path, sha256: entry.sha256 };
+      })
+      .sort((a, b) => a.path.localeCompare(b.path, "en"));
+  }
+  const allPlannerTests = [
+    ...(options.plannerTests ?? []),
+    ...(plannerTests ?? []),
+  ];
   const allow = [
     ...new Set(
-      value["allowed-files"].map((glob) => validateContractGlob(glob, locked)),
+      value["allowed-files"].map((glob) =>
+        validateContractGlob(glob, locked, allPlannerTests),
+      ),
     ),
   ].sort();
-  return { v: 1, ticket, requirements, "allowed-files": allow };
+  if (forbid) {
+    for (const allowGlob of allow) {
+      for (const forbidGlob of forbid) {
+        if (globsOverlap(allowGlob, forbidGlob))
+          throw new Error("allowed-files overlaps forbidden-files");
+      }
+    }
+  }
+  const result = { v: 1, ticket, requirements, "allowed-files": allow };
+  if (hasForbidden) result["forbidden-files"] = forbid;
+  if (hasPlannerTests) result.plannerTests = plannerTests;
+  return result;
 }
 // Reject duplicate JSON keys before accepting a parsed block, including escaped keys.
 export function contractJSON(source) {

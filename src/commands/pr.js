@@ -33,13 +33,90 @@ import { loadAnchor } from "../lib/attest.js";
 import { renderArtifacts, renderSummaryReport } from "../lib/proof-summary.js";
 import { renderIndex, verdictOf } from "../lib/proof-layout.js";
 import { localScopeCheck, scopeSummaryLine } from "../lib/proof-scope.js";
-import { TICKET } from "../lib/contract-format.js";
+import { matchesContractGlob, TICKET } from "../lib/contract-format.js";
+import { changedPaths, matchProtected } from "../lib/protected.js";
 import {
   TICKET_BRANCH_RE,
   TICKET_TRAILER_RE,
   commitTrailerBlock,
   resolveTrustedTicket,
 } from "../lib/contract-binding.js";
+
+export const GATE5_EXIT_CODE = 25;
+
+/** Local pre-PR immutability check: fails closed with exit 25 if builder commits
+ * touch planner tests, forbidden-files, or protected paths.
+ * @param {{planCommitSha:string, headRef?:string, plannerTests?:Array<string|{path:string}>, forbiddenFiles?:string[], protectedPaths?:string[], changedPathsFn?:typeof changedPaths, cwd:string, env:NodeJS.ProcessEnv}} args
+ * @returns {Promise<{ok:boolean, exitCode:number, reason:string, touched:string[]}>} */
+export async function checkBuilderDiffImmutable({
+  planCommitSha,
+  headRef = "HEAD",
+  plannerTests = [],
+  forbiddenFiles = [],
+  protectedPaths = [],
+  changedPathsFn = changedPaths,
+  cwd,
+  env,
+}) {
+  let changed;
+  try {
+    changed = await changedPathsFn(cwd, env, planCommitSha, headRef);
+  } catch (err) {
+    return {
+      ok: false,
+      exitCode: GATE5_EXIT_CODE,
+      reason: `unable to inspect builder diff: ${err instanceof Error ? err.message : String(err)}`,
+      touched: [],
+    };
+  }
+  if (!Array.isArray(changed)) {
+    return {
+      ok: false,
+      exitCode: GATE5_EXIT_CODE,
+      reason: "unable to inspect builder diff: changed paths is not an array",
+      touched: [],
+    };
+  }
+  const plannerSet = new Set(
+    plannerTests
+      .map((item) => (typeof item === "string" ? item : item?.path))
+      .filter((p) => typeof p === "string"),
+  );
+  const plannerHits = changed.filter(
+    (p) => plannerSet.has(p) || /^test\/plan-/.test(p),
+  );
+  if (plannerHits.length) {
+    return {
+      ok: false,
+      exitCode: GATE5_EXIT_CODE,
+      reason: `builder diff touches planner test(s): ${plannerHits.join(", ")}`,
+      touched: plannerHits,
+    };
+  }
+  const forbiddenHits = changed.filter((p) =>
+    forbiddenFiles.some((glob) => matchesContractGlob(glob, p)),
+  );
+  if (forbiddenHits.length) {
+    return {
+      ok: false,
+      exitCode: GATE5_EXIT_CODE,
+      reason: `builder diff touches forbidden file(s): ${forbiddenHits.join(", ")}`,
+      touched: forbiddenHits,
+    };
+  }
+  const protectedHits = protectedPaths.length
+    ? matchProtected(changed, protectedPaths).map((hit) => hit.file)
+    : [];
+  if (protectedHits.length) {
+    return {
+      ok: false,
+      exitCode: GATE5_EXIT_CODE,
+      reason: `builder diff touches protected path(s): ${protectedHits.join(", ")}`,
+      touched: protectedHits,
+    };
+  }
+  return { ok: true, exitCode: 0, reason: "", touched: [] };
+}
 
 const exec = promisify(execFile);
 const MARKER = "<!-- sdlc:pr v1 -->";
@@ -827,7 +904,7 @@ async function shepherd(api, repo, options, clock) {
  * Test seams keep GitHub fully stubbed and clocks deterministic.
  * @param {string[]} args
  * @param {import('../cli.js').CommandContext} ctx
- * @param {{privacy?:typeof privacyScan, fetchImpl?:typeof fetch, readTokenFile?:(path:string,encoding:'utf8')=>Promise<string>, readAttestFile?:(path:string,encoding:'utf8')=>Promise<string>, git?:(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>, now?:()=>number, sleep?:(ms:number)=>Promise<void>}} [dependencies]
+ * @param {{privacy?:typeof privacyScan, fetchImpl?:typeof fetch, readTokenFile?:(path:string,encoding:'utf8')=>Promise<string>, readAttestFile?:(path:string,encoding:'utf8')=>Promise<string>, git?:(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>, now?:()=>number, sleep?:(ms:number)=>Promise<void>, planRecord?:any, contract?:any, protectedPaths?:string[], changedPathsFn?:typeof changedPaths}} [dependencies]
  * @returns {Promise<import('../lib/json.js').CommandResult>}
  */
 export async function run(args, ctx, dependencies = {}) {
@@ -1003,6 +1080,28 @@ export async function run(args, ctx, dependencies = {}) {
         /* unknown base: scan all of HEAD */
       }
       await gate(ctx, { title, body, proofs, revs });
+      const planRecord = dependencies.planRecord;
+      const contract = dependencies.contract;
+      const immutPlannerTests =
+        planRecord?.plannerTests ?? contract?.plannerTests ?? [];
+      const immutForbiddenFiles = contract?.["forbidden-files"] ?? [];
+      if (immutPlannerTests.length || immutForbiddenFiles.length) {
+        const planBase =
+          planRecord?.planCommitSha ||
+          (await runGit(["rev-parse", `origin/${base}`], ctx));
+        const immutable = await checkBuilderDiffImmutable({
+          planCommitSha: planBase,
+          headRef: "HEAD",
+          plannerTests: immutPlannerTests,
+          forbiddenFiles: immutForbiddenFiles,
+          protectedPaths: dependencies.protectedPaths ?? [],
+          changedPathsFn: dependencies.changedPathsFn ?? changedPaths,
+          cwd: ctx.cwd,
+          env: ctx.env,
+        });
+        if (!immutable.ok)
+          return failure(immutable.reason, GATE5_EXIT_CODE, opened);
+      }
       const existing = await api.pages(
         `/repos/${repo.repo}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${branch}`)}&base=${encodeURIComponent(base)}`,
       );

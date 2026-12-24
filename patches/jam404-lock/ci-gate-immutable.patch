@@ -1,0 +1,55 @@
+diff --git a/src/commands/ci.js b/src/commands/ci.js
+--- a/src/commands/ci.js
++++ b/src/commands/ci.js
+@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
+ import { failure, success } from '../lib/json.js'
+ import { loadAnchor, verifyAttestation } from '../lib/attest.js'
+ import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
++import { matchesContractGlob } from '../lib/contract-format.js'
+ import { checkBody } from '../lib/pr-body.js'
+ import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
+ 
+@@ -13,6 +14,43 @@ const exec = promisify(execFile)
+ 
+ const marker = '<!-- sdlc:pr v1 -->'
+ 
++/**
++ * Local immutability check (exit 25) for planner tests and per-ticket forbidden-files.
++ * @param {{baseSha:string, headSha?:string, plannerTests?:Array<string|{path:string}>, forbiddenFiles?:string[], changedPathsFn?:typeof changedPaths, cwd:string, env:NodeJS.ProcessEnv}} args
++ * @returns {Promise<{ok:boolean, exitCode:number, reason:string, touched:string[]}>}
++ */
++export async function checkLocalImmutability({
++  baseSha,
++  headSha = 'HEAD',
++  plannerTests = [],
++  forbiddenFiles = [],
++  changedPathsFn = changedPaths,
++  cwd,
++  env,
++}) {
++  let changed
++  try {
++    changed = await changedPathsFn(cwd, env, baseSha, headSha)
++  } catch {
++    return { ok: false, exitCode: 25, reason: 'cannot inspect changed paths for immutability check', touched: [] }
++  }
++  if (!Array.isArray(changed)) {
++    return { ok: false, exitCode: 25, reason: 'changed paths response invalid', touched: [] }
++  }
++  const plannerSet = new Set(
++    plannerTests.map(item => (typeof item === 'string' ? item : item?.path)).filter(p => typeof p === 'string'),
++  )
++  const plannerHits = changed.filter(file => plannerSet.has(file) || /^test\/plan-/.test(file))
++  if (plannerHits.length) {
++    return { ok: false, exitCode: 25, reason: `planner test(s) touched: ${plannerHits.join(', ')}`, touched: plannerHits }
++  }
++  const forbiddenHits = changed.filter(file => forbiddenFiles.some(glob => matchesContractGlob(glob, file)))
++  if (forbiddenHits.length) {
++    return { ok: false, exitCode: 25, reason: `forbidden file(s) touched: ${forbiddenHits.join(', ')}`, touched: forbiddenHits }
++  }
++  return { ok: true, exitCode: 0, reason: '', touched: [] }
++}
++
+ /**
+  * S0 portable glob-list format: one repo-relative path/glob per line. Blank
+  * lines and whole-line # comments are ignored. This only validates the list;

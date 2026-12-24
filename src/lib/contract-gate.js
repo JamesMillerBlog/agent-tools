@@ -13,9 +13,10 @@ import {
   verifyTrustedBase,
 } from "./contract-binding.js";
 import { contractAuthority, githubContractAPI, pages, readLinearContract } from "./contract-authority.js";
+import { verifyContractPlannerTests, verifyPlannerTestsUnchanged } from "./plan-record.js";
 
 /** @param {{repo:string, ticket:string, prNumber:number, baseSha:string, headSha:string, files:any[], diffEntries?:any[], now?:number}} input
- * @param {{readLinear?:(ticket:string, token?:string)=>Promise<string>, authority?:(repo:string, opts?:any)=>Promise<any>, loadProofs?:(args:any)=>Promise<any[]>, verifyRecord?:(record:any, expected:any)=>Promise<{ok:boolean,message?:string}>}} [deps] */
+ * @param {{readLinear?:(ticket:string, token?:string)=>Promise<string>, authority?:(repo:string, opts?:any)=>Promise<any>, loadProofs?:(args:any)=>Promise<any[]>, verifyRecord?:(record:any, expected:any)=>Promise<{ok:boolean,message?:string}>, api?:(path:string)=>Promise<any>, planRecord?:any, verifyPlannerTestsUnchanged?:typeof verifyPlannerTestsUnchanged, testWorkflowText?:string}} [deps] */
 export async function evaluateContractGate(input, deps = {}) {
   /** @type {Array<{name:string, status:string, message:string}>} */
   const checks = [];
@@ -36,6 +37,12 @@ export async function evaluateContractGate(input, deps = {}) {
           approvedAt: loaded.approvedAt,
           requirements: loaded.requirements,
           allowedFiles: loaded.allowedFiles,
+          ...(loaded.contract?.["forbidden-files"]
+            ? { forbiddenFiles: loaded.contract["forbidden-files"] }
+            : {}),
+          ...(loaded.contract?.plannerTests
+            ? { plannerTests: loaded.contract.plannerTests }
+            : {}),
         }
       : null,
   });
@@ -103,8 +110,68 @@ export async function evaluateContractGate(input, deps = {}) {
     `contract ${loaded.hash.slice(0, 8)}, approved by James at ${loaded.approvedAt}`,
   );
 
-  // Scope: PR changed files from GitHub API vs approved globs.
-  checks.push(scopeContract(loaded.contract, files));
+  // Planner-test immutability: verify before scope and proofs, fail closed.
+  /** @type {string[]} */
+  let verifiedPlannerTests = [];
+  const plannerTests = loaded.contract?.plannerTests;
+  const needsPlannerVerify =
+    (Array.isArray(plannerTests) && plannerTests.length > 0) ||
+    Boolean(deps.planRecord);
+  if (needsPlannerVerify) {
+    if (!deps.api && !deps.verifyPlannerTestsUnchanged) {
+      add("planner-tests", "fail", "planner-tests verification API unavailable");
+      return done();
+    }
+    let immutable;
+    if (deps.verifyPlannerTestsUnchanged) {
+      immutable = await deps.verifyPlannerTestsUnchanged({
+        planRecord: deps.planRecord,
+        headSha,
+        files,
+        api: /** @type {any} */ (deps.api),
+        repo,
+        contract: loaded.contract,
+        testWorkflowText: deps.testWorkflowText,
+      });
+    } else if (deps.planRecord) {
+      immutable = await verifyPlannerTestsUnchanged({
+        planRecord: deps.planRecord,
+        headSha,
+        files,
+        api: /** @type {any} */ (deps.api),
+        repo,
+        contract: loaded.contract,
+        testWorkflowText: deps.testWorkflowText,
+      });
+    } else {
+      immutable = await verifyContractPlannerTests({
+        plannerTests,
+        headSha,
+        files,
+        api: /** @type {any} */ (deps.api),
+        repo,
+        contract: loaded.contract,
+        testWorkflowText: deps.testWorkflowText,
+      });
+    }
+    if (!immutable.ok) {
+      add(
+        "planner-tests",
+        "fail",
+        immutable.reason || "planner test immutability verification failed",
+      );
+      return done();
+    }
+    verifiedPlannerTests = immutable.verifiedPlannerTests ?? [];
+    add(
+      "planner-tests",
+      "pass",
+      `${verifiedPlannerTests.length} planner test(s) verified unchanged`,
+    );
+  }
+
+  // Scope: PR changed files from GitHub API vs approved globs, forbidden-files, and planner tests.
+  checks.push(scopeContract(loaded.contract, files, { verifiedPlannerTests }));
 
   // Proofs-required: delegate strictly to contract-binding.js.
   let records;
@@ -295,6 +362,13 @@ export async function runContractGate(context, deps = {}) {
       contractSummary: null,
     };
   }
+  let testWorkflowText = "";
+  try {
+    const wfPath = context.env.TEST_WORKFLOW_PATH || ".github/workflows/test.yml";
+    testWorkflowText = await reader(wfPath, "utf8");
+  } catch {
+    testWorkflowText = "";
+  }
   const adapters = productionContractProofAdapters(live.body || "");
   const evaluated = await evaluateContractGate(
     {
@@ -314,6 +388,8 @@ export async function runContractGate(context, deps = {}) {
       authority: (r, opts) => contractAuthority(r, { ...opts, api }),
       loadProofs: deps.loadProofs || adapters.loadProofs,
       verifyRecord: deps.verifyRecord || adapters.verifyRecord,
+      api,
+      testWorkflowText,
     },
   );
   return { ...evaluated, enrolled: true };

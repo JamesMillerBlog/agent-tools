@@ -1,7 +1,20 @@
 // Portable contract schema used by Node and the passkey page. No credentials or I/O.
 export const CONTRACT_GRANT_PREFIX = "sdlc-contract-grant-v1";
+export const CONTRACT_BATCH_PREFIX = "sdlc-contract-batch-v1";
+export const PLAN_RECORD_PREFIX = "sdlc-plan-record-v1";
+export const MAX_BATCH_CONTRACTS = 30;
 export function contractGrantPayload(grant) {
-  return `${CONTRACT_GRANT_PREFIX}\n${canonicalContract({ kind: grant.kind, repo: grant.repo, ticket: grant.ticket, hash: grant.hash, approvedAt: grant.approvedAt, exp: grant.exp })}`;
+  const payload = {
+    kind: grant.kind,
+    repo: grant.repo,
+    ticket: grant.ticket,
+    hash: grant.hash,
+    approvedAt: grant.approvedAt,
+    exp: grant.exp,
+  };
+  if (grant.mergeGrant === true) payload.mergeGrant = true;
+  if (Array.isArray(grant.plannerTests)) payload.plannerTests = grant.plannerTests;
+  return `${CONTRACT_GRANT_PREFIX}\n${canonicalContract(payload)}`;
 }
 export const CONTRACT_LIMIT = 64 * 1024;
 export const TICKET = /^[A-Z][A-Z0-9]*-\d+$/;
@@ -322,6 +335,140 @@ export function contractJSON(source) {
     }
   }
   return value;
+}
+export function validatePlannerTests(list) {
+  if (!Array.isArray(list) || !list.length || list.length > 128)
+    throw new Error("invalid plannerTests schema");
+  const normalized = list.map((entry) => {
+    if (
+      !exact(entry, ["path", "sha256"]) ||
+      !text(entry.path, 512) ||
+      !clean(entry.path) ||
+      /[*?]/.test(entry.path) ||
+      typeof entry.sha256 !== "string" ||
+      !SHA256_HEX_RE.test(entry.sha256)
+    )
+      throw new Error("invalid plannerTests entry");
+    return { path: entry.path, sha256: entry.sha256 };
+  });
+  for (let i = 1; i < normalized.length; i++) {
+    if (!(normalized[i - 1].path.localeCompare(normalized[i].path, "en") < 0))
+      throw new Error("plannerTests must be strictly sorted and unique");
+  }
+  return normalized;
+}
+export function validateBatchScope(scope) {
+  if (
+    !exact(scope, ["kind", "label"]) ||
+    !["tickets", "feature", "project", "label"].includes(scope.kind) ||
+    !text(scope.label, 256)
+  )
+    throw new Error("invalid batch scope");
+  return { kind: scope.kind, label: scope.label };
+}
+export function validateBatchPermissions(permissions) {
+  if (
+    !exact(permissions, [
+      "approvePlans",
+      "plannerAmendments",
+      "mergeWhenReady",
+    ]) ||
+    typeof permissions.approvePlans !== "boolean" ||
+    typeof permissions.plannerAmendments !== "boolean" ||
+    typeof permissions.mergeWhenReady !== "boolean"
+  )
+    throw new Error("invalid batch permissions");
+  if (
+    !permissions.approvePlans &&
+    !permissions.plannerAmendments &&
+    !permissions.mergeWhenReady
+  )
+    throw new Error("at least one permission flag must be enabled");
+  return {
+    approvePlans: permissions.approvePlans,
+    plannerAmendments: permissions.plannerAmendments,
+    mergeWhenReady: permissions.mergeWhenReady,
+  };
+}
+export function compareBatchEntries(a, b) {
+  if (a.repo !== b.repo) return a.repo < b.repo ? -1 : 1;
+  if (a.ticket !== b.ticket) return a.ticket < b.ticket ? -1 : 1;
+  return 0;
+}
+export function validateBatchEntries(entries, allowedRepos) {
+  if (
+    !Array.isArray(entries) ||
+    entries.length < 1 ||
+    entries.length > MAX_BATCH_CONTRACTS
+  )
+    throw new Error("invalid batch entries count");
+  const allowedEntryKeys = new Set([
+    "repo",
+    "ticket",
+    "hash",
+    "mergeGrant",
+    "plannerTests",
+  ]);
+  const normalized = entries.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry))
+      throw new Error("invalid batch entry");
+    const keys = Object.keys(entry);
+    if (
+      keys.some((k) => !allowedEntryKeys.has(k)) ||
+      typeof entry.repo !== "string" ||
+      (Array.isArray(allowedRepos) && !allowedRepos.includes(entry.repo)) ||
+      !TICKET.test(entry.ticket ?? "") ||
+      typeof entry.hash !== "string" ||
+      !SHA256_HEX_RE.test(entry.hash)
+    )
+      throw new Error("invalid batch entry");
+    const item = { repo: entry.repo, ticket: entry.ticket, hash: entry.hash };
+    if (Object.prototype.hasOwnProperty.call(entry, "mergeGrant")) {
+      if (entry.mergeGrant !== true)
+        throw new Error("invalid batch entry mergeGrant");
+      item.mergeGrant = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(entry, "plannerTests")) {
+      item.plannerTests = validatePlannerTests(entry.plannerTests);
+    }
+    return item;
+  });
+  for (let i = 1; i < normalized.length; i++) {
+    if (!(compareBatchEntries(normalized[i - 1], normalized[i]) < 0))
+      throw new Error("batch entries must be strictly sorted and unique");
+  }
+  return normalized;
+}
+export function contractBatchPayload(batch) {
+  const scope = validateBatchScope(batch.scope);
+  const permissions = validateBatchPermissions(batch.permissions);
+  const entries = batch.entries.map((entry) => {
+    const item = { repo: entry.repo, ticket: entry.ticket, hash: entry.hash };
+    if (entry.mergeGrant === true) item.mergeGrant = true;
+    if (Array.isArray(entry.plannerTests))
+      item.plannerTests = entry.plannerTests;
+    return item;
+  });
+  return `${CONTRACT_BATCH_PREFIX}\n${canonicalContract({
+    kind: "contract-batch",
+    scope,
+    permissions,
+    entries,
+    approvedAt: batch.approvedAt,
+    exp: batch.exp,
+  })}`;
+}
+export function planRecordPayload(record) {
+  return `${PLAN_RECORD_PREFIX}\n${canonicalContract({
+    kind: "plan-record",
+    repo: record.repo,
+    ticket: record.ticket,
+    prevHash: record.prevHash,
+    hash: record.hash,
+    plannerTests: record.plannerTests,
+    issuedAt: record.issuedAt,
+    exp: record.exp,
+  })}`;
 }
 export function parseContractBlock(ticket, description, locked = LOCKED) {
   if (typeof description !== "string" || description.length > 2 * 1024 * 1024)

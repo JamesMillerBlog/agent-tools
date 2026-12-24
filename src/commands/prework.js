@@ -3,8 +3,28 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { failure, success } from "../lib/json.js";
 import { parseContract, TICKET } from "../lib/proof-contract.js";
+import {
+  CONTRACT_BATCH_PREFIX,
+  MAX_BATCH_CONTRACTS,
+  compareBatchEntries,
+  validateBatchScope,
+} from "../lib/contract-format.js";
+import {
+  MAX_CONTRACT_GRANT_LINE_BYTES,
+  estimateMaterializedGrantBytes,
+} from "../lib/contract-grant.js";
 import { contractAuthority } from "../lib/contract-authority.js";
 import { ALLOWED_REPOS } from "../lib/grant.js";
+export const MAX_BATCH_FRAGMENT_LENGTH = 160000;
+// Relay POST /grant rejects bodies > 16384 bytes (HTTP 413, relay/worker.js MAX_BODY_BYTES),
+// and parseContractBatchGrant / parseContractGrant reject lines > MAX_CONTRACT_GRANT_LINE_BYTES.
+// Reserve space inside the 16384-byte limit for:
+//   - WebAuthn assertion fields in the signed batch line (credId, authenticatorData, clientDataJSON, signature)
+//   - JSON request wrapper `{"line":"..."}` (~12 bytes)
+//   - Actual worst-case materialized per-entry sdlc-contract-grant-v1 line (which duplicates
+//     each entry's plannerTests at top level alongside batchEntries and adds batchHash/batchScope/mergeGrant).
+export const MAX_BATCH_GRANT_BODY_BYTES = MAX_CONTRACT_GRANT_LINE_BYTES;
+const ESTIMATED_ASSERTION_OVERHEAD_BYTES = 1024;
 const exec = promisify(execFile);
 async function input(path) {
   if (path !== "-") {
@@ -36,7 +56,361 @@ async function openPage(url) {
     );
   });
 }
+function parseTicketExport(exported, expectedTicket) {
+  let description = exported;
+  let ticket = expectedTicket;
+  if (typeof exported === "string" && exported.trimStart().startsWith("{")) {
+    let value;
+    try {
+      value = JSON.parse(exported);
+    } catch {
+      throw new Error("ticket export is invalid JSON");
+    }
+    if (value?.result?.meta?.partial === true || value?.meta?.partial === true)
+      throw new Error("ticket export is partial; fetch the full ticket before prework");
+    const issue = value?.result?.issue || value?.issue || value;
+    if (expectedTicket && issue.identifier !== expectedTicket)
+      throw new Error("ticket export identity differs");
+    if (!TICKET.test(issue.identifier ?? "") || typeof issue.description !== "string")
+      throw new Error("ticket export identity differs");
+    ticket = issue.identifier;
+    description = issue.description;
+  } else if (exported && typeof exported === "object") {
+    if (exported?.result?.meta?.partial === true || exported?.meta?.partial === true)
+      throw new Error("ticket export is partial; fetch the full ticket before prework");
+    const issue = exported?.result?.issue || exported?.issue || exported;
+    ticket = issue.identifier ?? issue.ticket ?? expectedTicket;
+    description = issue.description;
+    if (!TICKET.test(ticket ?? "") || typeof description !== "string")
+      throw new Error("ticket export identity differs");
+  }
+  return { ticket, description };
+}
+function batchFragment(payload) {
+  return `#${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+}
+function estimateSignedBatchBodyBytes(entries, scope, exp) {
+  const signedEntries = entries.map((item) => {
+    const entry = { repo: item.repo, ticket: item.ticket, hash: item.hash };
+    if (Array.isArray(item.plannerTests)) entry.plannerTests = item.plannerTests;
+    return entry;
+  });
+  const payload = {
+    kind: "contract-batch",
+    scope,
+    // At least one flag must be true for validateBatchPermissions; "false" is 1 byte longer
+    // than "true" in JSON, so one-true/two-false is worst-case for valid permissions.
+    permissions: {
+      approvePlans: true,
+      plannerAmendments: false,
+      mergeWhenReady: false,
+    },
+    entries: signedEntries,
+    approvedAt: exp,
+    exp,
+  };
+  const encodedLen = Buffer.from(JSON.stringify(payload)).toString("base64url").length;
+  const lineBytes = CONTRACT_BATCH_PREFIX.length + 1 + encodedLen;
+  const jsonWrapperBytes = 12; // {"line":"..."}
+  const batchBodyBytes =
+    lineBytes + jsonWrapperBytes + ESTIMATED_ASSERTION_OVERHEAD_BYTES;
+  const placeholderBatch = {
+    ...payload,
+    credId: "",
+    authenticatorData: "",
+    clientDataJSON: "",
+    signature: "",
+  };
+  let maxMaterializedBytes = 0;
+  for (const entry of signedEntries) {
+    const materializedBytes = estimateMaterializedGrantBytes(
+      placeholderBatch,
+      entry,
+      ESTIMATED_ASSERTION_OVERHEAD_BYTES,
+    );
+    if (materializedBytes > maxMaterializedBytes) {
+      maxMaterializedBytes = materializedBytes;
+    }
+  }
+  return Math.max(batchBodyBytes, maxMaterializedBytes);
+}
+export function buildBatchApprovalUrls(
+  items,
+  {
+    scope,
+    exp = new Date(Date.now() + 23 * 3600000).toISOString(),
+    maxFragmentChars = MAX_BATCH_FRAGMENT_LENGTH,
+    maxEntries = MAX_BATCH_CONTRACTS,
+    maxGrantBodyBytes = MAX_BATCH_GRANT_BODY_BYTES,
+  } = {},
+) {
+  if (!Array.isArray(items) || !items.length)
+    throw new Error("batch requires at least one contract");
+  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1)
+    throw new Error("invalid maxEntries");
+  if (!Number.isSafeInteger(maxFragmentChars) || maxFragmentChars < 1)
+    throw new Error("invalid maxFragmentChars");
+  const sorted = items
+    .map((item) => {
+      if (
+        !item ||
+        !ALLOWED_REPOS.includes(item.repo) ||
+        !TICKET.test(item.ticket ?? "") ||
+        !/^[a-f0-9]{64}$/.test(item.hash ?? "") ||
+        !item.contract ||
+        typeof item.contract !== "object"
+      )
+        throw new Error("invalid batch contract item");
+      const entry = {
+        repo: item.repo,
+        ticket: item.ticket,
+        hash: item.hash,
+        contract: item.contract,
+      };
+      if (Array.isArray(item.plannerTests))
+        entry.plannerTests = item.plannerTests;
+      return entry;
+    })
+    .sort(compareBatchEntries);
+  for (let i = 1; i < sorted.length; i++) {
+    if (compareBatchEntries(sorted[i - 1], sorted[i]) === 0)
+      throw new Error(`duplicate batch contract: ${sorted[i].repo} ${sorted[i].ticket}`);
+  }
+  const resolvedScope = validateBatchScope(
+    scope ?? {
+      kind: "tickets",
+      label: sorted
+        .map((e) => e.ticket)
+        .join(", ")
+        .slice(0, 256),
+    },
+  );
+  const chunks = [];
+  let current = [];
+  for (const item of sorted) {
+    const singleFrag = batchFragment({
+      kind: "contract-batch",
+      scope: resolvedScope,
+      exp,
+      entries: [item],
+    });
+    if (singleFrag.length > maxFragmentChars)
+      throw new Error(
+        `single contract ${item.ticket} exceeds fragment limit (${singleFrag.length} > ${maxFragmentChars})`,
+      );
+    const singleGrantBytes = estimateSignedBatchBodyBytes(
+      [item],
+      resolvedScope,
+      exp,
+    );
+    if (singleGrantBytes > maxGrantBodyBytes)
+      throw new Error(
+        `single contract ${item.ticket} exceeds signed grant body limit (${singleGrantBytes} > ${maxGrantBodyBytes})`,
+      );
+    const candidate = [...current, item];
+    const candidateFrag = batchFragment({
+      kind: "contract-batch",
+      scope: resolvedScope,
+      exp,
+      entries: candidate,
+    });
+    const candidateGrantBytes = estimateSignedBatchBodyBytes(
+      candidate,
+      resolvedScope,
+      exp,
+    );
+    if (
+      current.length > 0 &&
+      (candidate.length > maxEntries ||
+        candidateFrag.length > maxFragmentChars ||
+        candidateGrantBytes > maxGrantBodyBytes)
+    ) {
+      chunks.push(current);
+      current = [item];
+    } else {
+      current = candidate;
+    }
+  }
+  if (current.length) chunks.push(current);
+  const batchCount = chunks.length;
+  return chunks.map((entries, batchIndex) => {
+    const fragment = batchFragment({
+      kind: "contract-batch",
+      scope: resolvedScope,
+      exp,
+      entries,
+    });
+    return {
+      batchIndex,
+      batchCount,
+      scope: resolvedScope,
+      entries,
+      url: `https://grant.jamesmiller.blog/?kind=contract&mode=batch${fragment}`,
+      fragmentLength: fragment.length,
+    };
+  });
+}
+async function resolveRepo(repoArg, context) {
+  let repo = repoArg;
+  if (!repo) {
+    const { stdout } = await exec(
+      "git",
+      ["config", "--get", "remote.origin.url"],
+      { cwd: context.cwd, env: context.env, timeout: 5000 },
+    );
+    repo =
+      /^(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\s*$/.exec(
+        stdout,
+      )?.[1];
+  }
+  if (!ALLOWED_REPOS.includes(repo))
+    throw new Error("Select a supported repository with --repo");
+  return repo;
+}
+async function runBatch(rest, context, dependencies) {
+  const files = [];
+  let repoArg;
+  let manifestPath;
+  let scopeOpt = null;
+  let noOpen = false;
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i];
+    if (flag === "--no-open") {
+      noOpen = true;
+      continue;
+    }
+    const value = rest[++i];
+    if (!value)
+      return failure("Invalid prework batch options", 2);
+    if (flag === "--repo") {
+      if (repoArg) return failure("Invalid prework batch options", 2);
+      repoArg = value;
+    } else if (flag === "--file") {
+      files.push(value);
+    } else if (flag === "--manifest") {
+      if (manifestPath) return failure("Invalid prework batch options", 2);
+      manifestPath = value;
+    } else if (["--project", "--label", "--feature"].includes(flag)) {
+      if (scopeOpt) return failure("Only one of --project, --label, or --feature may be specified", 2);
+      scopeOpt = { kind: flag.slice(2), label: value };
+    } else {
+      return failure("Invalid prework batch options", 2);
+    }
+  }
+  if (!scopeOpt && !manifestPath && !files.length)
+    return failure(
+      "Usage: sdlc prework --batch [--repo owner/repo] [--file path|-]... [--manifest path|-] [--project name | --label name | --feature name] [--no-open]",
+      2,
+    );
+  try {
+    const read = dependencies.readInput || input;
+    const authCache = new Map();
+    const getAuthority = async (repo) => {
+      if (!authCache.has(repo)) {
+        authCache.set(repo, await (dependencies.authority || contractAuthority)(repo));
+      }
+      return authCache.get(repo);
+    };
+    const defaultRepo = repoArg
+      ? await resolveRepo(repoArg, context)
+      : scopeOpt || manifestPath || files.length
+        ? await resolveRepo(undefined, context).catch(() => null)
+        : null;
+    const rawItems = [];
+    if (scopeOpt) {
+      if (typeof dependencies.resolveScope !== "function")
+        throw new Error(
+          `--${scopeOpt.kind} requires a scope resolver, which is not available in this CLI build (only explicit --file and --manifest inputs are supported without network/credentials)`,
+        );
+      const resolved = await dependencies.resolveScope({
+        kind: scopeOpt.kind,
+        label: scopeOpt.label,
+        repo: defaultRepo,
+      });
+      if (!Array.isArray(resolved) || !resolved.length)
+        throw new Error("scope resolved to no tickets");
+      for (const entry of resolved) rawItems.push(entry);
+    }
+    if (manifestPath) {
+      const exported = await read(manifestPath);
+      let list;
+      try {
+        list = JSON.parse(exported);
+      } catch {
+        throw new Error("manifest is invalid JSON");
+      }
+      if (!Array.isArray(list) || !list.length)
+        throw new Error("manifest must be a non-empty JSON array");
+      for (const entry of list) rawItems.push(entry);
+    }
+    for (const filePath of files) {
+      const exported = await read(filePath);
+      rawItems.push(exported);
+    }
+    const items = [];
+    const seen = new Set();
+    for (const raw of rawItems) {
+      const { ticket, description } = parseTicketExport(raw);
+      const repo =
+        raw && typeof raw === "object" && typeof raw.repo === "string"
+          ? raw.repo
+          : defaultRepo;
+      if (!ALLOWED_REPOS.includes(repo))
+        throw new Error("Select a supported repository with --repo");
+      const key = `${repo}\0${ticket}`;
+      if (seen.has(key))
+        throw new Error(`duplicate batch contract: ${repo} ${ticket}`);
+      seen.add(key);
+      const authority = await getAuthority(repo);
+      const { contract, hash } = parseContract(ticket, description, authority.locked);
+      const item = { repo, ticket, hash, contract };
+      if (Array.isArray(contract.plannerTests))
+        item.plannerTests = contract.plannerTests;
+      items.push(item);
+    }
+    const scope = scopeOpt
+      ? validateBatchScope(scopeOpt)
+      : {
+          kind: "tickets",
+          label: [...items]
+            .sort(compareBatchEntries)
+            .map((e) => e.ticket)
+            .join(", ")
+            .slice(0, 256),
+        };
+    const nowMs = dependencies.now ? dependencies.now() : Date.now();
+    const exp = new Date(nowMs + 23 * 3600000).toISOString();
+    const batches = buildBatchApprovalUrls(items, { scope, exp });
+    const approvalUrls = batches.map((b) => b.url);
+    if (!context.json) {
+      context.stdout?.(
+        `Batch scope: ${scope.kind}=${scope.label} (${items.length} contract(s) across ${batches.length} batch URL(s))\n${approvalUrls.map((u, i) => `Batch ${i + 1}/${batches.length}: ${u}`).join("\n")}\n`,
+      );
+    }
+    if (!noOpen) {
+      for (const url of approvalUrls) {
+        await (dependencies.open || openPage)(url);
+      }
+    }
+    return success({
+      mode: "batch",
+      scope,
+      count: items.length,
+      batchCount: batches.length,
+      batches,
+      approvalUrls,
+      status: "approval requested; not yet approved",
+    });
+  } catch (error) {
+    return failure(
+      error instanceof Error ? error.message : "prework batch unavailable",
+    );
+  }
+}
 export async function run(args, context, dependencies = {}) {
+  if (args[0] === "--batch") {
+    return runBatch(args.slice(1), context, dependencies);
+  }
   const [ticket, ...rest] = args;
   const values = {};
   if (!TICKET.test(ticket ?? "") || rest.length % 2)

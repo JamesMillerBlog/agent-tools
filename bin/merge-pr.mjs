@@ -103,11 +103,22 @@ export function blockingReasons(pr, checks, requiredContexts = []) {
   return out;
 }
 
+// A native GitHub Actions job CheckRun carries a GitHub-generated job html_url
+// (/actions/runs/<runId>/job/<jobId>) and a GitHub-generated UUID external_id. A spoofed
+// POST /check-runs run has neither: its html_url is /runs/<checkRunId> and its external_id
+// is attacker-chosen, so accepting exactly these two shapes stays fail-closed (JAM-394).
+const NATIVE_JOB_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+\/job\/\d+$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isNativeActionsJobRun(run) {
+  return typeof run?.html_url === 'string' && NATIVE_JOB_URL_RE.test(run.html_url)
+    && typeof run?.external_id === 'string' && UUID_RE.test(run.external_id);
+}
+
 export function hasCompetingGrantRuns(runs, prNumber, head) {
   const expectedExternalId = `grant-valid:${prNumber}:${head}`;
   const actionsRuns = runs.filter(r => r.app?.id === ACTIONS_APP_ID && r.name === CONTEXT);
   for (const r of actionsRuns) {
-    if (r.external_id !== expectedExternalId) {
+    if (r.external_id !== expectedExternalId && !isNativeActionsJobRun(r)) {
       return `competing ${CONTEXT} run ${r.id} has unexpected external_id ${r.external_id ?? 'missing'}`;
     }
   }

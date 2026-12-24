@@ -35,7 +35,16 @@ describe('REQ-GVD-1: edited event duplicate-run guard without skipping/cancellin
     const selfGate = parseDocument(readFileSync(join(dir, '.github/workflows/self-gate.yml'), 'utf8')).toJS();
     expect(selfGate.concurrency['cancel-in-progress']).toContain("github.event.action == 'synchronize'");
     expect(selfGate.jobs.sdlc.if).toBeUndefined();
-    expect(selfGate.jobs['grant-valid']).toBeUndefined();
+    // JAM-394 dual-mode: before the native grant job lands, self-gate.yml must not define it;
+    // after landing it must be unconditional (never skipped on edited/reopened) and the
+    // concurrency policy must still only cancel on a brand-new head (synchronize, attempt 1).
+    const nativeGrantJob = selfGate.jobs['grant-valid'];
+    if (nativeGrantJob) {
+      expect(nativeGrantJob.name).toBe('sdlc / grant-valid');
+      expect(nativeGrantJob.if).toBeUndefined();
+    } else {
+      expect(selfGate.jobs['grant-valid']).toBeUndefined();
+    }
   });
 
   it('pr-artifacts.yml guards edited events so non-body edits are skipped and body edits check attest/Ticket/proof links', () => {

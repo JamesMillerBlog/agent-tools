@@ -21,3 +21,103 @@ jobs:
     with:
       test-command: 'npm ci && npm test'
       node-version: '22'
+
+  # Native producer of the required `sdlc / grant-valid` check (JAM-394). A real Actions job in the
+  # newest `sdlc` suite on every pull_request event, so the merge box never strands it in a
+  # superseded suite (JAM-387). Read-only: no checkout, no PR code execution, no Checks API write.
+  grant-valid:
+    name: sdlc / grant-valid
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    container:
+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:64060ded95b58e19d5d44275b70ce915793f6a3ff380cbc29bd7da2fb2ec6014'
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Verify current-head grant using live API
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import {
+            githubClient,
+            loadCredential,
+            paginated,
+            evaluatePasskeyGrant,
+            touchedExceptionPaths,
+            evaluateExceptionGrant,
+            checkContractGateEnrolled,
+            MAX_COMMENT_PAGES,
+            MAX_FILE_PAGES,
+            MAX_PR_FILES,
+          } from '/opt/agent-tools/bin/grant-valid.mjs';
+          import { classifyEnrollment } from '/opt/agent-tools/src/lib/contract-binding.js';
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const repo = process.env.GITHUB_REPOSITORY;
+          const kind = process.env.GITHUB_EVENT_NAME;
+          if (kind !== 'pull_request') throw new Error('Native grant job only runs on pull_request events');
+          if (!/^JamesMillerBlog\/(agent-tools|blog)$/.test(repo ?? '')) throw new Error('Unsupported repository');
+          const number = event.pull_request?.number;
+          const head = event.pull_request?.head?.sha;
+          if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid pull request number');
+          if (!/^[a-f0-9]{40}$/.test(head ?? '')) throw new Error('Invalid pull request head SHA');
+          const api = githubClient(process.env.GITHUB_TOKEN);
+          const root = `/repos/${repo}`;
+          const fail = message => { console.error(`PR ${number}: ${message}`); process.exit(1); };
+          // Live PR state first: the event payload alone can be superseded before this job starts.
+          const pr = await api(`${root}/pulls/${number}`);
+          if (pr.head?.sha !== head) fail(`event head ${head.slice(0, 7)} is superseded by live head ${String(pr.head?.sha ?? '').slice(0, 7)}`);
+          if (pr.state !== 'open' || pr.base?.ref !== 'main') fail('live PR is not open and targeting main');
+          // Trusted passkey credential from the default branch (never from PR content).
+          const loaded = await loadCredential(api, repo);
+          if (!loaded.credential) fail(`passkey grants unavailable: ${loaded.reason ?? 'credential missing'}`);
+          // Comment flood guard: fail closed when the comment scan cannot be exhaustive.
+          const comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
+          const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
+          const now = Date.now();
+          const result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now, { commentsTruncated });
+          if (!result.valid) fail(result.reason);
+          // 3000-file truncation guard: fail closed when the file list may be incomplete.
+          const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
+          if (files.length >= MAX_PR_FILES
+            || (Number.isInteger(pr.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES))) {
+            fail('fail closed: PR file list may be truncated at the 3000-file API limit');
+          }
+          const exceptionPaths = touchedExceptionPaths(files);
+          let exceptionVerdict = null;
+          if (exceptionPaths.length > 0) {
+            exceptionVerdict = evaluateExceptionGrant(pr, comments, loaded.credential, repo, exceptionPaths, now);
+            if (!exceptionVerdict.valid) fail(exceptionVerdict.reason);
+          }
+          const enrollment = classifyEnrollment(pr);
+          if (enrollment.enrolled) {
+            const contractGate = await checkContractGateEnrolled(api, root, head);
+            if (!contractGate.ok) fail(contractGate.reason);
+          }
+          // Ambiguity guard: the head must belong to exactly one open PR targeting main.
+          const open = await paginated(api, `${root}/pulls?state=open`);
+          if (open.filter(other => other.head?.sha === head).length !== 1) {
+            fail(`head ${head.slice(0, 7)} is not unambiguous across open PRs`);
+          }
+          // Race guard: re-read the live PR and fail closed if anything moved mid-validation.
+          const current = await api(`${root}/pulls/${number}`);
+          if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
+            fail('live PR changed mid-validation (head, state, or base ref)');
+          }
+          if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
+            fail('live PR changed mid-validation (changed_files count)');
+          }
+          // Expiry re-check immediately before reporting success (closes the mid-run expiry race).
+          if (result.grantExp && Date.parse(result.grantExp) <= Date.now()) fail(`passkey grant expired at ${result.grantExp}`);
+          if (exceptionVerdict && Date.parse(exceptionVerdict.grant?.exp ?? '') <= Date.now()) {
+            fail('exception grant expired mid-validation');
+          }
+          console.log(`PR ${number}: Current-head passkey grant valid`);
+          process.exit(0);
+          JS

@@ -1,0 +1,232 @@
+diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
+index 5bb458f..6486488 100644
+--- a/.github/workflows/grant-valid.yml
++++ b/.github/workflows/grant-valid.yml
+@@ -1,12 +1,13 @@
+-name: SDLC grant-valid
+-# Single producer of the required `sdlc / grant-valid` check run.
+-# Runs from the default branch with checks: write; never checks out or executes PR code.
++name: SDLC grant job recheck
++# Rerun-only companion for the native `sdlc / grant-valid` job in self-gate.yml (JAM-394).
++# Runs from the default branch. No PR checkout, no synthetic check producer, no checks: write;
++# it only requeues failed or cancelled native grant jobs after a grant or contract gate lands.
+ on:
+   issue_comment:
+     types: [created, edited, deleted]
+   workflow_run:
+-    workflows: ['sdlc']
+-    types: [requested, completed]
++    workflows: ['sdlc', 'SDLC contract gate']
++    types: [completed]
+   schedule:
+     - cron: '*/5 * * * *'
+   workflow_dispatch:
+@@ -14,10 +15,16 @@ permissions:
+   contents: read
+   packages: read
+   pull-requests: read
+-  checks: write
++  actions: write
+ concurrency:
++  # GitHub keeps ONE pending run per group and cancels the rest, so a single shared group lost 6 of
++  # a batch of 8 grant comments. A grant comment gets its own slot per PR; the comment body is only
++  # compared by contains() here, never interpolated into a script. Other comments get a private
++  # group so their (skipped) runs cannot supersede a pending grant rerun. Sweeps (schedule, dispatch,
++  # workflow_run) share one slot: each sweep re-reads every open PR, so a superseded pending sweep
++  # loses nothing, and no comment run can ever occupy or starve it.
+   group: >-
+-    sdlc-grant-valid-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-grant-exception-v1 ') || (github.event.action == 'edited' && (contains(github.event.changes.body.from, 'sdlc-grant-v2 ') || contains(github.event.changes.body.from, 'sdlc-grant-exception-v1 ')))))
++    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-grant-exception-v1 ') || (github.event.action == 'edited' && (contains(github.event.changes.body.from, 'sdlc-grant-v2 ') || contains(github.event.changes.body.from, 'sdlc-grant-exception-v1 ')))))
+     && format('pr-{0}', github.event.issue.number)
+     || (github.event_name == 'issue_comment' && format('skip-{0}', github.run_id))
+     || 'sweep' }}
+@@ -36,43 +43,63 @@ jobs:
+         username: ${{ github.actor }}
+         password: ${{ secrets.GITHUB_TOKEN }}
+     steps:
+-      - name: Evaluate and publish sdlc / grant-valid check runs
++      - name: Rerun only the latest failed or cancelled native grant job
+         env:
+           GITHUB_TOKEN: ${{ github.token }}
+-          GRANT_MODE: passkey
+         run: |
+           node --input-type=module <<'JS'
+           import { readFileSync } from 'node:fs';
+-          import { githubClient, paginated, loadCredential, checkPullRequest } from '/opt/agent-tools/bin/grant-valid.mjs';
++          import { githubClient, paginated } from '/opt/agent-tools/bin/grant-valid.mjs';
+           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+           const repo = process.env.GITHUB_REPOSITORY;
+           if (!/^JamesMillerBlog\/(agent-tools|blog)$/.test(repo ?? '')) throw new Error('Unsupported repository');
+           const kind = process.env.GITHUB_EVENT_NAME;
+           if (!['issue_comment', 'workflow_run', 'schedule', 'workflow_dispatch'].includes(kind)) {
+-            throw new Error('Unsupported grant-valid event');
++            throw new Error('Unsupported grant job recheck event');
+           }
+-          if (kind === 'issue_comment' && !event.issue?.pull_request) process.exit(0);
+-          if (kind === 'workflow_run' && event.workflow_run?.run_attempt !== 1) process.exit(0);
++          if ((kind === 'issue_comment' && !event.issue?.pull_request) ||
++              (kind === 'workflow_run' && event.workflow_run?.run_attempt !== 1)) process.exit(0);
+           const api = githubClient(process.env.GITHUB_TOKEN);
+           const root = `/repos/${repo}`;
+-          const cache = new Map();
+-          const credentialLoader = (a, r) => {
+-            if (!cache.has(r)) cache.set(r, loadCredential(a, r).catch(e => { cache.delete(r); throw e; }));
+-            return cache.get(r);
+-          };
++          const workflow = repo.endsWith('/agent-tools') ? 'self-gate.yml' : 'sdlc.yml';
+           const prs = kind === 'issue_comment'
+             ? [await api(`${root}/pulls/${event.issue.number}`)]
+             : await paginated(api, `${root}/pulls?state=open&base=main`);
++          // One bad PR must not hide the rest of the sweep: remember the first error, keep going, fail at the end.
++          const done = new Set();
+           let failure;
+           for (const pr of prs) {
+             try {
+-              if (pr.state !== 'open' || pr.base?.ref !== 'main') continue;
+-              const result = await checkPullRequest(api, repo, pr.number, {
+-                mode: 'passkey',
+-                credentialLoader,
+-                evalId: process.env.GITHUB_RUN_ID ?? 'local',
+-              });
+-              console.log(JSON.stringify({ pr: pr.number, ...result }));
++              const head = pr.head?.sha;
++              if (pr.state !== 'open' || pr.base?.ref !== 'main' || !/^[a-f0-9]{40}$/.test(head ?? '')) continue;
++              // Select by the PR head SHA. The pull_requests array on workflow run objects is empty on many
++              // runs (PRs 63 and 64), so it is neither required nor consulted.
++              const candidates = await api(`${root}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=100`);
++              const run = (candidates.workflow_runs ?? [])
++                .filter(item => item.event === 'pull_request' && item.head_sha === head &&
++                  item.path === `.github/workflows/${workflow}`)
++                .sort((a, b) => b.id - a.id)[0];
++              // A comment can race the initial run. Never cancel or start a duplicate;
++              // workflow_run on first completion and the schedule recover that race.
++              if (!run || run.status !== 'completed') continue;
++              const jobs = await paginated(async path => (await api(path)).jobs,
++                `${root}/actions/runs/${run.id}/jobs?filter=latest`);
++              const grants = jobs.filter(job => job.name === 'sdlc / grant-valid');
++              // Legacy PR heads may predate admin landing; do not block other PRs.
++              if (grants.length === 0) continue;
++              if (grants.length !== 1) throw new Error('Expected exactly one native grant job');
++              const job = grants[0];
++              if (!Number.isSafeInteger(job.id)) throw new Error('Invalid native grant job ID');
++              if (job.status !== 'completed') continue;
++              // Never reset a successful required check to in_progress, even for comments.
++              // Expiry is revalidated by the next real pull_request run, not this retry loop.
++              if (!['failure', 'cancelled'].includes(job.conclusion)) continue;
++              if (done.has(job.id)) continue;
++              const current = await api(`${root}/pulls/${pr.number}`);
++              if (current.state !== 'open' || current.base?.ref !== 'main' || current.head?.sha !== head) continue;
++              await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');
++              done.add(job.id);
++              console.log(`Requested grant job rerun for PR ${pr.number}`);
+             } catch (error) {
+               console.error(`PR ${pr.number}: ${error.message}`);
+               failure ??= error;
+diff --git a/.github/workflows/self-gate.yml b/.github/workflows/self-gate.yml
+index 6e22e60..cf0de55 100644
+--- a/.github/workflows/self-gate.yml
++++ b/.github/workflows/self-gate.yml
+@@ -21,3 +21,103 @@ jobs:
+     with:
+       test-command: 'npm ci && npm test'
+       node-version: '22'
++
++  # Native producer of the required `sdlc / grant-valid` check (JAM-394). A real Actions job in the
++  # newest `sdlc` suite on every pull_request event, so the merge box never strands it in a
++  # superseded suite (JAM-387). Read-only: no checkout, no PR code execution, no Checks API write.
++  grant-valid:
++    name: sdlc / grant-valid
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    permissions:
++      contents: read
++      packages: read
++      pull-requests: read
++    container:
++      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:64060ded95b58e19d5d44275b70ce915793f6a3ff380cbc29bd7da2fb2ec6014'
++      credentials:
++        username: ${{ github.actor }}
++        password: ${{ secrets.GITHUB_TOKEN }}
++    steps:
++      - name: Verify current-head grant using live API
++        env:
++          GITHUB_TOKEN: ${{ github.token }}
++        run: |
++          node --input-type=module <<'JS'
++          import { readFileSync } from 'node:fs';
++          import {
++            githubClient,
++            loadCredential,
++            paginated,
++            evaluatePasskeyGrant,
++            touchedExceptionPaths,
++            evaluateExceptionGrant,
++            checkContractGateEnrolled,
++            MAX_COMMENT_PAGES,
++            MAX_FILE_PAGES,
++            MAX_PR_FILES,
++          } from '/opt/agent-tools/bin/grant-valid.mjs';
++          import { classifyEnrollment } from '/opt/agent-tools/src/lib/contract-binding.js';
++          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
++          const repo = process.env.GITHUB_REPOSITORY;
++          const kind = process.env.GITHUB_EVENT_NAME;
++          if (kind !== 'pull_request') throw new Error('Native grant job only runs on pull_request events');
++          if (!/^JamesMillerBlog\/(agent-tools|blog)$/.test(repo ?? '')) throw new Error('Unsupported repository');
++          const number = event.pull_request?.number;
++          const head = event.pull_request?.head?.sha;
++          if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid pull request number');
++          if (!/^[a-f0-9]{40}$/.test(head ?? '')) throw new Error('Invalid pull request head SHA');
++          const api = githubClient(process.env.GITHUB_TOKEN);
++          const root = `/repos/${repo}`;
++          const fail = message => { console.error(`PR ${number}: ${message}`); process.exit(1); };
++          // Live PR state first: the event payload alone can be superseded before this job starts.
++          const pr = await api(`${root}/pulls/${number}`);
++          if (pr.head?.sha !== head) fail(`event head ${head.slice(0, 7)} is superseded by live head ${String(pr.head?.sha ?? '').slice(0, 7)}`);
++          if (pr.state !== 'open' || pr.base?.ref !== 'main') fail('live PR is not open and targeting main');
++          // Trusted passkey credential from the default branch (never from PR content).
++          const loaded = await loadCredential(api, repo);
++          if (!loaded.credential) fail(`passkey grants unavailable: ${loaded.reason ?? 'credential missing'}`);
++          // Comment flood guard: fail closed when the comment scan cannot be exhaustive.
++          const comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
++          const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
++          const now = Date.now();
++          const result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now, { commentsTruncated });
++          if (!result.valid) fail(result.reason);
++          // 3000-file truncation guard: fail closed when the file list may be incomplete.
++          const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
++          if (files.length >= MAX_PR_FILES
++            || (Number.isInteger(pr.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES))) {
++            fail('fail closed: PR file list may be truncated at the 3000-file API limit');
++          }
++          const exceptionPaths = touchedExceptionPaths(files);
++          let exceptionVerdict = null;
++          if (exceptionPaths.length > 0) {
++            exceptionVerdict = evaluateExceptionGrant(pr, comments, loaded.credential, repo, exceptionPaths, now);
++            if (!exceptionVerdict.valid) fail(exceptionVerdict.reason);
++          }
++          const enrollment = classifyEnrollment(pr);
++          if (enrollment.enrolled) {
++            const contractGate = await checkContractGateEnrolled(api, root, head);
++            if (!contractGate.ok) fail(contractGate.reason);
++          }
++          // Ambiguity guard: the head must belong to exactly one open PR targeting main.
++          const open = await paginated(api, `${root}/pulls?state=open`);
++          if (open.filter(other => other.head?.sha === head).length !== 1) {
++            fail(`head ${head.slice(0, 7)} is not unambiguous across open PRs`);
++          }
++          // Race guard: re-read the live PR and fail closed if anything moved mid-validation.
++          const current = await api(`${root}/pulls/${number}`);
++          if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
++            fail('live PR changed mid-validation (head, state, or base ref)');
++          }
++          if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
++            fail('live PR changed mid-validation (changed_files count)');
++          }
++          // Expiry re-check immediately before reporting success (closes the mid-run expiry race).
++          if (result.grantExp && Date.parse(result.grantExp) <= Date.now()) fail(`passkey grant expired at ${result.grantExp}`);
++          if (exceptionVerdict && Date.parse(exceptionVerdict.grant?.exp ?? '') <= Date.now()) {
++            fail('exception grant expired mid-validation');
++          }
++          console.log(`PR ${number}: Current-head passkey grant valid`);
++          process.exit(0);
++          JS

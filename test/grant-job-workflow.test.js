@@ -182,7 +182,13 @@ function assertContracts(repo, all, allowedImages = [image], rawByName = {}) {
   const refresh = all['grant-valid.yml'];
   expect(Object.keys(refresh.on).sort()).toEqual(['issue_comment', 'schedule', 'workflow_dispatch', 'workflow_run']);
   expect(refresh.on.issue_comment.types).toEqual(['created', 'edited', 'deleted']);
-  expect(refresh.on.workflow_run).toEqual({ workflows: ['sdlc'], types: ['completed'] });
+  // JAM-394 dual-mode: the JAM-366-era fixtures trigger workflow_run on ['sdlc'] only; once the
+  // native grant job has landed, the live workflow also retriggers on 'SDLC contract gate' so an
+  // enrolled PR reruns its failed grant job as soon as contract-gate-enrolled completes.
+  expect(
+    [{ workflows: ['sdlc'], types: ['completed'] }, { workflows: ['sdlc', 'SDLC contract gate'], types: ['completed'] }],
+    `${repo} grant-valid.yml workflow_run trigger`,
+  ).toContainEqual(refresh.on.workflow_run);
   expect(refresh.on.schedule).toEqual([{ cron: '*/5 * * * *' }]);
   expect(refresh.permissions).toEqual({ contents: 'read', packages: 'read', 'pull-requests': 'read', actions: 'write' });
   expect(allowedImages).toContain(refresh.jobs.recheck.container.image);

@@ -8,6 +8,7 @@ import { checkProofLayout } from "./proof-layout.js";
 import { verifyRecord } from "./proof-record.js";
 import { readAtCommit } from "./protected.js";
 import { downloadRecord } from "./proof-transport.js";
+import { createReceiptResolver } from "./proof-receipt.js";
 
 const NAME = "proof-layout";
 /** Proof URLs of the one managed block; none when absent or "None supplied". Coverage of
@@ -31,7 +32,7 @@ const countLines = (text) => (text.match(/\n/g)?.length ?? 0) + (text && !text.e
 
 /**
  * @param {{cwd:string, env:NodeJS.ProcessEnv}} context
- * @param {{download?:(url:string, repo:string)=>Promise<any>, fileLines?:(path:string)=>Promise<number|null>, anchor?:()=>Promise<string>, now?:()=>number}} [dependencies]
+ * @param {{download?:(url:string, repo:string)=>Promise<any>, fileLines?:(path:string)=>Promise<number|null>, anchor?:()=>Promise<string>, now?:()=>number, resolveReceiptAt?:(record:any)=>Promise<number|undefined>, fetcher?:typeof fetch, extractZipJson?:(zipBytes:Buffer)=>Promise<any>|any}} [dependencies]
  * @returns {Promise<{name:string, status:string, message:string}>}
  */
 export async function proofLayoutCheck(context, dependencies = {}) {
@@ -49,6 +50,17 @@ export async function proofLayoutCheck(context, dependencies = {}) {
     const download = dependencies.download ?? downloadRecord;
     const anchor = await (dependencies.anchor ?? loadAnchor)();
     const at = (dependencies.now ?? Date.now)();
+    const resolveReceipt =
+      dependencies.resolveReceiptAt ??
+      createReceiptResolver(
+        {
+          repo,
+          head,
+          token: context.env.GH_TOKEN || context.env.GITHUB_TOKEN || "",
+          apiUrl: context.env.GITHUB_API_URL || "https://api.github.com",
+        },
+        { fetch: dependencies.fetcher, extractZipJson: dependencies.extractZipJson },
+      );
     const records = [];
     const problems = [];
     for (const url of urls) {
@@ -61,7 +73,14 @@ export async function proofLayoutCheck(context, dependencies = {}) {
       }
       // Machine records only; arbitrary legacy attachments are supplementary and not judged here.
       if (record?.v !== 1 || !record?.requirement) continue;
-      const verdict = verifyRecord(record, { anchor, at, repo, head });
+      const receiptAt = await resolveReceipt(record);
+      const verdict = verifyRecord(record, {
+        anchor,
+        at,
+        ...(receiptAt !== undefined ? { receiptAt } : {}),
+        repo,
+        head,
+      });
       if (!verdict.ok) problems.push(`${record.requirement?.id ?? "record"}: ${verdict.message}`);
       records.push({ record, url });
     }

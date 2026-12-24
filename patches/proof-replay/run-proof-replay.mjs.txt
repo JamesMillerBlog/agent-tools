@@ -6,7 +6,7 @@
 // and no secrets.
 import { lstat, readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { parseRecord } from "../../src/lib/proof-record.js";
+import { parseRecord, recordId } from "../../src/lib/proof-record.js";
 import { loadAnchor } from "../../src/lib/attest.js";
 import { replayRecords } from "../../src/lib/proof-replay-runner.js";
 
@@ -37,7 +37,7 @@ if (!headDir || !outDir || !image || !recordsDir) {
 await mkdir(outDir, { recursive: true });
 const records = [];
 for (const name of (await readdir(recordsDir)).sort()) {
-  if (!name.endsWith(".json")) continue;
+  if (name.startsWith(".") || !name.endsWith(".json")) continue;
   const fullPath = join(recordsDir, name);
   const info = await lstat(fullPath);
   if (!info.isFile()) continue;
@@ -48,22 +48,47 @@ if (records.length === 0) {
   process.exit(1);
 }
 
+// Optional trusted sidecar written by proof-replay.yml's prepare step (never a CLI flag).
+const receiptsMap = new Map();
+try {
+  const sidecarPath = join(recordsDir, ".receipts.json");
+  const info = await lstat(sidecarPath);
+  if (info.isFile()) {
+    const raw = JSON.parse(await readFile(sidecarPath, "utf8"));
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw)) {
+        if (/^[a-f0-9]{64}$/.test(k) && Number.isSafeInteger(v) && v > 0) {
+          receiptsMap.set(k, v);
+        }
+      }
+    }
+  }
+} catch {
+  // Missing or unreadable sidecar falls back to live-clock verification (fail closed after expiry).
+}
+
 const anchor = await loadAnchor();
 // No runCommand injected: replayRecords always executes inside the hardened docker container.
-const summary = await replayRecords(records, {
-  anchor,
-  at: Date.now(),
-  repo,
-  head,
-  base,
-  image,
-  contractHash,
-  headDir,
-  baseDir,
-  outDir,
-  replayUrl,
-  workflowRunId: process.env.GITHUB_RUN_ID,
-});
+const summary = await replayRecords(
+  records,
+  {
+    anchor,
+    at: Date.now(),
+    repo,
+    head,
+    base,
+    image,
+    contractHash,
+    headDir,
+    baseDir,
+    outDir,
+    replayUrl,
+    workflowRunId: process.env.GITHUB_RUN_ID,
+  },
+  {
+    resolveReceiptAt: async (rec) => receiptsMap.get(recordId(rec)),
+  },
+);
 
 await writeFile(
   join(outDir, "replay-manifest.json"),

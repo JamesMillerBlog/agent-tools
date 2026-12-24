@@ -208,8 +208,30 @@ export function extractPrTicket(pr, options) {
 }
 
 /** Production proof transport & verification adapters for the base-branch contract gate.
- * @param {string} prBody */
-export function productionContractProofAdapters(prBody) {
+ * @param {string} prBody
+ * @param {{token?:string, apiUrl?:string, fetcher?:typeof fetch, extractZipJson?:(zipBytes:Buffer)=>Promise<any>|any, resolveReceiptAt?:(record:any)=>Promise<number|undefined>, now?:()=>number, anchor?:()=>Promise<string>}} [options] */
+export function productionContractProofAdapters(prBody, options = {}) {
+  /** @type {Map<string, (record:any)=>Promise<number|undefined>>} */
+  const resolvers = new Map();
+  const getResolver = async (/** @type {string} */ repo, /** @type {string} */ head) => {
+    if (options.resolveReceiptAt) return options.resolveReceiptAt;
+    const key = `${repo}@${head}`;
+    let resolver = resolvers.get(key);
+    if (!resolver) {
+      const { createReceiptResolver } = await import("./proof-receipt.js");
+      resolver = createReceiptResolver(
+        {
+          repo,
+          head,
+          token: options.token ?? "",
+          apiUrl: options.apiUrl ?? "https://api.github.com",
+        },
+        { fetch: options.fetcher, extractZipJson: options.extractZipJson },
+      );
+      resolvers.set(key, resolver);
+    }
+    return resolver;
+  };
   return {
     loadProofs: async (/** @type {{repo:string}} */ { repo }) => {
       const { parseProofMetadata } = await import("./proof-gate.js");
@@ -224,10 +246,13 @@ export function productionContractProofAdapters(prBody) {
     ) => {
       const { loadAnchor } = await import("./attest.js");
       const { verifyRecord } = await import("./proof-record.js");
-      const anchor = await loadAnchor();
+      const anchor = await (options.anchor ?? loadAnchor)();
+      const resolveReceipt = await getResolver(expected.repo, expected.head);
+      const receiptAt = await resolveReceipt(record);
       return verifyRecord(record, {
         anchor,
-        at: Date.now(),
+        at: (options.now ?? Date.now)(),
+        ...(receiptAt !== undefined ? { receiptAt } : {}),
         repo: expected.repo,
         head: expected.head,
       });
@@ -239,7 +264,7 @@ export function productionContractProofAdapters(prBody) {
  * Uses LINEAR_READ_KEY from environment "proofs" and GH_TOKEN (read-only) for GitHub API.
  * Never checks out or executes PR head code.
  * @param {{env:NodeJS.ProcessEnv}} context
- * @param {{readFile?:typeof import('node:fs/promises').readFile, api?:any, fetcher?:typeof fetch, readLinear?:any, loadProofs?:any, verifyRecord?:any, diffEntries?:any[], now?:number}} [deps] */
+ * @param {{readFile?:typeof import('node:fs/promises').readFile, api?:any, fetcher?:typeof fetch, extractZipJson?:(zipBytes:Buffer)=>Promise<any>|any, resolveReceiptAt?:(record:any)=>Promise<number|undefined>, anchor?:()=>Promise<string>, readLinear?:any, loadProofs?:any, verifyRecord?:any, diffEntries?:any[], now?:number}} [deps] */
 export async function runContractGate(context, deps = {}) {
   const { readFile } = await import("node:fs/promises");
   const reader = deps.readFile || readFile;
@@ -369,7 +394,15 @@ export async function runContractGate(context, deps = {}) {
   } catch {
     testWorkflowText = "";
   }
-  const adapters = productionContractProofAdapters(live.body || "");
+  const adapters = productionContractProofAdapters(live.body || "", {
+    token: context.env.GH_TOKEN || "",
+    apiUrl: context.env.GITHUB_API_URL || "https://api.github.com",
+    fetcher: deps.fetcher,
+    extractZipJson: deps.extractZipJson,
+    resolveReceiptAt: deps.resolveReceiptAt,
+    now: deps.now !== undefined ? () => deps.now : undefined,
+    anchor: deps.anchor,
+  });
   const evaluated = await evaluateContractGate(
     {
       repo,

@@ -12,6 +12,7 @@ import { trustedDiff } from "./proof-gate.js";
 import { validateContext } from "./proof-runtime.js";
 import { replayInSandbox } from "./proof-replay.js";
 import { resolveMainFailure } from "./proof-baseline.js";
+import { createReceiptResolver } from "./proof-receipt.js";
 
 /** Trusted-base enrollment shared by host recipe provisioner and gate.
  * Never read PR checkout configuration. No activation fallback or env requirement override.
@@ -107,16 +108,15 @@ export async function downloadRecord(url, repo) {
  }
  return parseRecord(Buffer.concat(chunks));
 }
-/** @param {any} context @param {any} pr @param {any} metadata */
-export async function productionDependencies(context, pr, metadata) {
+/** @param {any} context @param {any} pr @param {any} metadata
+ * @param {{readTrustedBase?:(path:string)=>Promise<string>, trustedDiff?:(context:any, base:string, head:string)=>Promise<any[]>, loadAnchor?:()=>Promise<string>, resolveReceiptAt?:(record:any)=>Promise<number|undefined>, fetcher?:typeof fetch, extractZipJson?:(zipBytes:Buffer)=>Promise<any>|any, now?:()=>number}} [deps] */
+export async function productionDependencies(context, pr, metadata, deps = {}) {
  // Runtime digest comes from reviewed workflow and trusted base pin, NOT baked image.lock
  // (an image cannot embed its own content digest without self-reference).
- const lock = await readAtCommit(
-  context.cwd,
-  context.env,
-  pr.base.sha,
-  "image.lock",
- );
+ const readTrustedBase =
+  deps.readTrustedBase ??
+  ((/** @type {string} */ path) => readAtCommit(context.cwd, context.env, pr.base.sha, path));
+ const lock = await readTrustedBase("image.lock");
  const image = /^digest:\s*(sha256:[a-f0-9]{64})\s*$/m.exec(lock)?.[1];
  if (!image || context.env.SDLC_PROOF_IMAGE !== image)
   throw new Error("approved runtime image mismatch");
@@ -127,9 +127,21 @@ export async function productionDependencies(context, pr, metadata) {
   metadata.ticket,
   repo,
   image,
+  readTrustedBase,
  );
- const entries = await trustedDiff(context, pr.base.sha, pr.head.sha);
- const anchor = await loadAnchor();
+ const entries = await (deps.trustedDiff ?? trustedDiff)(context, pr.base.sha, pr.head.sha);
+ const anchor = await (deps.loadAnchor ?? loadAnchor)();
+ const resolveReceipt =
+  deps.resolveReceiptAt ??
+  createReceiptResolver(
+   {
+    repo,
+    head: pr.head.sha,
+    token: context.env.GH_TOKEN || context.env.GITHUB_TOKEN || "",
+    apiUrl: context.env.GITHUB_API_URL || "https://api.github.com",
+   },
+   { fetch: deps.fetcher, extractZipJson: deps.extractZipJson },
+  );
  const input = {
   metadata,
   requirements: identity.requirements,
@@ -149,14 +161,17 @@ export async function productionDependencies(context, pr, metadata) {
  const adapters = {
   loadRecords: async (/** @type {string[]} */ urls) =>
    Promise.all(urls.map((url) => downloadRecord(url, repo))),
-  verifyRecord: async (/** @type {any} */ record) =>
-   verifyRecord(record, {
+  verifyRecord: async (/** @type {any} */ record) => {
+   const receiptAt = await resolveReceipt(record);
+   return verifyRecord(record, {
     anchor,
-    at: Date.now(),
+    at: (deps.now ?? Date.now)(),
+    ...(receiptAt !== undefined ? { receiptAt } : {}),
     repo,
     head: pr.head.sha,
     image,
-   }),
+   });
+  },
   replay: async (/** @type {any} */ record) =>
    replayInSandbox(record, {
     cwd: context.cwd,

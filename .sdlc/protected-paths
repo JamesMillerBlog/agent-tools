@@ -9,6 +9,7 @@ patches/cp2b/**
 src/commands/ci.js
 src/lib/protected.js
 src/lib/attest.js
+src/lib/plan-record.js
 rules/attest-ca.pub
 image.lock
 patches/cp5/**

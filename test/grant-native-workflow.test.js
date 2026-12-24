@@ -177,7 +177,6 @@ describe('REQ-GNATIVE-2: rerun-only grant-valid.yml', () => {
     expect(groupExpr).toContain('github.event.issue.number');
     expect(jobIf).toContain('run_attempt == 1');
     expect(jobIf).toContain('sdlc-grant-v2 ');
-    expect(jobIf).toContain('sdlc-grant-exception-v1 ');
 
     const mkComment = (number, body, action = 'created', from = '', run_id = 100 + number, pr = {}) => ({
       event_name: 'issue_comment',
@@ -188,13 +187,11 @@ describe('REQ-GNATIVE-2: rerun-only grant-valid.yml', () => {
     // Distinct PRs get distinct concurrency groups
     const g1 = evalExpr(groupExpr, mkComment(10, '<!-- sdlc-grant-v2 abc -->'));
     const g2 = evalExpr(groupExpr, mkComment(11, '<!-- sdlc-grant-v2 def -->'));
-    const gExc = evalExpr(groupExpr, mkComment(12, '<!-- sdlc-grant-exception-v1 xyz -->'));
     const gSkip = evalExpr(groupExpr, mkComment(10, 'ordinary comment', 'created', '', 999));
     const gSweep = evalExpr(groupExpr, { event_name: 'schedule', run_id: 500, event: {} });
 
-    expect(new Set([g1, g2, gExc, gSkip, gSweep]).size).toBe(5);
+    expect(new Set([g1, g2, gSkip, gSweep]).size).toBe(4);
     expect(evalCond(jobIf, mkComment(10, '<!-- sdlc-grant-v2 abc -->'))).toBe(true);
-    expect(evalCond(jobIf, mkComment(10, '<!-- sdlc-grant-exception-v1 xyz -->'))).toBe(true);
     expect(evalCond(jobIf, mkComment(10, 'removed', 'edited', '<!-- sdlc-grant-v2 abc -->'))).toBe(true);
     expect(evalCond(jobIf, mkComment(10, 'ordinary comment'))).toBe(false);
     expect(evalCond(jobIf, mkComment(10, '<!-- sdlc-grant-v2 abc -->', 'created', '', 101, null))).toBe(false);

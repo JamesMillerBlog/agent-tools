@@ -1,21 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, sign } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { parseDocument } from 'yaml';
-import { makeAuthenticator, b64u, sha256 } from './fixtures/soft-authenticator.js';
+import { makeAuthenticator } from './fixtures/soft-authenticator.js';
 import { encodeGrant } from '../src/lib/grant.js';
 import {
   paginated,
   evaluatePasskeyGrant,
-  touchedExceptionPaths,
-  evaluateExceptionGrant,
   checkContractGateEnrolled,
-  exceptionGrantChallenge,
-  EXCEPTION_GRANT_PREFIX,
   MAX_COMMENT_PAGES,
   MAX_FILE_PAGES,
   MAX_PR_FILES,
@@ -26,6 +21,7 @@ const REPO_ROOT = resolve(import.meta.dirname, '..');
 const PATCH_DIR = join(REPO_ROOT, 'patches/grant-native');
 const WORKFLOW_PATCH = join(PATCH_DIR, 'agent-tools-workflows.patch');
 const MERGE_PR_PATCH = join(PATCH_DIR, 'bin-merge-pr.patch');
+const REVERT_EXC_PATCH = join(REPO_ROOT, 'patches/revert-exception-grant/agent-tools.patch');
 
 const REPO = 'JamesMillerBlog/agent-tools';
 const HEAD = 'a'.repeat(40);
@@ -51,21 +47,32 @@ function parseYamlFile(path) {
 
 function getPatchedWorkflowRoot() {
   if (cachedWfDir) return cachedWfDir;
+  const liveSelfText = readFileSync(join(REPO_ROOT, '.github/workflows/self-gate.yml'), 'utf8');
   const liveSelf = parseYamlFile(join(REPO_ROOT, '.github/workflows/self-gate.yml'));
   const liveGrant = parseYamlFile(join(REPO_ROOT, '.github/workflows/grant-valid.yml'));
-  const alreadyLanded = Boolean(liveSelf?.jobs?.['grant-valid']) && liveGrant?.permissions?.checks !== 'write';
+  const alreadyLanded = Boolean(liveSelf?.jobs?.['grant-valid'])
+    && liveGrant?.permissions?.checks !== 'write'
+    && !liveSelfText.includes('evaluateExceptionGrant');
   if (alreadyLanded) {
     cachedWfDir = REPO_ROOT;
     return cachedWfDir;
   }
-  if (!existsSync(WORKFLOW_PATCH)) {
-    throw new Error(`Missing required admin workflow patch: ${WORKFLOW_PATCH}`);
-  }
   const dir = mkdtempSync(join(tmpdir(), 'grant-native-logic-wf-'));
   cleanups.push(dir);
-  cpSync(join(REPO_ROOT, '.github'), join(dir, '.github'), { recursive: true });
+  for (const d of ['bin', 'src', 'rules', '.github', '.sdlc']) {
+    if (existsSync(join(REPO_ROOT, d))) cpSync(join(REPO_ROOT, d), join(dir, d), { recursive: true });
+  }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
   execFileSync('git', ['init', '-q'], { cwd: dir });
-  execFileSync('git', ['apply', WORKFLOW_PATCH], { cwd: dir });
+  if (!liveSelf?.jobs?.['grant-valid']) {
+    if (!existsSync(WORKFLOW_PATCH)) {
+      throw new Error(`Missing required admin workflow patch: ${WORKFLOW_PATCH}`);
+    }
+    execFileSync('git', ['apply', WORKFLOW_PATCH], { cwd: dir });
+  }
+  if (existsSync(REVERT_EXC_PATCH) && liveSelfText.includes('evaluateExceptionGrant')) {
+    execFileSync('git', ['apply', REVERT_EXC_PATCH], { cwd: dir });
+  }
   cachedWfDir = dir;
   return cachedWfDir;
 }
@@ -113,8 +120,6 @@ async function runNativeGrantJob(event, api, { credential, kind = 'pull_request'
     'loadCredential',
     'paginated',
     'evaluatePasskeyGrant',
-    'touchedExceptionPaths',
-    'evaluateExceptionGrant',
     'checkContractGateEnrolled',
     'classifyEnrollment',
     'MAX_COMMENT_PAGES',
@@ -138,8 +143,6 @@ async function runNativeGrantJob(event, api, { credential, kind = 'pull_request'
       async () => ({ credential }),
       paginated,
       evaluatePasskeyGrant,
-      touchedExceptionPaths,
-      evaluateExceptionGrant,
       checkContractGateEnrolled,
       classifyEnrollment,
       MAX_COMMENT_PAGES,
@@ -210,39 +213,6 @@ function signPasskeyComment(auth, { id = 10, pr = 7, sha = HEAD, exp = FUTURE, t
     user: { login: 'sdlc-grant-relay[bot]', type: 'Bot' },
     performed_via_github_app: { id: 6317207 },
     body: `Grant from James (passkey)\n\n<!-- ${encodeGrant(g)} -->`,
-  };
-}
-
-function signExceptionComment(auth, { id = 20, pr = 7, sha = HEAD, exceptionPaths, exp = FUTURE } = {}) {
-  const sorted = [...exceptionPaths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const grant = {
-    v: 1,
-    kind: 'exception',
-    repo: REPO,
-    pr,
-    sha,
-    exceptionPaths: sorted,
-    approvedAt: APPROVED_AT,
-    exp,
-    credId: auth.credential.credentialId,
-  };
-  const authData = Buffer.concat([sha256(auth.credential.rpId), Buffer.from([0x05]), Buffer.alloc(4)]);
-  const cd = { type: 'webauthn.get', challenge: exceptionGrantChallenge(grant), origin: auth.credential.origin };
-  const clientDataJSON = Buffer.from(JSON.stringify(cd), 'utf8');
-  const signature = sign('sha256', Buffer.concat([authData, sha256(clientDataJSON)]), auth.privateKey);
-  const full = {
-    ...grant,
-    authenticatorData: b64u(authData),
-    clientDataJSON: b64u(clientDataJSON),
-    signature: b64u(signature),
-  };
-  const line = `${EXCEPTION_GRANT_PREFIX} ${Buffer.from(JSON.stringify(full), 'utf8').toString('base64url')}`;
-  return {
-    id,
-    created_at: APPROVED_AT,
-    user: { login: 'sdlc-grant-relay[bot]', type: 'Bot' },
-    performed_via_github_app: { id: 6317207 },
-    body: `Exception grant\n\n<!-- ${line} -->`,
   };
 }
 
@@ -343,26 +313,17 @@ describe('REQ-GNATIVE-5: native grant-valid job passkey, head-bound, and race ch
   });
 });
 
-describe('REQ-GNATIVE-6: native grant-valid job exception grants, contract-gate-enrolled, and fork safety', () => {
-  it('REQ-GNATIVE-6 enforces sdlc-grant-exception-v1 for exception paths and fails closed on 3000-file truncation', async () => {
+describe('REQ-GNATIVE-6: native grant-valid job file truncation, contract-gate-enrolled, and fork safety', () => {
+  it('REQ-GNATIVE-6 accepts normal sdlc-grant-v2 without an exception grant and fails closed on 3000-file truncation', async () => {
     const auth = makeAuthenticator();
     const pr = makePr({ changed_files: 1 });
-    const excFiles = [{ filename: 'package.json', status: 'modified' }];
+    const files = [{ filename: 'package.json', status: 'modified' }];
 
-    // Fails without exception grant
-    await expect(
-      runNativeGrantJob(
-        { action: 'opened', pull_request: pr },
-        makeNativeApi({ pr, comments: [signPasskeyComment(auth)], files: excFiles }).api,
-        { credential: auth.credential },
-      ),
-    ).rejects.toThrow();
-
-    // Passes with matching exception grant
+    // Passes with normal sdlc-grant-v2 grant (no exception grant required)
     const fPass = makeNativeApi({
       pr,
-      comments: [signPasskeyComment(auth), signExceptionComment(auth, { exceptionPaths: ['package.json'] })],
-      files: excFiles,
+      comments: [signPasskeyComment(auth)],
+      files,
     });
     await runNativeGrantJob({ action: 'opened', pull_request: pr }, fPass.api, { credential: auth.credential });
 
@@ -372,6 +333,17 @@ describe('REQ-GNATIVE-6: native grant-valid job exception grants, contract-gate-
       runNativeGrantJob(
         { action: 'opened', pull_request: truncPr },
         makeNativeApi({ pr: truncPr, comments: [signPasskeyComment(auth)], files: [{ filename: 'docs/a.md' }] }).api,
+        { credential: auth.credential },
+      ),
+    ).rejects.toThrow();
+
+    // Fails closed when files.length >= MAX_PR_FILES (3000-file truncation guard)
+    const maxPr = makePr({ changed_files: MAX_PR_FILES });
+    const maxFiles = Array.from({ length: MAX_PR_FILES }, (_, i) => ({ filename: `docs/f${i}.md` }));
+    await expect(
+      runNativeGrantJob(
+        { action: 'opened', pull_request: maxPr },
+        makeNativeApi({ pr: maxPr, comments: [signPasskeyComment(auth)], files: maxFiles }).api,
         { credential: auth.credential },
       ),
     ).rejects.toThrow();

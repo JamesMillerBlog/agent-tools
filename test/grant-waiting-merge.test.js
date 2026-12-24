@@ -18,7 +18,7 @@ afterAll(() => {
 
 function loadMergePr() {
   const live = readFileSync(join(REPO_ROOT, 'bin/grant-valid.mjs'), 'utf8');
-  const alreadyLanded = live.includes('Waiting for grant') && live.includes('verifyExceptionGrant');
+  const alreadyLanded = live.includes('Waiting for grant') && live.includes('findLegacyInProgressRuns');
   if (alreadyLanded) {
     return import(pathToFileURL(join(REPO_ROOT, 'bin/merge-pr.mjs')).href);
   }

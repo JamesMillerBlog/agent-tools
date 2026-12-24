@@ -124,7 +124,9 @@ describe.each(targets)('recheck workflow: %s', (_name, get, repo) => {
       expect([61, 62, 63, 64].map(n => group(commentCtx(n)))).not.toContain(sweeps[0]);
     });
     it('comment text only reaches the group through contains(); it is never in a script', () => {
-      expect(workflow.concurrency.group).not.toMatch(/comment\.body(?!, 'sdlc-grant-v2 ')/);
+      // JAM-394 dual-mode: the marker literal may be 'sdlc-grant-v2 ' or 'sdlc-grant-exception-v1 '
+      // (both orders of landing); any other use of comment.body is still forbidden.
+      expect(workflow.concurrency.group).not.toMatch(/comment\.body(?!, 'sdlc-grant-v2 ')(?!, 'sdlc-grant-exception-v1 ')/);
       expect(workflow.jobs.recheck.steps[0].run).not.toMatch(/comment\.body|\$\{\{/);
     });
   });

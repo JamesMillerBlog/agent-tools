@@ -13,6 +13,12 @@ const NOW = Date.parse('2026-12-20T12:00:00Z');
 
 // Scratch copies of the protected file; patch applied unless it already landed (reverse check).
 async function load(kind) {
+  if (kind === 'tools') {
+    const liveSrc = readFileSync(join(repoDir, 'bin/grant-valid.mjs'), 'utf8');
+    if (liveSrc.includes('findLegacyInProgressRuns') || liveSrc.includes('Waiting for grant')) {
+      return import('../bin/grant-valid.mjs');
+    }
+  }
   const dir = mkdtempSync(join(tmpdir(), `mergefix-${kind}-`));
   mkdirSync(join(dir, 'bin/lib'), { recursive: true });
   const patch = join(repoDir, kind === 'tools' ? 'patches/mergefix/grant-valid-completed-only.patch' : 'patches/mergefix/blog.grant-valid-completed-only.patch');
@@ -42,6 +48,7 @@ function fakeApi({ reviews = [], existing = [], failReviews = false } = {}) {
     if (method !== 'GET') return { id: 99 };
     if (/\/pulls\/7$/.test(path)) return pr;
     if (path.includes('/pulls/7/reviews')) { if (failReviews) throw new Error('boom'); return reviews; }
+    if (path.includes('/pulls/7/files')) return [];
     if (path.includes('/check-runs?')) return { check_runs: existing };
     if (path.includes('/pulls?state=open')) return [pr];
     throw new Error(`unmocked ${path}`);
@@ -50,8 +57,7 @@ function fakeApi({ reviews = [], existing = [], failReviews = false } = {}) {
 }
 const writes = calls => calls.filter(c => c.method !== 'GET');
 
-const __gwLanded = (() => { try { return readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant'); } catch { return false; } })();
-describe.skipIf(__gwLanded).each([['tools'], ['blog']])('grant-valid completed-only (%s)', kind => {
+describe.each([['tools'], ['blog']])('grant-valid completed-only (%s)', kind => {
   it('valid grant: exactly one POST, already completed success, no PATCH, never in_progress', async () => {
     const m = await load(kind);
     const f = fakeApi({ reviews: [review] });
@@ -73,7 +79,7 @@ describe.skipIf(__gwLanded).each([['tools'], ['blog']])('grant-valid completed-o
 
   it('unchanged result writes nothing', async () => {
     const m = await load(kind);
-    const same = { id: 5, name: 'sdlc / grant-valid', status: 'completed', conclusion: 'success', app: { id: 15368 }, output: { summary: 'Human grant recorded in review 1' } };
+    const same = { id: 5, name: 'sdlc / grant-valid', status: 'completed', conclusion: 'success', app: { id: 15368 }, external_id: `grant-valid:7:${SHA}`, output: { summary: 'Human grant recorded in review 1' } };
     const f = fakeApi({ reviews: [review], existing: [same] });
     const r = await m.checkPullRequest(f.api, `JamesMillerBlog/${kind === 'tools' ? 'agent-tools' : 'blog'}`, 7, { mode: 'either', now: () => NOW });
     expect(r.valid).toBe(true);
@@ -82,12 +88,19 @@ describe.skipIf(__gwLanded).each([['tools'], ['blog']])('grant-valid completed-o
 
   it('a legacy in_progress run is replaced by a completed one; other apps are ignored', async () => {
     const m = await load(kind);
-    const stuck = { id: 6, name: 'sdlc / grant-valid', status: 'in_progress', conclusion: null, app: { id: 15368 }, output: { summary: 'Human grant recorded in review 1' } };
+    const stuck = { id: 6, name: 'sdlc / grant-valid', status: 'in_progress', conclusion: null, app: { id: 15368 }, external_id: `grant-valid:7:${SHA}`, output: { summary: 'Human grant recorded in review 1' } };
     const spoof = { id: 7, name: 'sdlc / grant-valid', status: 'completed', conclusion: 'success', app: { id: 1 }, output: { summary: 'Human grant recorded in review 1' } };
     const f = fakeApi({ reviews: [review], existing: [stuck, spoof] });
     await m.checkPullRequest(f.api, `JamesMillerBlog/${kind === 'tools' ? 'agent-tools' : 'blog'}`, 7, { mode: 'either', now: () => NOW });
-    expect(writes(f.calls)).toHaveLength(1);
-    expect(writes(f.calls)[0].body.status).toBe('completed');
+    const w = writes(f.calls);
+    if (kind === 'tools') {
+      expect(w).toHaveLength(2);
+      expect(w[0]).toMatchObject({ method: 'POST', body: { status: 'completed', conclusion: 'success' } });
+      expect(w[1]).toMatchObject({ method: 'PATCH', path: expect.stringContaining('/check-runs/6'), body: { status: 'completed', conclusion: 'neutral' } });
+    } else {
+      expect(w).toHaveLength(1);
+      expect(w[0].body.status).toBe('completed');
+    }
   });
 
   it('internal error: one completed failure run, original error rethrown, never in_progress', async () => {

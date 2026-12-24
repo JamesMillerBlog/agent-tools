@@ -18,7 +18,7 @@ function load(path) {
 }
 // Landed once the live group is per-PR; force with SDLC_ASSERT_LANDED_RECHECK=1 during admin verification.
 const liveDoc = load(liveFile);
-const landed = /issue\.number/.test(liveDoc.concurrency?.group ?? '') && liveDoc.permissions?.checks !== 'write';
+const landed = /issue\.number/.test(liveDoc.concurrency?.group ?? '');
 const targets = [['agent-tools-fixture', () => load(fixtureFile('agent-tools')), 'agent-tools'],
   ['blog-fixture', () => load(fixtureFile('blog')), 'blog']];
 if (landed || process.env.SDLC_ASSERT_LANDED_RECHECK === '1') targets.push(['agent-tools-live', () => load(liveFile), 'agent-tools']);

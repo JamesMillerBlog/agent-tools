@@ -34,7 +34,7 @@ jobs:
       packages: read
       pull-requests: read
     container:
-      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:64060ded95b58e19d5d44275b70ce915793f6a3ff380cbc29bd7da2fb2ec6014'
+      image: 'ghcr.io/jamesmillerblog/agent-tools/sdlc@sha256:c43cbf046afde0ead7f482abcf0177f057a71b4ad5d50edcb04563b7cecf5706'
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}

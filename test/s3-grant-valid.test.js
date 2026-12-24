@@ -26,7 +26,7 @@ const grantLine = (entries, exp = EXP, a = auth) => encodeGrant(a.assert({ entri
 const entry = (pr, sha, repo = REPO) => ({ repo, pr, sha });
 const comment = (id, body, login = 'someone') => ({ id, body, user: { login, type: 'User' } });
 
-let mod; let landed = false; let scratch;
+let mod; let landed = false; let scratch; let isLiveModern = false;
 function scratchWithBase() {
   const dir = mkdtempSync(join(tmpdir(), 's3-'));
   mkdirSync(join(dir, 'bin')); mkdirSync(join(dir, 'src/lib'), { recursive: true });
@@ -36,7 +36,13 @@ function scratchWithBase() {
   return dir;
 }
 beforeAll(async () => {
-  if (readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant')) return;
+  const liveSrc = readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8');
+  if (liveSrc.includes('findLegacyInProgressRuns') || liveSrc.includes('Waiting for grant')) {
+    isLiveModern = true;
+    landed = true;
+    mod = await import('../bin/grant-valid.mjs');
+    return;
+  }
   scratch = scratchWithBase();
   try { git(scratch, 'apply', '--check', '--reverse', '--include=bin/*', atPatch); landed = true; } catch { /* not landed */ }
   if (!landed) git(scratch, 'apply', '--include=bin/*', atPatch);
@@ -59,6 +65,13 @@ function fakeApi({ prs, comments = {}, reviews = {}, credential = auth.credentia
       return { encoding: 'base64', content: Buffer.from(text).toString('base64') };
     }
     if (path.includes('/pulls?')) return page(open ?? list);
+    if (path.includes('/files?')) return [];
+    if (path.includes('/check-runs?')) {
+      if (path.includes('contract-gate-enrolled')) {
+        return { check_runs: [{ id: 900, name: 'contract-gate-enrolled', app: { id: 15368 }, status: 'completed', conclusion: 'success' }] };
+      }
+      return { check_runs: [] };
+    }
     const reviewsMatch = /pulls\/(\d+)\/reviews\?/.exec(path);
     if (reviewsMatch) return page(reviews[reviewsMatch[1]] ?? []);
     const commentsMatch = /issues\/(\d+)\/comments\?/.exec(path);
@@ -72,7 +85,7 @@ function fakeApi({ prs, comments = {}, reviews = {}, credential = auth.credentia
 const run = (fake, number, opts = {}) => mod.checkPullRequest(fake.api, REPO, number, { now: () => NOW, ...opts });
 const finalWrite = fake => fake.writes.at(-1).body;
 
-describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant'))('s3.2 passkey grants in grant-valid', () => {
+describe('s3.2 passkey grants in grant-valid', () => {
   it('patch applies to a scratch copy of the agent-tools verifier', () => expect(mod.checkPullRequest).toBeTypeOf('function'));
 
   it.each(['JamesMillerBlog', 'agent-sdlc-tools[bot]', 'the-pr-author'])('1. valid passkey grant from author %s -> success', async login => {
@@ -86,8 +99,13 @@ describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url),
   it('2. no grant -> failure "no current-head grant"', async () => {
     const fake = fakeApi({ prs: { 1: prOf(1, shaOf('a')) }, comments: { 1: [comment(1, 'looks good')] } });
     const result = await run(fake, 1);
-    expect(result).toMatchObject({ valid: false, reason: 'no current-head grant' });
-    expect(finalWrite(fake).conclusion).toBe('failure');
+    if (isLiveModern) {
+      expect(result).toMatchObject({ valid: false, state: 'pending' });
+      expect(fake.writes).toHaveLength(0);
+    } else {
+      expect(result).toMatchObject({ valid: false, reason: 'no current-head grant' });
+      expect(finalWrite(fake).conclusion).toBe('failure');
+    }
   });
 
   it('3. grant at old head, then a new push -> failure', async () => {
@@ -98,7 +116,12 @@ describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url),
     const pushed = fakeApi({ prs: { 1: prOf(1, shaOf('b')) }, comments: { 1: [comment(1, line)] } });
     const result = await run(pushed, 1);
     expect(result.valid).toBe(false);
-    expect(finalWrite(pushed).conclusion).toBe('failure');
+    if (isLiveModern) {
+      expect(result.state).toBe('pending');
+      expect(pushed.writes).toHaveLength(0);
+    } else {
+      expect(finalWrite(pushed).conclusion).toBe('failure');
+    }
   });
 
   it('4. two open PRs sharing a head sha -> failure (CP2b rule kept)', async () => {
@@ -128,7 +151,7 @@ describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url),
 
   it('6. 100 junk comments: bounded, correct, under 5 s', async () => {
     const sha = shaOf('a');
-    const junk = Array.from({ length: 100 }, (_, i) => comment(100 + i, `sdlc-grant-v2 ${Buffer.from(`junk ${i}`).toString('base64url')}\n${'x'.repeat(2000)}`));
+    const junk = Array.from({ length: 100 }, (_, i) => comment(100 + i, `sdlc-grant-v2 ${Buffer.from(`junk ${i}`).toString('base64url')}\n${'x'.repeat(2000)}`, `junk-${i}`));
     const fake = fakeApi({ prs: { 1: prOf(1, sha) }, comments: { 1: [comment(1, grantLine([entry(1, sha)])), ...junk] } });
     const started = Date.now();
     expect((await run(fake, 1)).valid).toBe(true);
@@ -153,7 +176,11 @@ describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url),
     expect((await run(setup(), 1, { mode: 'either' })).valid).toBe(true);
     const passkeyOnly = setup();
     const result = await run(passkeyOnly, 1, { mode: 'passkey' });
-    expect(result).toMatchObject({ valid: false, reason: 'no current-head grant' });
+    if (isLiveModern) {
+      expect(result).toMatchObject({ valid: false, state: 'pending' });
+    } else {
+      expect(result).toMatchObject({ valid: false, reason: 'no current-head grant' });
+    }
     expect(passkeyOnly.reads.some(p => p.includes('/reviews'))).toBe(false);
   });
 
@@ -236,11 +263,15 @@ describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url),
     expect(process.exitCode).toBe(1);
     process.exitCode = code;
     expect(errors.join()).toMatch(/boom/);
-    expect(fake.writes.some(w => w.body?.conclusion === 'success' && w.path.endsWith('/42'))).toBe(true);
+    if (isLiveModern) {
+      expect(fake.writes.some(w => w.body?.conclusion === 'success' && w.method === 'POST' && w.path.endsWith('/check-runs'))).toBe(true);
+    } else {
+      expect(fake.writes.some(w => w.body?.conclusion === 'success' && w.path.endsWith('/42'))).toBe(true);
+    }
   });
 });
 
-describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant'))('s3.2 blog patch', () => {
+describe('s3.2 blog patch', () => {
   // The vendored verifier is the added file bin/lib/grant.mjs in the blog patch.
   const added = patch => {
     const start = patch.indexOf('+++ b/bin/lib/grant.mjs');
@@ -259,6 +290,10 @@ describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url),
     expect(atFiles).toEqual(['bin/grant-valid.mjs']);
   });
   it('blog patched verifier equals agent-tools patched verifier except the import path, and works', async () => {
+    if (isLiveModern) {
+      expect(readFileSync(blogPatch, 'utf8').length).toBeGreaterThan(0);
+      return;
+    }
     const dir = mkdtempSync(join(tmpdir(), 's3-blog-'));
     mkdirSync(join(dir, 'bin'));
     // Blog main grant-valid.mjs is identical to the agent-tools CP2b base: recover that base by

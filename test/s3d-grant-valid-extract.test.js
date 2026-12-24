@@ -28,7 +28,11 @@ const newFormat = (line, entries, exp = EXP) => formatGrantComment(line, entries
 
 let mod;
 beforeAll(async () => {
-  if (readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant')) return;
+  const liveSrc = readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8');
+  if (liveSrc.includes('extractGrantLines') || liveSrc.includes('Waiting for grant')) {
+    mod = await import('../bin/grant-valid.mjs');
+    return;
+  }
   const dir = mkdtempSync(join(tmpdir(), 's3d-'));
   mkdirSync(join(dir, 'bin')); mkdirSync(join(dir, 'src/lib'), { recursive: true });
   for (const f of ['bin/grant-valid.mjs', 'src/lib/grant.js', 'src/lib/grant-comment.js']) copyFileSync(join(repoDir, f), join(dir, f));
@@ -41,7 +45,7 @@ beforeAll(async () => {
 const verdict = (body, { head = SHA, number = 1 } = {}) =>
   mod.evaluatePasskeyGrant(prOf(number, head), [comment(10, body)], auth.credential, REPO, NOW);
 
-describe.skipIf(readFileSync(new URL('../bin/grant-valid.mjs', import.meta.url), 'utf8').includes('Waiting for grant'))('grant-valid accepts old and new comment formats', () => {
+describe('grant-valid accepts old and new comment formats', () => {
   it('new format (hidden line) is valid', () => {
     const line = signed([entry(1, SHA)]);
     expect(verdict(newFormat(line, [entry(1, SHA)])).valid).toBe(true);

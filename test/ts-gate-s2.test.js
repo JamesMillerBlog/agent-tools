@@ -114,7 +114,6 @@ describe('ts-gate-s2 admin patches (JAM-366)', () => {
 
   it('sdlc check workflow patch applies cleanly before landing or matches live tree after', () => {
     const livePath = join(ROOT, '.github/workflows/self-gate.yml');
-    if (!readFileSync(livePath, 'utf8').includes('grant-valid:')) return;
     if (workflowLanded(livePath)) {
       assertCheckWorkflow(readFileSync(livePath, 'utf8'));
       return;

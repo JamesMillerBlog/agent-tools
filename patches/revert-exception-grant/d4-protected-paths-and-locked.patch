@@ -1,0 +1,34 @@
+diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
+index ba3b146..5a2d956 100644
+--- a/.sdlc/protected-paths
++++ b/.sdlc/protected-paths
+@@ -10,6 +10,12 @@ src/commands/ci.js
+ src/lib/protected.js
+ src/lib/attest.js
+ src/lib/plan-record.js
++bin/merge-pr.mjs
++bin/merge-pr.sh
++image/**
++relay/**
++grant-page-src/**
++grant-page/**
+ rules/attest-ca.pub
+ image.lock
+ patches/cp5/**
+diff --git a/src/lib/contract-format.js b/src/lib/contract-format.js
+index 3aa9a39..58cc32e 100644
+--- a/src/lib/contract-format.js
++++ b/src/lib/contract-format.js
+@@ -19,6 +19,12 @@ export const LOCKED = [
+   "src/lib/protected.js",
+   "src/lib/attest.js",
+   "src/lib/plan-record.js",
++  "bin/merge-pr.mjs",
++  "bin/merge-pr.sh",
++  "image/**",
++  "relay/**",
++  "grant-page-src/**",
++  "grant-page/**",
+   "src/commands/ci.js",
+   "patches/cp2/**",
+   "patches/cp2b/**",

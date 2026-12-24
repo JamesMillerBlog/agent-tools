@@ -15,7 +15,7 @@ afterAll(() => {
 
 function getPatchedDir() {
   const live = readFileSync(join(REPO_ROOT, 'bin/grant-valid.mjs'), 'utf8');
-  const alreadyLanded = live.includes('Waiting for grant') && live.includes('verifyExceptionGrant');
+  const alreadyLanded = live.includes('Waiting for grant') && live.includes('findLegacyInProgressRuns');
   if (alreadyLanded) return REPO_ROOT;
   const dir = mkdtempSync(join(tmpdir(), 'gw-dup-'));
   cleanups.push(dir);
@@ -73,7 +73,6 @@ describe('REQ-GVD-1: edited event duplicate-run guard without skipping/cancellin
     expect(wf.jobs.recheck.if).toContain("github.event.action == 'edited'");
     expect(wf.jobs.recheck.if).toContain('github.event.changes.body.from');
     expect(wf.jobs.recheck.if).toContain('sdlc-grant-v2 ');
-    expect(wf.jobs.recheck.if).toContain('sdlc-grant-exception-v1 ');
   });
 
   it('executes pr-artifacts.yml body-guard script on prose-only vs attest/Ticket/proof edits (Finding #13)', () => {

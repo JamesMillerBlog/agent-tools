@@ -156,10 +156,11 @@ function verifyPasskeyAssertion(grant, challengeStr, credential, now) {
   )
     throw new Error("passkey RP, presence or verification mismatch");
 }
+export const MAX_CONTRACT_GRANT_LINE_BYTES = 16384;
 export function parseContractGrant(line) {
   if (
     typeof line !== "string" ||
-    Buffer.byteLength(line) > 16384 ||
+    Buffer.byteLength(line) > MAX_CONTRACT_GRANT_LINE_BYTES ||
     !line.startsWith(`${CONTRACT_GRANT_PREFIX} `)
   )
     throw new Error("invalid contract grant line");
@@ -213,7 +214,7 @@ export function parseContractGrant(line) {
 export function parseContractBatchGrant(line) {
   if (
     typeof line !== "string" ||
-    Buffer.byteLength(line) > 16384 ||
+    Buffer.byteLength(line) > MAX_CONTRACT_GRANT_LINE_BYTES ||
     !line.startsWith(`${CONTRACT_BATCH_PREFIX} `)
   )
     throw new Error("invalid contract batch grant line");
@@ -248,15 +249,22 @@ export function verifyContractBatchGrant(line, credential, now) {
   try {
     const batch = parseContractBatchGrant(line);
     verifyPasskeyAssertion(batch, contractBatchChallenge(batch), credential, now);
+    for (const entry of batch.entries) {
+      materializeBatchEntryGrant(batch, entry);
+    }
     return { valid: true, batch, batchHash: contractBatchHash(batch) };
-  } catch {
+  } catch (error) {
     return {
       valid: false,
-      reason: "invalid, mismatched or expired scoped contract grant",
+      reason:
+        error instanceof Error &&
+        /materialized contract grant .* exceeds \d+ bytes/.test(error.message)
+          ? error.message
+          : "invalid, mismatched or expired scoped contract grant",
     };
   }
 }
-export function materializeBatchEntryGrant(batch, entry) {
+function buildBatchEntryGrant(batch, entry) {
   const matched = batch.entries.find(
     (item) =>
       item.repo === entry.repo &&
@@ -290,6 +298,30 @@ export function materializeBatchEntryGrant(batch, entry) {
     signature: batch.signature,
   };
   return { grant, line: encodeContractGrant(grant) };
+}
+export function estimateMaterializedGrantBytes(
+  batch,
+  entry,
+  assertionOverheadBytes = 0,
+) {
+  const { grant } = buildBatchEntryGrant(batch, entry);
+  const worstCaseGrant = grant.mergeGrant
+    ? grant
+    : { ...grant, mergeGrant: true };
+  return (
+    Buffer.byteLength(encodeContractGrant(worstCaseGrant)) +
+    assertionOverheadBytes
+  );
+}
+export function materializeBatchEntryGrant(batch, entry) {
+  const { grant, line } = buildBatchEntryGrant(batch, entry);
+  const lineBytes = Buffer.byteLength(line);
+  if (lineBytes > MAX_CONTRACT_GRANT_LINE_BYTES) {
+    throw new Error(
+      `materialized contract grant for ${grant.repo} ${grant.ticket} exceeds ${MAX_CONTRACT_GRANT_LINE_BYTES} bytes (${lineBytes} bytes)`,
+    );
+  }
+  return { grant, line };
 }
 export function verifyContractGrant(line, credential, expected, now) {
   try {
@@ -355,7 +387,7 @@ export function verifyContractGrant(line, credential, expected, now) {
 export function parsePlanRecord(line) {
   if (
     typeof line !== "string" ||
-    Buffer.byteLength(line) > 16384 ||
+    Buffer.byteLength(line) > MAX_CONTRACT_GRANT_LINE_BYTES ||
     !line.startsWith(`${PLAN_RECORD_PREFIX} `)
   )
     throw new Error("invalid plan record line");

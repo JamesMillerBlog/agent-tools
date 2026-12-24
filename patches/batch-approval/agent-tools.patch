@@ -1,5 +1,5 @@
 diff --git a/relay/contract-grants.js b/relay/contract-grants.js
-index 2b37004..467141a 100644
+index 2b37004..3cfd879 100644
 --- a/relay/contract-grants.js
 +++ b/relay/contract-grants.js
 @@ -1,6 +1,8 @@
@@ -11,7 +11,7 @@ index 2b37004..467141a 100644
  } from "../src/lib/contract-grant.js";
  // Store is injected for tests. Production resolves designated issue from trusted main,
  // then uses the existing App transport. No repository-file grant storage or author trust.
-@@ -41,3 +43,93 @@ export async function relayContractGrant(line, credential, store, now) {
+@@ -41,3 +43,109 @@ export async function relayContractGrant(line, credential, store, now) {
      return { status: "failed", reason: "trusted_contract_ledger_unavailable" };
    }
  }
@@ -29,6 +29,23 @@ index 2b37004..467141a 100644
 +    };
 +  }
 +  const { batch, batchHash } = verdict;
++  const materialized = [];
++  try {
++    for (const entry of batch.entries) {
++      const { line: entryLine } = materializeBatchEntryGrant(batch, entry);
++      materialized.push({ entry, entryLine });
++    }
++  } catch {
++    return {
++      ok: false,
++      status: "refused",
++      reason: "materialized_grant_oversized",
++      batchHash,
++      posted: [],
++      failed: [],
++      results: [],
++    };
++  }
 +  const uniqueRepos = [...new Set(batch.entries.map((e) => e.repo))];
 +  const ledgers = new Map();
 +  try {
@@ -57,9 +74,8 @@ index 2b37004..467141a 100644
 +  const posted = [];
 +  const failed = [];
 +  const results = [];
-+  for (const entry of batch.entries) {
++  for (const { entry, entryLine } of materialized) {
 +    const ledger = ledgers.get(entry.repo);
-+    const { line: entryLine } = materializeBatchEntryGrant(batch, entry);
 +    if (
 +      ledger.comments.some(
 +        (comment) =>
@@ -106,7 +122,7 @@ index 2b37004..467141a 100644
 +  };
 +}
 diff --git a/relay/contract-page.js b/relay/contract-page.js
-index f8ac2f4..eae5c70 100644
+index f8ac2f4..153459a 100644
 --- a/relay/contract-page.js
 +++ b/relay/contract-page.js
 @@ -2,13 +2,22 @@
@@ -620,7 +636,7 @@ index f8ac2f4..eae5c70 100644
              const line = await signContractRequest(request, {
                  credentials,
                  config,
-@@ -322,6 +792,9 @@ export function createContractApp({
+@@ -322,12 +792,19 @@ export function createContractApp({
                      : "Signed, but approval was not stored. Copy the grant line and ask the coordinator to retry the relay.",
              );
          } catch {
@@ -630,7 +646,18 @@ index f8ac2f4..eae5c70 100644
              status(
                  "Contract not approved: cancelled, expired or relay unavailable. No approval claimed.",
              );
-@@ -340,10 +813,25 @@ export function createContractApp({
+         } finally {
+             busy = false;
+-            $("sign").disabled = false;
++            if (isBatch) {
++                updateBatchPermissionsUI();
++            } else {
++                $("sign").disabled = false;
++            }
+         }
+     }
+     async function start() {
+@@ -340,10 +817,25 @@ export function createContractApp({
                  !config.rpId
              )
                  throw new Error();

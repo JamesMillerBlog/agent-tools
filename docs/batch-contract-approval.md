@@ -41,7 +41,8 @@ sdlc prework --batch --repo JamesMillerBlog/agent-tools --project "Q4 Automation
 
 - Maximum fragment length: `160000` characters (`MAX_BATCH_FRAGMENT_LENGTH`).
 - Maximum entries per batch URL: `30` (`MAX_BATCH_CONTRACTS`).
-- Sorted entries above either cap are automatically split into sequential batch URLs. A single contract exceeding the fragment cap fails closed.
+- Maximum grant line size: `16384` bytes (`MAX_CONTRACT_GRANT_LINE_BYTES`). Both the signed `sdlc-contract-batch-v1` submission and every materialized per-entry `sdlc-contract-grant-v1` ledger comment (which duplicates `plannerTests` at top level alongside `batchEntries`) are budgeted when splitting CLI batches and verified before any relay writes.
+- Sorted entries above any cap are automatically split into sequential batch URLs. A single contract exceeding any cap fails closed.
 - Duplicate `(repo, ticket)` entries and partial ticket exports (`meta.partial === true`) are rejected.
 
 ## Relay Behavior & Admin Patch

@@ -9,18 +9,22 @@ import {
   compareBatchEntries,
   validateBatchScope,
 } from "../lib/contract-format.js";
+import {
+  MAX_CONTRACT_GRANT_LINE_BYTES,
+  estimateMaterializedGrantBytes,
+} from "../lib/contract-grant.js";
 import { contractAuthority } from "../lib/contract-authority.js";
 import { ALLOWED_REPOS } from "../lib/grant.js";
 export const MAX_BATCH_FRAGMENT_LENGTH = 160000;
 // Relay POST /grant rejects bodies > 16384 bytes (HTTP 413, relay/worker.js MAX_BODY_BYTES),
-// and parseContractBatchGrant / parseContractGrant reject lines > 16384 bytes.
+// and parseContractBatchGrant / parseContractGrant reject lines > MAX_CONTRACT_GRANT_LINE_BYTES.
 // Reserve space inside the 16384-byte limit for:
 //   - WebAuthn assertion fields in the signed batch line (credId, authenticatorData, clientDataJSON, signature)
 //   - JSON request wrapper `{"line":"..."}` (~12 bytes)
-//   - Materialized per-contract grant overhead in parseContractGrant (batchHash + extra fields)
-export const MAX_BATCH_GRANT_BODY_BYTES = 16384;
+//   - Actual worst-case materialized per-entry sdlc-contract-grant-v1 line (which duplicates
+//     each entry's plannerTests at top level alongside batchEntries and adds batchHash/batchScope/mergeGrant).
+export const MAX_BATCH_GRANT_BODY_BYTES = MAX_CONTRACT_GRANT_LINE_BYTES;
 const ESTIMATED_ASSERTION_OVERHEAD_BYTES = 1024;
-const ESTIMATED_MATERIALIZATION_OVERHEAD_BYTES = 512;
 const exec = promisify(execFile);
 async function input(path) {
   if (path !== "-") {
@@ -94,9 +98,10 @@ function estimateSignedBatchBodyBytes(entries, scope, exp) {
   const payload = {
     kind: "contract-batch",
     scope,
-    // "false" is 1 byte longer than "true" in JSON, so all-false is worst-case for size.
+    // At least one flag must be true for validateBatchPermissions; "false" is 1 byte longer
+    // than "true" in JSON, so one-true/two-false is worst-case for valid permissions.
     permissions: {
-      approvePlans: false,
+      approvePlans: true,
       plannerAmendments: false,
       mergeWhenReady: false,
     },
@@ -107,12 +112,27 @@ function estimateSignedBatchBodyBytes(entries, scope, exp) {
   const encodedLen = Buffer.from(JSON.stringify(payload)).toString("base64url").length;
   const lineBytes = CONTRACT_BATCH_PREFIX.length + 1 + encodedLen;
   const jsonWrapperBytes = 12; // {"line":"..."}
-  return (
-    lineBytes +
-    jsonWrapperBytes +
-    ESTIMATED_ASSERTION_OVERHEAD_BYTES +
-    ESTIMATED_MATERIALIZATION_OVERHEAD_BYTES
-  );
+  const batchBodyBytes =
+    lineBytes + jsonWrapperBytes + ESTIMATED_ASSERTION_OVERHEAD_BYTES;
+  const placeholderBatch = {
+    ...payload,
+    credId: "",
+    authenticatorData: "",
+    clientDataJSON: "",
+    signature: "",
+  };
+  let maxMaterializedBytes = 0;
+  for (const entry of signedEntries) {
+    const materializedBytes = estimateMaterializedGrantBytes(
+      placeholderBatch,
+      entry,
+      ESTIMATED_ASSERTION_OVERHEAD_BYTES,
+    );
+    if (materializedBytes > maxMaterializedBytes) {
+      maxMaterializedBytes = materializedBytes;
+    }
+  }
+  return Math.max(batchBodyBytes, maxMaterializedBytes);
 }
 export function buildBatchApprovalUrls(
   items,

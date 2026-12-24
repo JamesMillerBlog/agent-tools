@@ -9,16 +9,33 @@ import {
 import { ALLOWED_REPOS, MAX_GRANT_LIFETIME_MS } from "./grant.js";
 import {
   CONTRACT_GRANT_PREFIX,
+  CONTRACT_BATCH_PREFIX,
+  PLAN_RECORD_PREFIX,
+  canonicalContract,
   contractGrantPayload,
+  contractBatchPayload,
+  planRecordPayload,
+  validateBatchScope,
+  validateBatchPermissions,
+  validateBatchEntries,
+  validatePlannerTests,
   contractJSON,
   TICKET,
 } from "./contract-format.js";
-export { CONTRACT_GRANT_PREFIX };
+export { CONTRACT_GRANT_PREFIX, CONTRACT_BATCH_PREFIX, PLAN_RECORD_PREFIX };
 const digest = (bytes) => createHash("sha256").update(bytes).digest();
 export const contractChallenge = (grant) =>
   digest(contractGrantPayload(grant)).toString("base64url");
+export const contractBatchChallenge = (batch) =>
+  digest(contractBatchPayload(batch)).toString("base64url");
+export const contractBatchHash = (batch) =>
+  digest(contractBatchPayload(batch)).toString("hex");
 export const encodeContractGrant = (grant) =>
   `${CONTRACT_GRANT_PREFIX} ${Buffer.from(JSON.stringify(grant)).toString("base64url")}`;
+export const encodeContractBatchGrant = (batch) =>
+  `${CONTRACT_BATCH_PREFIX} ${Buffer.from(JSON.stringify(batch)).toString("base64url")}`;
+export const encodePlanRecord = (record) =>
+  `${PLAN_RECORD_PREFIX} ${Buffer.from(JSON.stringify(record)).toString("base64url")}`;
 const decode = (value) => {
   if (
     typeof value !== "string" ||
@@ -31,6 +48,114 @@ const decode = (value) => {
     throw new Error("noncanonical assertion encoding");
   return bytes;
 };
+const REQUIRED_CONTRACT_GRANT_KEYS = [
+  "kind",
+  "repo",
+  "ticket",
+  "hash",
+  "approvedAt",
+  "exp",
+  "credId",
+  "authenticatorData",
+  "clientDataJSON",
+  "signature",
+];
+const BATCH_QUARTET_KEYS = [
+  "batchHash",
+  "batchScope",
+  "permissions",
+  "batchEntries",
+];
+const ALLOWED_CONTRACT_GRANT_KEYS = new Set([
+  ...REQUIRED_CONTRACT_GRANT_KEYS,
+  "mergeGrant",
+  "plannerTests",
+  ...BATCH_QUARTET_KEYS,
+]);
+const BATCH_GRANT_KEYS = [
+  "kind",
+  "scope",
+  "permissions",
+  "entries",
+  "approvedAt",
+  "exp",
+  "credId",
+  "authenticatorData",
+  "clientDataJSON",
+  "signature",
+];
+const PLAN_RECORD_KEYS = [
+  "kind",
+  "repo",
+  "ticket",
+  "prevHash",
+  "hash",
+  "plannerTests",
+  "issuedAt",
+  "exp",
+  "keyId",
+  "signature",
+];
+const isCanonicalIso = (value) =>
+  typeof value === "string" &&
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
+  new Date(value).toISOString() === value;
+function verifyPasskeyAssertion(grant, challengeStr, credential, now) {
+  if (!Number.isFinite(now)) throw new Error("clock unavailable");
+  for (const field of ["approvedAt", "exp"])
+    if (!isCanonicalIso(grant[field]))
+      throw new Error("invalid grant timestamp");
+  const approved = Date.parse(grant.approvedAt),
+    exp = Date.parse(grant.exp);
+  if (
+    approved > now ||
+    exp <= now ||
+    exp <= approved ||
+    exp - approved > MAX_GRANT_LIFETIME_MS
+  )
+    throw new Error("contract grant expired or time invalid");
+  if (grant.credId !== credential?.credentialId)
+    throw new Error("unregistered passkey");
+  const jwk = credential?.publicKeyJwk;
+  if (
+    jwk?.kty !== "EC" ||
+    jwk.crv !== "P-256" ||
+    jwk.d !== undefined ||
+    (jwk.alg !== undefined && jwk.alg !== "ES256")
+  )
+    throw new Error("unsupported passkey");
+  const key = createPublicKey({ key: jwk, format: "jwk" });
+  const auth = decode(grant.authenticatorData),
+    client = decode(grant.clientDataJSON),
+    signature = decode(grant.signature);
+  if (
+    auth.length < 37 ||
+    !verify("sha256", Buffer.concat([auth, digest(client)]), key, signature)
+  )
+    throw new Error("invalid passkey signature");
+  let cd;
+  try {
+    cd = JSON.parse(client.toString("utf8"));
+  } catch {
+    throw new Error("invalid WebAuthn client data");
+  }
+  const want = Buffer.from(challengeStr),
+    got = Buffer.from(typeof cd?.challenge === "string" ? cd.challenge : "");
+  if (
+    cd.type !== "webauthn.get" ||
+    cd.crossOrigin === true ||
+    cd.origin !== credential.origin ||
+    want.length !== got.length ||
+    !timingSafeEqual(want, got)
+  )
+    throw new Error("WebAuthn context mismatch");
+  if (
+    typeof credential.rpId !== "string" ||
+    !auth.subarray(0, 32).equals(digest(credential.rpId)) ||
+    (auth[32] & 5) !== 5
+  )
+    throw new Error("passkey RP, presence or verification mismatch");
+}
 export function parseContractGrant(line) {
   if (
     typeof line !== "string" ||
@@ -52,30 +177,119 @@ export function parseContractGrant(line) {
         : "malformed contract grant",
     );
   }
+  if (!grant || typeof grant !== "object" || Array.isArray(grant))
+    throw new Error("invalid contract grant schema");
+  const keys = Object.keys(grant);
   if (
-    !grant ||
-    Object.keys(grant).sort().join(",") !==
-      [
-        "kind",
-        "repo",
-        "ticket",
-        "hash",
-        "approvedAt",
-        "exp",
-        "credId",
-        "authenticatorData",
-        "clientDataJSON",
-        "signature",
-      ]
-        .sort()
-        .join(",") ||
+    keys.some((k) => !ALLOWED_CONTRACT_GRANT_KEYS.has(k)) ||
+    !REQUIRED_CONTRACT_GRANT_KEYS.every((k) => keys.includes(k)) ||
     grant.kind !== "contract" ||
     !ALLOWED_REPOS.includes(grant.repo) ||
     !TICKET.test(grant.ticket ?? "") ||
     !/^[a-f0-9]{64}$/.test(grant.hash ?? "")
   )
     throw new Error("invalid contract grant schema");
+  if (Object.prototype.hasOwnProperty.call(grant, "mergeGrant")) {
+    if (grant.mergeGrant !== true)
+      throw new Error("invalid contract grant mergeGrant");
+  }
+  if (Object.prototype.hasOwnProperty.call(grant, "plannerTests")) {
+    validatePlannerTests(grant.plannerTests);
+  }
+  const presentBatchKeys = BATCH_QUARTET_KEYS.filter((k) =>
+    Object.prototype.hasOwnProperty.call(grant, k),
+  );
+  if (presentBatchKeys.length > 0 && presentBatchKeys.length !== 4)
+    throw new Error("partial batch fields in contract grant");
+  if (presentBatchKeys.length === 4) {
+    if (!/^[a-f0-9]{64}$/.test(grant.batchHash ?? ""))
+      throw new Error("invalid contract grant batchHash");
+    validateBatchScope(grant.batchScope);
+    validateBatchPermissions(grant.permissions);
+    validateBatchEntries(grant.batchEntries, ALLOWED_REPOS);
+  }
   return grant;
+}
+export function parseContractBatchGrant(line) {
+  if (
+    typeof line !== "string" ||
+    Buffer.byteLength(line) > 16384 ||
+    !line.startsWith(`${CONTRACT_BATCH_PREFIX} `)
+  )
+    throw new Error("invalid contract batch grant line");
+  let batch;
+  try {
+    batch = contractJSON(
+      decode(line.slice(CONTRACT_BATCH_PREFIX.length + 1).trim()).toString(
+        "utf8",
+      ),
+    );
+  } catch (error) {
+    throw new Error(
+      error instanceof Error && /duplicate/.test(error.message)
+        ? "duplicate contract batch grant JSON key"
+        : "malformed contract batch grant",
+    );
+  }
+  if (
+    !batch ||
+    typeof batch !== "object" ||
+    Array.isArray(batch) ||
+    Object.keys(batch).sort().join(",") !== [...BATCH_GRANT_KEYS].sort().join(",") ||
+    batch.kind !== "contract-batch"
+  )
+    throw new Error("invalid contract batch grant schema");
+  validateBatchScope(batch.scope);
+  validateBatchPermissions(batch.permissions);
+  validateBatchEntries(batch.entries, ALLOWED_REPOS);
+  return batch;
+}
+export function verifyContractBatchGrant(line, credential, now) {
+  try {
+    const batch = parseContractBatchGrant(line);
+    verifyPasskeyAssertion(batch, contractBatchChallenge(batch), credential, now);
+    return { valid: true, batch, batchHash: contractBatchHash(batch) };
+  } catch {
+    return {
+      valid: false,
+      reason: "invalid, mismatched or expired scoped contract grant",
+    };
+  }
+}
+export function materializeBatchEntryGrant(batch, entry) {
+  const matched = batch.entries.find(
+    (item) =>
+      item.repo === entry.repo &&
+      item.ticket === entry.ticket &&
+      item.hash === entry.hash &&
+      canonicalContract(item.plannerTests ?? null) ===
+        canonicalContract(entry.plannerTests ?? null) &&
+      (item.mergeGrant === true) === (entry.mergeGrant === true),
+  );
+  if (!matched) throw new Error("entry not found in batch");
+  const mergeGrant =
+    batch.permissions.mergeWhenReady === true || matched.mergeGrant === true;
+  const grant = {
+    kind: "contract",
+    repo: matched.repo,
+    ticket: matched.ticket,
+    hash: matched.hash,
+    approvedAt: batch.approvedAt,
+    exp: batch.exp,
+    batchHash: contractBatchHash(batch),
+    batchScope: batch.scope,
+    permissions: batch.permissions,
+    batchEntries: batch.entries,
+    ...(mergeGrant ? { mergeGrant: true } : {}),
+    ...(Array.isArray(matched.plannerTests)
+      ? { plannerTests: matched.plannerTests }
+      : {}),
+    credId: batch.credId,
+    authenticatorData: batch.authenticatorData,
+    clientDataJSON: batch.clientDataJSON,
+    signature: batch.signature,
+  };
+  return { grant, line: encodeContractGrant(grant) };
 }
 export function verifyContractGrant(line, credential, expected, now) {
   try {
@@ -84,68 +298,225 @@ export function verifyContractGrant(line, credential, expected, now) {
     for (const field of ["repo", "ticket", "hash"])
       if (grant[field] !== expected[field])
         throw new Error("contract identity mismatch");
-    for (const field of ["approvedAt", "exp"])
+    if (Object.prototype.hasOwnProperty.call(grant, "batchHash")) {
+      const batch = {
+        kind: "contract-batch",
+        scope: grant.batchScope,
+        permissions: grant.permissions,
+        entries: grant.batchEntries,
+        approvedAt: grant.approvedAt,
+        exp: grant.exp,
+      };
+      if (grant.batchHash !== contractBatchHash(batch))
+        throw new Error("batchHash mismatch");
+      const entry = grant.batchEntries.find(
+        (item) => item.repo === grant.repo && item.ticket === grant.ticket,
+      );
       if (
-        typeof grant[field] !== "string" ||
-        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(grant[field]) ||
-        new Date(grant[field]).toISOString() !== grant[field]
+        !entry ||
+        entry.hash !== grant.hash ||
+        canonicalContract(entry.plannerTests ?? null) !==
+          canonicalContract(grant.plannerTests ?? null)
       )
-        throw new Error("invalid grant timestamp");
-    const approved = Date.parse(grant.approvedAt),
-      exp = Date.parse(grant.exp);
+        throw new Error("batch entry mismatch");
+      const expectedMergeGrant =
+        grant.permissions.mergeWhenReady === true || entry.mergeGrant === true;
+      if ((grant.mergeGrant === true) !== expectedMergeGrant)
+        throw new Error("mergeGrant permission mismatch");
+      if (
+        expected?.requireApprovePlans !== false &&
+        grant.permissions.approvePlans !== true
+      )
+        throw new Error("approvePlans permission not granted");
+      if (
+        expected?.requireMergeGrant === true &&
+        !(grant.mergeGrant === true && grant.permissions.mergeWhenReady === true)
+      )
+        throw new Error("mergeWhenReady permission not granted");
+      verifyPasskeyAssertion(
+        grant,
+        contractBatchChallenge(batch),
+        credential,
+        now,
+      );
+    } else {
+      if (expected?.requireMergeGrant === true && grant.mergeGrant !== true)
+        throw new Error("mergeGrant not granted");
+      verifyPasskeyAssertion(grant, contractChallenge(grant), credential, now);
+    }
+    return { valid: true, grant };
+  } catch {
+    return {
+      valid: false,
+      reason: "invalid, mismatched or expired contract approval",
+    };
+  }
+}
+export function parsePlanRecord(line) {
+  if (
+    typeof line !== "string" ||
+    Buffer.byteLength(line) > 16384 ||
+    !line.startsWith(`${PLAN_RECORD_PREFIX} `)
+  )
+    throw new Error("invalid plan record line");
+  let record;
+  try {
+    record = contractJSON(
+      decode(line.slice(PLAN_RECORD_PREFIX.length + 1).trim()).toString("utf8"),
+    );
+  } catch (error) {
+    throw new Error(
+      error instanceof Error && /duplicate/.test(error.message)
+        ? "duplicate plan record JSON key"
+        : "malformed plan record",
+    );
+  }
+  if (
+    !record ||
+    typeof record !== "object" ||
+    Array.isArray(record) ||
+    Object.keys(record).sort().join(",") !==
+      [...PLAN_RECORD_KEYS].sort().join(",") ||
+    record.kind !== "plan-record" ||
+    !ALLOWED_REPOS.includes(record.repo) ||
+    !TICKET.test(record.ticket ?? "") ||
+    !/^[a-f0-9]{64}$/.test(record.prevHash ?? "") ||
+    !/^[a-f0-9]{64}$/.test(record.hash ?? "") ||
+    typeof record.keyId !== "string" ||
+    !record.keyId
+  )
+    throw new Error("invalid plan record schema");
+  validatePlannerTests(record.plannerTests);
+  return record;
+}
+export function verifyPlanRecord(line, plannerCredential, expected, now) {
+  try {
+    const record = parsePlanRecord(line);
+    if (!Number.isFinite(now)) throw new Error("clock unavailable");
+    if (!isCanonicalIso(record.issuedAt) || !isCanonicalIso(record.exp))
+      throw new Error("invalid plan record timestamp");
+    const issuedAt = Date.parse(record.issuedAt),
+      exp = Date.parse(record.exp);
     if (
-      approved > now ||
+      issuedAt > now ||
       exp <= now ||
-      exp <= approved ||
-      exp - approved > MAX_GRANT_LIFETIME_MS
+      exp <= issuedAt ||
+      exp - issuedAt > MAX_GRANT_LIFETIME_MS
     )
-      throw new Error("contract grant expired or time invalid");
-    if (grant.credId !== credential?.credentialId)
-      throw new Error("unregistered passkey");
-    const jwk = credential?.publicKeyJwk;
+      throw new Error("plan record expired or time invalid");
+    if (record.keyId !== plannerCredential?.keyId)
+      throw new Error("unregistered planner key");
+    const jwk = plannerCredential?.publicKeyJwk;
     if (
       jwk?.kty !== "EC" ||
       jwk.crv !== "P-256" ||
       jwk.d !== undefined ||
       (jwk.alg !== undefined && jwk.alg !== "ES256")
     )
-      throw new Error("unsupported passkey");
+      throw new Error("unsupported planner key");
     const key = createPublicKey({ key: jwk, format: "jwk" });
-    const auth = decode(grant.authenticatorData),
-      client = decode(grant.clientDataJSON),
-      signature = decode(grant.signature);
+    const sig = decode(record.signature);
     if (
-      auth.length < 37 ||
-      !verify("sha256", Buffer.concat([auth, digest(client)]), key, signature)
+      !verify(
+        "sha256",
+        Buffer.from(planRecordPayload(record), "utf8"),
+        key,
+        sig,
+      )
     )
-      throw new Error("invalid passkey signature");
-    let cd;
-    try {
-      cd = JSON.parse(client.toString("utf8"));
-    } catch {
-      throw new Error("invalid WebAuthn client data");
-    }
-    const want = Buffer.from(contractChallenge(grant)),
-      got = Buffer.from(typeof cd?.challenge === "string" ? cd.challenge : "");
+      throw new Error("invalid planner signature");
     if (
-      cd.type !== "webauthn.get" ||
-      cd.crossOrigin === true ||
-      cd.origin !== credential.origin ||
-      want.length !== got.length ||
-      !timingSafeEqual(want, got)
+      record.repo !== expected?.repo ||
+      record.ticket !== expected?.ticket ||
+      record.hash !== expected?.hash ||
+      (expected?.prevHash !== undefined &&
+        record.prevHash !== expected.prevHash)
     )
-      throw new Error("WebAuthn context mismatch");
-    if (
-      typeof credential.rpId !== "string" ||
-      !auth.subarray(0, 32).equals(digest(credential.rpId)) ||
-      (auth[32] & 5) !== 5
-    )
-      throw new Error("passkey RP, presence or verification mismatch");
-    return { valid: true, grant };
+      throw new Error("plan record identity mismatch");
+    return { valid: true, record };
   } catch {
     return {
       valid: false,
-      reason: "invalid, mismatched or expired contract approval",
+      reason: "invalid, mismatched or expired plan record",
+    };
+  }
+}
+export function verifyScopedAmendment({
+  scopeGrantLine,
+  planRecordLine,
+  passkeyCredential,
+  plannerCredential,
+  expected,
+  now,
+}) {
+  try {
+    if (typeof scopeGrantLine !== "string")
+      throw new Error("missing scope grant");
+    let scopeGrant, permissions, entries;
+    if (scopeGrantLine.startsWith(`${CONTRACT_BATCH_PREFIX} `)) {
+      const verdict = verifyContractBatchGrant(
+        scopeGrantLine,
+        passkeyCredential,
+        now,
+      );
+      if (!verdict.valid) throw new Error(verdict.reason);
+      scopeGrant = verdict.batch;
+      permissions = scopeGrant.permissions;
+      entries = scopeGrant.entries;
+    } else if (scopeGrantLine.startsWith(`${CONTRACT_GRANT_PREFIX} `)) {
+      const parsed = parseContractGrant(scopeGrantLine);
+      if (!Object.prototype.hasOwnProperty.call(parsed, "batchHash"))
+        throw new Error("single-ticket grant does not carry scoped permissions");
+      const verdict = verifyContractGrant(
+        scopeGrantLine,
+        passkeyCredential,
+        {
+          repo: parsed.repo,
+          ticket: parsed.ticket,
+          hash: parsed.hash,
+          requireApprovePlans: false,
+        },
+        now,
+      );
+      if (!verdict.valid) throw new Error(verdict.reason);
+      scopeGrant = verdict.grant;
+      permissions = scopeGrant.permissions;
+      entries = scopeGrant.batchEntries;
+    } else {
+      throw new Error("unsupported scope grant format");
+    }
+    if (permissions?.plannerAmendments !== true)
+      throw new Error("plannerAmendments permission not granted");
+    const scopeEntry = entries.find(
+      (item) =>
+        item.repo === expected?.repo && item.ticket === expected?.ticket,
+    );
+    if (!scopeEntry) throw new Error("ticket outside signed scope");
+    const planVerdict = verifyPlanRecord(
+      planRecordLine,
+      plannerCredential,
+      {
+        repo: expected.repo,
+        ticket: expected.ticket,
+        prevHash: scopeEntry.hash,
+        hash: expected.hash,
+      },
+      now,
+    );
+    if (!planVerdict.valid) throw new Error(planVerdict.reason);
+    return {
+      valid: true,
+      scopeGrant,
+      planRecord: planVerdict.record,
+      mergeGrant: permissions.mergeWhenReady === true,
+    };
+  } catch (error) {
+    return {
+      valid: false,
+      reason:
+        error instanceof Error
+          ? error.message
+          : "invalid scoped amendment",
     };
   }
 }

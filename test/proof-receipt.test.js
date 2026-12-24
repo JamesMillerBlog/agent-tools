@@ -1,17 +1,8 @@
 // @ts-check
-import { execFileSync } from "node:child_process";
-import {
-  cpSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { parse as parseYaml } from "yaml";
 import { generateKeyPair, issueCert, CERT_TTL_SECONDS } from "../src/lib/attest.js";
 import {
   canonical,
@@ -30,6 +21,7 @@ import {
   proofReceiptArtifactName,
   resolveProofReceipts,
 } from "../src/lib/proof-receipt.js";
+import { verifyWorkflowsReceiptPatch } from "../src/lib/proof-receipt-patch.js";
 import {
   productionContractProofAdapters,
   runContractGate,
@@ -819,17 +811,12 @@ describe("JAM-414 proof receipt verification after 12 h cert expiry", () => {
 
   it("REQ-RECEIPT-6: admin patch applies cleanly to workflows (uploads proof receipt, keeps run_replay token-free) and docs/attestation.md documents 12 h TTL and receipt verification", () => {
     expect(existsSync(WORKFLOWS_PATCH)).toBe(true);
-    const dir = mkdtempSync(join(tmpdir(), "proof-receipt-patch-"));
-    cleanups.push(dir);
-    cpSync(join(REPO_ROOT, ".github/workflows"), join(dir, ".github/workflows"), {
-      recursive: true,
+    const { prArt, replayWf } = verifyWorkflowsReceiptPatch({
+      repoRoot: REPO_ROOT,
+      patchPath: WORKFLOWS_PATCH,
     });
-    execFileSync("git", ["init", "-q"], { cwd: dir });
-    execFileSync("git", ["apply", WORKFLOWS_PATCH], { cwd: dir });
 
     // Verify patched pr-artifacts.yml
-    const prArtText = readFileSync(join(dir, ".github/workflows/pr-artifacts.yml"), "utf8");
-    const prArt = parseYaml(prArtText);
     const uploadStep = prArt.jobs.publish.steps.find(
       (s) => typeof s.uses === "string" && s.uses.startsWith("actions/upload-artifact@"),
     );
@@ -840,8 +827,6 @@ describe("JAM-414 proof receipt verification after 12 h cert expiry", () => {
     expect(uploadStep.with?.["if-no-files-found"]).toBe("ignore");
 
     // Verify patched proof-replay.yml
-    const replayText = readFileSync(join(dir, ".github/workflows/proof-replay.yml"), "utf8");
-    const replayWf = parseYaml(replayText);
     const prepareStep = replayWf.jobs.replay.steps.find((s) => s.id === "prepare");
     expect(prepareStep?.run).toContain("resolveProofReceipts");
     const runReplayStep = replayWf.jobs.replay.steps.find((s) => s.id === "run_replay");

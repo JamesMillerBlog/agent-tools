@@ -9,8 +9,8 @@ A single WebAuthn passkey signature (`sdlc-contract-batch-v1`) can approve a **r
 | Flag | Default | Meaning when enabled | Fallback when disabled |
 | --- | --- | --- | --- |
 | `approvePlans` | ON (`true`) | Approves every listed contract and its planner tests without per-ticket clicks. | Falls back to per-ticket approval. |
-| `plannerAmendments` | OFF (`false`) | Allows later contract or planner-test changes within this scope only when backed by a planner-signed `sdlc-plan-record-v1` bound to `(repo, ticket, prevHash, hash, plannerTests)`. | Any contract/test change requires fresh human passkey approval. |
-| `mergeWhenReady` | OFF (`false`) | Enables `mergeGrant: true` on materialized per-contract ledger grants so approved work can merge after checks and proofs pass with unchanged planner tests. | Falls back to per-PR passkey grant. |
+| `plannerAmendments` | OFF (`false`) | Not yet operational: `verifyScopedAmendment` verifies a planner-signed `sdlc-plan-record-v1` bound to `(repo, ticket, prevHash, hash, plannerTests)`, but the gate does not call it yet. Contract or test changes still require fresh human passkey approval. | Any contract/test change requires fresh human passkey approval. |
+| `mergeWhenReady` | OFF (`false`) | Not yet operational: sets `mergeWhenReady: true` in the signed batch and `mergeGrant: true` on materialized per-contract ledger grants, but merge scripts do not consume `mergeGrant` yet. A per-PR passkey grant is still required to merge. | Falls back to per-PR passkey grant. |
 
 Single-ticket grants (`sdlc prework <ticket>`, `?kind=contract#<single>`, `relayContractGrant`, and single-ticket `verifyContractGrant`) remain unchanged.
 
@@ -34,7 +34,8 @@ sdlc prework --batch --repo JamesMillerBlog/agent-tools --file t1.json --file t2
 # Manifest JSON array (explicit or exported)
 sdlc prework --batch --repo JamesMillerBlog/agent-tools --manifest tickets.json --no-open
 
-# Scope resolved before signing (--project, --label, or --feature)
+# Scope flags (--project, --label, --feature) fail closed in the standalone CLI until a resolver is wired;
+# only explicit --file and --manifest inputs are supported without network/credentials.
 sdlc prework --batch --repo JamesMillerBlog/agent-tools --project "Q4 Automation" --no-open
 ```
 
@@ -58,9 +59,9 @@ Locked relay changes are packaged in [agent-tools.patch](../patches/batch-approv
 2. Rebuild relay assets and deploy:
    ```sh
    node relay/build-assets.mjs
-   (cd relay && ./deploy.sh)
+   ./relay/deploy.sh
    ```
-3. Generate a 2-ticket batch URL with `sdlc prework --batch --no-open` and open it in a browser through Cloudflare Access.
+3. Generate a 2-ticket batch URL with `sdlc prework --batch --repo JamesMillerBlog/agent-tools --file t1.json --file t2.json --no-open` and open it in a browser through Cloudflare Access.
 4. Verify the scope banner, resolved SHA-256 hashes, derived summaries, and 3 permission checkboxes (plans-only default), and confirm toggling any box updates `Exact signed text`.
 5. Approve once with a passkey and confirm the page waits for relay confirmation before showing approved and that one `sdlc-contract-grant-v1` comment per ticket lands on the designated ledger issue.
 6. Confirm single-ticket `sdlc prework <ticket>` continues to work unchanged.

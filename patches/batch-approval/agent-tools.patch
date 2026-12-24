@@ -106,7 +106,7 @@ index 2b37004..467141a 100644
 +  };
 +}
 diff --git a/relay/contract-page.js b/relay/contract-page.js
-index f8ac2f4..fe9ee10 100644
+index f8ac2f4..eae5c70 100644
 --- a/relay/contract-page.js
 +++ b/relay/contract-page.js
 @@ -2,13 +2,22 @@
@@ -311,7 +311,7 @@ index f8ac2f4..fe9ee10 100644
  export function createContractApp({
      document,
      credentials,
-@@ -164,7 +345,20 @@ export function createContractApp({
+@@ -164,7 +345,22 @@ export function createContractApp({
      now = Date.now,
  }) {
      const $ = (id) => document.getElementById(id);
@@ -321,6 +321,8 @@ index f8ac2f4..fe9ee10 100644
 +        params.get("kind") === "contract-batch";
      let request,
 +        lastSignedLine = null,
++        submittedBatchPermissions = null,
++        batchPermInputs = [],
 +        retryBtn = null,
 +        batchSignedPre = null,
 +        batchModeLabel = null,
@@ -332,7 +334,7 @@ index f8ac2f4..fe9ee10 100644
          busy = false;
      const status = (text) => {
          $("status").textContent = text;
-@@ -288,11 +482,266 @@ export function createContractApp({
+@@ -288,11 +484,285 @@ export function createContractApp({
          signedDetails.append(signedPre);
          list.append(signedDetails);
      }
@@ -358,37 +360,46 @@ index f8ac2f4..fe9ee10 100644
 +            exp: req.exp,
 +        });
 +    }
++    function setBatchPermissionsDisabled(disabled) {
++        for (const input of batchPermInputs) {
++            input.disabled = disabled;
++        }
++    }
++    function formatBatchPermissions(perms) {
++        const active = [];
++        if (perms.approvePlans) active.push("approve plans");
++        if (perms.plannerAmendments) active.push("planner-signed amendments");
++        if (perms.mergeWhenReady) active.push("merge when ready (flag only)");
++        return active.join(", ");
++    }
 +    function updateBatchPermissionsUI() {
++        const displayPerms = submittedBatchPermissions || batchPermissions;
++        const locked = submittedBatchPermissions !== null || lastSignedLine !== null;
 +        const anyEnabled =
-+            batchPermissions.approvePlans ||
-+            batchPermissions.plannerAmendments ||
-+            batchPermissions.mergeWhenReady;
-+        $("sign").disabled = !anyEnabled;
++            displayPerms.approvePlans ||
++            displayPerms.plannerAmendments ||
++            displayPerms.mergeWhenReady;
++        $("sign").disabled = !anyEnabled || locked || busy;
++        setBatchPermissionsDisabled(locked || busy);
 +        if (batchModeLabel) {
 +            if (!anyEnabled) {
 +                batchModeLabel.textContent =
 +                    "Select at least one permission to enable signing.";
 +            } else if (
-+                batchPermissions.approvePlans &&
-+                !batchPermissions.plannerAmendments &&
-+                !batchPermissions.mergeWhenReady
++                displayPerms.approvePlans &&
++                !displayPerms.plannerAmendments &&
++                !displayPerms.mergeWhenReady
 +            ) {
 +                batchModeLabel.textContent = "Mode: Approve plans only";
 +            } else {
-+                const active = [];
-+                if (batchPermissions.approvePlans) active.push("approve plans");
-+                if (batchPermissions.plannerAmendments)
-+                    active.push("planner-signed amendments");
-+                if (batchPermissions.mergeWhenReady)
-+                    active.push("merge when ready");
-+                batchModeLabel.textContent = `Mode: ${active.join(", ")}`;
++                batchModeLabel.textContent = `Mode: ${formatBatchPermissions(displayPerms)}`;
 +            }
 +        }
 +        if (batchSignedPre && request) {
 +            if (anyEnabled) {
 +                batchSignedPre.textContent = batchPayloadPreview(
 +                    request,
-+                    batchPermissions,
++                    displayPerms,
 +                );
 +            } else {
 +                batchSignedPre.textContent =
@@ -420,6 +431,7 @@ index f8ac2f4..fe9ee10 100644
 +
 +        const permsCard = el("section", undefined, "card permissions-card");
 +        permsCard.append(el("h2", "Permissions signed with passkey"));
++        batchPermInputs = [];
 +        const addPerm = (key, cls, labelText, checked) => {
 +            const label = el("label", undefined, "perm-option");
 +            const input = el("input");
@@ -427,9 +439,16 @@ index f8ac2f4..fe9ee10 100644
 +            input.className = cls;
 +            input.checked = checked;
 +            input.addEventListener("change", () => {
++                if (submittedBatchPermissions || lastSignedLine || busy) {
++                    input.checked = Boolean(
++                        (submittedBatchPermissions || batchPermissions)[key],
++                    );
++                    return;
++                }
 +                batchPermissions[key] = Boolean(input.checked);
 +                updateBatchPermissionsUI();
 +            });
++            batchPermInputs.push(input);
 +            label.append(input);
 +            label.append(el("span", labelText));
 +            permsCard.append(label);
@@ -449,7 +468,7 @@ index f8ac2f4..fe9ee10 100644
 +        addPerm(
 +            "mergeWhenReady",
 +            "perm-merge-when-ready",
-+            "Approve and merge when ready (skip per-PR passkey when checks and proofs pass)",
++            "Record mergeWhenReady flag (merge integration pending; per-PR passkey still required)",
 +            batchPermissions.mergeWhenReady,
 +        );
 +        batchModeLabel = el("p", "", "perm-mode-label");
@@ -582,24 +601,36 @@ index f8ac2f4..fe9ee10 100644
          $("sign").disabled = true;
          try {
 +            if (isBatch) {
++                submittedBatchPermissions = { ...batchPermissions };
++                updateBatchPermissionsUI();
 +                const line = await signContractBatchRequest(request, {
 +                    credentials,
 +                    config,
 +                    now,
-+                    permissions: batchPermissions,
++                    permissions: submittedBatchPermissions,
 +                });
 +                lastSignedLine = line;
 +                $("out").value = line;
 +                $("output").hidden = false;
 +                $("signed").textContent =
-+                    `${request.scope.kind}=${request.scope.label}: ${request.entries.length} contract(s); expires ${request.exp}`;
++                    `${request.scope.kind}=${request.scope.label}: ${request.entries.length} contract(s); permissions: ${formatBatchPermissions(submittedBatchPermissions)}; expires ${request.exp}`;
 +                await submitBatchLine(line);
 +                return;
 +            }
              const line = await signContractRequest(request, {
                  credentials,
                  config,
-@@ -340,10 +789,25 @@ export function createContractApp({
+@@ -322,6 +792,9 @@ export function createContractApp({
+                     : "Signed, but approval was not stored. Copy the grant line and ask the coordinator to retry the relay.",
+             );
+         } catch {
++            if (isBatch && !lastSignedLine) {
++                submittedBatchPermissions = null;
++            }
+             status(
+                 "Contract not approved: cancelled, expired or relay unavailable. No approval claimed.",
+             );
+@@ -340,10 +813,25 @@ export function createContractApp({
                  !config.rpId
              )
                  throw new Error();

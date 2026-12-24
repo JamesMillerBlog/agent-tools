@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { failure, success } from "../lib/json.js";
 import { parseContract, TICKET } from "../lib/proof-contract.js";
 import {
+  CONTRACT_BATCH_PREFIX,
   MAX_BATCH_CONTRACTS,
   compareBatchEntries,
   validateBatchScope,
@@ -11,6 +12,15 @@ import {
 import { contractAuthority } from "../lib/contract-authority.js";
 import { ALLOWED_REPOS } from "../lib/grant.js";
 export const MAX_BATCH_FRAGMENT_LENGTH = 160000;
+// Relay POST /grant rejects bodies > 16384 bytes (HTTP 413, relay/worker.js MAX_BODY_BYTES),
+// and parseContractBatchGrant / parseContractGrant reject lines > 16384 bytes.
+// Reserve space inside the 16384-byte limit for:
+//   - WebAuthn assertion fields in the signed batch line (credId, authenticatorData, clientDataJSON, signature)
+//   - JSON request wrapper `{"line":"..."}` (~12 bytes)
+//   - Materialized per-contract grant overhead in parseContractGrant (batchHash + extra fields)
+export const MAX_BATCH_GRANT_BODY_BYTES = 16384;
+const ESTIMATED_ASSERTION_OVERHEAD_BYTES = 1024;
+const ESTIMATED_MATERIALIZATION_OVERHEAD_BYTES = 512;
 const exec = promisify(execFile);
 async function input(path) {
   if (path !== "-") {
@@ -75,6 +85,35 @@ function parseTicketExport(exported, expectedTicket) {
 function batchFragment(payload) {
   return `#${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
 }
+function estimateSignedBatchBodyBytes(entries, scope, exp) {
+  const signedEntries = entries.map((item) => {
+    const entry = { repo: item.repo, ticket: item.ticket, hash: item.hash };
+    if (Array.isArray(item.plannerTests)) entry.plannerTests = item.plannerTests;
+    return entry;
+  });
+  const payload = {
+    kind: "contract-batch",
+    scope,
+    // "false" is 1 byte longer than "true" in JSON, so all-false is worst-case for size.
+    permissions: {
+      approvePlans: false,
+      plannerAmendments: false,
+      mergeWhenReady: false,
+    },
+    entries: signedEntries,
+    approvedAt: exp,
+    exp,
+  };
+  const encodedLen = Buffer.from(JSON.stringify(payload)).toString("base64url").length;
+  const lineBytes = CONTRACT_BATCH_PREFIX.length + 1 + encodedLen;
+  const jsonWrapperBytes = 12; // {"line":"..."}
+  return (
+    lineBytes +
+    jsonWrapperBytes +
+    ESTIMATED_ASSERTION_OVERHEAD_BYTES +
+    ESTIMATED_MATERIALIZATION_OVERHEAD_BYTES
+  );
+}
 export function buildBatchApprovalUrls(
   items,
   {
@@ -82,6 +121,7 @@ export function buildBatchApprovalUrls(
     exp = new Date(Date.now() + 23 * 3600000).toISOString(),
     maxFragmentChars = MAX_BATCH_FRAGMENT_LENGTH,
     maxEntries = MAX_BATCH_CONTRACTS,
+    maxGrantBodyBytes = MAX_BATCH_GRANT_BODY_BYTES,
   } = {},
 ) {
   if (!Array.isArray(items) || !items.length)
@@ -138,6 +178,15 @@ export function buildBatchApprovalUrls(
       throw new Error(
         `single contract ${item.ticket} exceeds fragment limit (${singleFrag.length} > ${maxFragmentChars})`,
       );
+    const singleGrantBytes = estimateSignedBatchBodyBytes(
+      [item],
+      resolvedScope,
+      exp,
+    );
+    if (singleGrantBytes > maxGrantBodyBytes)
+      throw new Error(
+        `single contract ${item.ticket} exceeds signed grant body limit (${singleGrantBytes} > ${maxGrantBodyBytes})`,
+      );
     const candidate = [...current, item];
     const candidateFrag = batchFragment({
       kind: "contract-batch",
@@ -145,9 +194,16 @@ export function buildBatchApprovalUrls(
       exp,
       entries: candidate,
     });
+    const candidateGrantBytes = estimateSignedBatchBodyBytes(
+      candidate,
+      resolvedScope,
+      exp,
+    );
     if (
       current.length > 0 &&
-      (candidate.length > maxEntries || candidateFrag.length > maxFragmentChars)
+      (candidate.length > maxEntries ||
+        candidateFrag.length > maxFragmentChars ||
+        candidateGrantBytes > maxGrantBodyBytes)
     ) {
       chunks.push(current);
       current = [item];
@@ -243,7 +299,9 @@ async function runBatch(rest, context, dependencies) {
     const rawItems = [];
     if (scopeOpt) {
       if (typeof dependencies.resolveScope !== "function")
-        throw new Error("scope resolver unavailable; provide --manifest or --file");
+        throw new Error(
+          `--${scopeOpt.kind} requires a scope resolver, which is not available in this CLI build (only explicit --file and --manifest inputs are supported without network/credentials)`,
+        );
       const resolved = await dependencies.resolveScope({
         kind: scopeOpt.kind,
         label: scopeOpt.label,
@@ -304,9 +362,11 @@ async function runBatch(rest, context, dependencies) {
     const exp = new Date(nowMs + 23 * 3600000).toISOString();
     const batches = buildBatchApprovalUrls(items, { scope, exp });
     const approvalUrls = batches.map((b) => b.url);
-    context.stdout?.(
-      `Batch scope: ${scope.kind}=${scope.label} (${items.length} contract(s) across ${batches.length} batch URL(s))\n${approvalUrls.map((u, i) => `Batch ${i + 1}/${batches.length}: ${u}`).join("\n")}\n`,
-    );
+    if (!context.json) {
+      context.stdout?.(
+        `Batch scope: ${scope.kind}=${scope.label} (${items.length} contract(s) across ${batches.length} batch URL(s))\n${approvalUrls.map((u, i) => `Batch ${i + 1}/${batches.length}: ${u}`).join("\n")}\n`,
+      );
+    }
     if (!noOpen) {
       for (const url of approvalUrls) {
         await (dependencies.open || openPage)(url);

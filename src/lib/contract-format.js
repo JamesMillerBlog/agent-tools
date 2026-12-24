@@ -352,7 +352,7 @@ export function validatePlannerTests(list) {
     return { path: entry.path, sha256: entry.sha256 };
   });
   for (let i = 1; i < normalized.length; i++) {
-    if (!(normalized[i - 1].path < normalized[i].path))
+    if (!(normalized[i - 1].path.localeCompare(normalized[i].path, "en") < 0))
       throw new Error("plannerTests must be strictly sorted and unique");
   }
   return normalized;

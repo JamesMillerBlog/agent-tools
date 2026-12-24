@@ -452,6 +452,7 @@ export async function defaultDockerRunner(args, opts) {
  * @param {{
  *   anchor: string,
  *   at?: number,
+ *   receiptAt?: number,
  *   repo?: string,
  *   head?: string,
  *   base?: string,
@@ -473,6 +474,7 @@ export async function defaultDockerRunner(args, opts) {
  *   dockerRemove?: (name:string)=>Promise<any>,
  *   dockerKill?: (name:string)=>Promise<any>,
  *   runCommand?: typeof defaultRunCommand,
+ *   resolveReceiptAt?: (record:any)=>Promise<number|undefined>,
  *   now?: () => number,
  * }} [deps] */
 export async function replayRecord(record, options, deps = {}) {
@@ -514,9 +516,16 @@ export async function replayRecord(record, options, deps = {}) {
   });
 
   // 1. Verify signed record (signature, certificate, repo, head SHA, image).
+  const receiptAt =
+    options.receiptAt !== undefined
+      ? options.receiptAt
+      : deps.resolveReceiptAt
+        ? await deps.resolveReceiptAt(record)
+        : undefined;
   const verdict = verifyRecord(record, {
     anchor: options.anchor,
     at: startedAt,
+    ...(receiptAt !== undefined ? { receiptAt } : {}),
     repo: options.repo,
     head: options.head,
     image: options.image,

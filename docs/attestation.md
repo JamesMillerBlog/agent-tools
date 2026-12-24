@@ -42,6 +42,24 @@ PR body block, inside the managed section: `<!-- sdlc:attest v1 BASE64URL(JSON) 
 - `sdlc recipe create` runs the keygen in the container, certifies, and writes `/run/sdlc/attest.cert`. With no CA key it
   warns and continues; that container's PRs then fail the gate.
 
+## Proof record lifetime and receipt verification (JAM-414)
+
+Container attestation certificates keep `CERT_TTL_SECONDS = 12 * 60 * 60` (12 hours). This limits the window in which an
+ephemeral container key can sign new attestations or proof records.
+
+To keep already-published proof records valid after the 12 hour certificate expires (for example on PR close/reopen,
+edits, or CI re-runs), `.github/workflows/pr-artifacts.yml` uploads a trusted, immutable GitHub Actions artifact named
+`sdlc-proof-receipt-<head>` containing `proof-receipt.json` (canonical `recordId`s for that head SHA). CI verifiers
+(`contract-gate`, `proof-transport`, `proof-layout-gate`, and `proof-replay`) look up the earliest server-assigned
+`created_at` timestamp from verified `pr-artifacts.yml` artifacts for the exact head SHA and pass it as `receiptAt` to
+`verifyRecord`.
+
+- Verification fails closed when no trusted receipt exists after certificate expiry, when a record is uploaded after
+  `cert.exp`, when `receiptAt < cert.nbf`, when `record.createdAt > receiptAt`, on a stale head, or on a tampered record.
+- Untrusted workflows, fork artifacts, and expired artifacts are ignored.
+- Local CLI commands (`sdlc proof verify` / `sdlc proof replay`) reject `--receipt-at` flags and enforce live-clock
+  verification.
+
 ## Weakest points (plainly)
 
 1. Same-user host agent: `docker exec` runs as the Mac user and can read `/run/sdlc/attest.key` and the token

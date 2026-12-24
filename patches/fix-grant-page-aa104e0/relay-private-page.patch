@@ -1,0 +1,20 @@
+diff --git a/relay/private-page.mjs b/relay/private-page.mjs
+index 5a8129f..ee4c89e 100644
+--- a/relay/private-page.mjs
++++ b/relay/private-page.mjs
+@@ -134,9 +134,15 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
+         check_runs: (Array.isArray(data?.check_runs) ? data.check_runs : [])
+           .slice(0, 100)
+           .map((run) => ({
++            id:
++              typeof run?.id === "number" && Number.isSafeInteger(run.id)
++                ? run.id
++                : null,
+             name: text(run?.name),
+             conclusion: text(run?.conclusion),
+             status: text(run?.status),
++            started_at: text(run?.started_at),
++            completed_at: text(run?.completed_at),
+           })),
+       }
+     : {

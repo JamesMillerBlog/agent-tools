@@ -73,7 +73,16 @@ export async function parseContractRequest(fragment, config, now) {
     return {
         repo: request.repo,
         ticket: request.ticket,
-        title: typeof request.title === "string" && request.title.trim() ? request.title.trim() : "",
+        title:
+            typeof request.title === "string"
+                ? request.title
+                      .replace(
+                          /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,
+                          "",
+                      )
+                      .trim()
+                      .slice(0, 200)
+                : "",
         hash,
         contract,
         exp: request.exp,
@@ -201,7 +210,7 @@ export function createContractApp({
         };
         addMeta("Repo", req.repo);
         addMeta("Ticket", req.ticket);
-        addMeta("Linear title", req.title || req.ticket);
+        addMeta("Linear title (unverified link metadata)", req.title || req.ticket);
         addMeta("Expires", req.exp);
         addMeta("Contract SHA-256", req.hash, "hash-value");
         summary.append(dl);

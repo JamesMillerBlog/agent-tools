@@ -74,19 +74,23 @@ describe('REQ-GVF-1: single producer, workflow permissions, competing runs, and 
     const nativeLanded = Boolean(
       parseDocument(readFileSync(join(wfDir, 'self-gate.yml'), 'utf8'), { uniqueKeys: true }).toJS()?.jobs?.['grant-valid'],
     );
+    // Scalar `permissions: write-all` grants checks: write, so normalize it wherever the
+    // no-checks-write invariant reads a permissions block (the legacy topChecks assertion
+    // below stays raw and therefore still refuses write-all).
+    const checksOf = perms => (perms === 'write-all' ? 'write' : perms?.checks);
     const producers = [];
 
     for (const file of files) {
       const raw = readFileSync(join(wfDir, file), 'utf8');
       const doc = parseDocument(raw, { uniqueKeys: true }).toJS();
       const topChecks = doc?.permissions?.checks;
-      const jobChecks = Object.values(doc?.jobs ?? {}).map(j => j?.permissions?.checks);
-      const allChecks = [topChecks, ...jobChecks];
+      const jobChecks = Object.values(doc?.jobs ?? {}).map(j => checksOf(j?.permissions));
+      const allChecks = [checksOf(doc?.permissions), ...jobChecks];
       if (nativeLanded) {
         expect(allChecks, `${file} must not request checks: write`).not.toContain('write');
         if (file === 'grant-valid.yml') {
           expect(doc?.permissions?.actions, `${file} must be the rerun-only workflow`).toBe('write');
-          expect(doc?.permissions?.checks, `${file} must not request checks: write`).toBeUndefined();
+          expect(checksOf(doc?.permissions), `${file} must not request checks: write`).toBeUndefined();
         }
         for (const [id, job] of Object.entries(doc?.jobs ?? {})) {
           if (job?.name === 'sdlc / grant-valid') producers.push(`${file}:${id}`);

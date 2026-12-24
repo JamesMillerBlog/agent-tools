@@ -46,6 +46,12 @@ legacy synthetic runs while still rejecting spoofed runs. Ruleset `30002657`, `i
     `sdlc / grant-valid` run from app `15368` (including a spoofed UUID on a synthetic `/runs/<id>`
     URL) is still rejected as competing, so `bin/merge-pr.sh` stays fail-closed against
     `POST /check-runs` spoofing.
+- **Rerun budget note:** GitHub limits each workflow run to a fixed number of re-runs (50, and
+  individual job re-runs count against it). An ungranted PR burns one re-run per 5-minute sweep
+  while its native grant job stays failed, so grants should be posted promptly. If the budget is
+  exhausted before a grant arrives, any new `pull_request` event creates a fresh `sdlc` run with a
+  fresh budget: push a commit, or close and reopen the PR, then post the grant; the stuck-PR
+  fallback below (merge `main`, re-attest, re-grant) also covers this case.
 
 ## Admin apply (Patricia, on `main` in ONE atomic commit)
 
@@ -135,5 +141,9 @@ git apply -R patches/grant-native/bin-merge-pr.patch
 npm test
 ```
 
-Legacy synthetic runs already on unchanged heads keep working after rollback; `bin/merge-pr.mjs`
-accepts both shapes either way.
+After rollback, `bin/merge-pr.mjs` accepts only the legacy `grant-valid:<pr>:<head>` synthetic
+runs again (the native-job acceptance is reverted with everything else), and the retired
+`grant-valid.yml` producer is restored. A head that already carries a native `sdlc / grant-valid`
+job run is then rejected as a competing run by the reverted merger, so affected PRs recover by
+moving to a fresh head: push a new commit (or merge `main` via the container route), re-attest,
+and re-grant the new head. Heads that only ever had legacy synthetic runs keep working unchanged.

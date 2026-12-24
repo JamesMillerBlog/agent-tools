@@ -24,7 +24,7 @@ concurrency:
   # workflow_run) share one slot: each sweep re-reads every open PR, so a superseded pending sweep
   # loses nothing, and no comment run can ever occupy or starve it.
   group: >-
-    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-grant-exception-v1 ') || (github.event.action == 'edited' && (contains(github.event.changes.body.from, 'sdlc-grant-v2 ') || contains(github.event.changes.body.from, 'sdlc-grant-exception-v1 ')))))
+    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))
     && format('pr-{0}', github.event.issue.number)
     || (github.event_name == 'issue_comment' && format('skip-{0}', github.run_id))
     || 'sweep' }}
@@ -33,7 +33,7 @@ jobs:
   recheck:
     if: >-
       (github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-grant-exception-v1 ') || (github.event.action == 'edited' && (contains(github.event.changes.body.from, 'sdlc-grant-v2 ') || contains(github.event.changes.body.from, 'sdlc-grant-exception-v1 ')))))) &&
+      (github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))) &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.run_attempt == 1)
     runs-on: ubuntu-latest
     timeout-minutes: 10

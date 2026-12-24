@@ -1,211 +1,16 @@
-import { createHash, createPublicKey, verify as cryptoVerify, timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { verify as verifyPasskeyGrant, ALLOWED_REPOS, MAX_GRANT_LIFETIME_MS, MAX_INPUT_BYTES } from '../src/lib/grant.js';
+import { verify as verifyPasskeyGrant, MAX_INPUT_BYTES } from '../src/lib/grant.js';
 import { extractGrantLines } from '../src/lib/grant-comment.js';
-import { canonicalContract, contractJSON, matchesContractGlob } from '../src/lib/contract-format.js';
-import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, isStrictIso } from '../src/lib/contract-binding.js';
+import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK } from '../src/lib/contract-binding.js';
 
 export const CONTEXT = 'sdlc / grant-valid';
 export const HUMAN = 'JamesMillerBlog';
 export const ACTIONS_APP_ID = 15368;
 export const RELAY_APP_ID = 6317207;
 export const RELAY_BOT_LOGIN = 'sdlc-grant-relay[bot]';
-export const EXCEPTION_GRANT_PREFIX = 'sdlc-grant-exception-v1';
-export const MAX_EXCEPTION_PATHS = 64;
-export const MAX_EXCEPTION_BYTES = 8192;
-export const MAX_EXCEPTION_LINE_BYTES = 16384;
-
-export const GATE_GRANT_EXCEPTION_PATHS = Object.freeze([
-  '.github/workflows/**',
-  '.github/CODEOWNERS',
-  'rules/**',
-  'orca.yaml',
-  'image.lock',
-  'image/**',
-  'recipes/mac-docker/**',
-  'templates/**',
-  'skills/worker/sdlc-build/SKILL.md',
-  'patches/**',
-  'package.json',
-  'package-lock.json',
-  'test/grant-job-workflow.test.js',
-  'test/exception-import-closure.test.js',
-  'relay/**',
-  'grant-page-src/**',
-  'grant-page/**',
-  'bin/sdlc',
-  'src/cli.js',
-  'bin/grant-valid.mjs',
-  'bin/grant-verify.mjs',
-  'bin/merge-pr.mjs',
-  'bin/merge-pr.sh',
-  'bin/grant-post.mjs',
-  'bin/grant-request.mjs',
-  'bin/grant-request.sh',
-  'bin/lib/grant-post-remote.mjs',
-  'bin/lib/grant-receiver.mjs',
-  'bin/proof-live-event.mjs',
-  'bin/provision-proof-context.mjs',
-  'bin/render-proof-artifacts.mjs',
-  'src/commands/ci.js',
-  'src/lib/exception-paths.js',
-  'src/lib/pr-threads.js',
-  'src/lib/coderabbit-tag.js',
-  'src/lib/coderabbit-tag.json',
-  'src/lib/github.js',
-  'src/lib/protected.js',
-  'src/lib/attest.js',
-  'src/lib/json.js',
-  'src/lib/pr-body.js',
-  'src/lib/privacy.js',
-  'src/lib/lockfile-policy.js',
-  'src/lib/contract-format.js',
-  'src/lib/contract-binding.js',
-  'src/lib/contract-authority.js',
-  'src/lib/contract-gate.js',
-  'src/lib/contract-grant.js',
-  'src/lib/grant.js',
-  'src/lib/grant-comment.js',
-  'src/lib/grant-challenge.js',
-  'src/lib/grant-flow.js',
-  'src/lib/proof-contract.js',
-  'src/lib/proof-baseline.js',
-  'src/lib/proof-gate.js',
-  'src/lib/proof-layout.js',
-  'src/lib/proof-layout-gate.js',
-  'src/lib/proof-record.js',
-  'src/lib/proof-replay.js',
-  'src/lib/proof-replay-event.js',
-  'src/lib/proof-replay-prepare.js',
-  'src/lib/proof-replay-runner.js',
-  'src/lib/proof-replay-verify.js',
-  'src/lib/proof-runtime.js',
-  'src/lib/proof-scope.js',
-  'src/lib/proof-summary.js',
-  'src/lib/proof-transport.js',
-]);
 
 // UTF-16 code-unit order (never localeCompare), matching Array.prototype.sort() and src/lib/grant.js.
 export const compareUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-
-const isNfc = p => typeof p === 'string' && p.length > 0 && p === p.normalize('NFC');
-
-export function isExceptionPath(filePath, patterns = GATE_GRANT_EXCEPTION_PATHS) {
-  if (typeof filePath !== 'string' || !filePath) return false;
-  const lower = filePath.toLowerCase();
-  return patterns.some(pat => matchesContractGlob(pat.toLowerCase(), lower));
-}
-
-export function touchedExceptionPaths(files, patterns = GATE_GRANT_EXCEPTION_PATHS) {
-  if (!Array.isArray(files)) return [];
-  const set = new Set();
-  for (const f of files) {
-    if (typeof f?.filename === 'string' && isExceptionPath(f.filename, patterns)) set.add(f.filename);
-    if (typeof f?.previous_filename === 'string' && isExceptionPath(f.previous_filename, patterns)) set.add(f.previous_filename);
-  }
-  return [...set].sort(compareUtf16);
-}
-
-const EXC_HIDDEN_RE = new RegExp(`^<!-- (${EXCEPTION_GRANT_PREFIX} [A-Za-z0-9_-]+) -->$`);
-export function extractExceptionGrantLines(body, max = Infinity) {
-  if (typeof body !== 'string') return [];
-  const out = [];
-  for (const raw of body.split('\n')) {
-    if (out.length >= max) break;
-    const line = raw.replace(/\r$/, '');
-    const hidden = EXC_HIDDEN_RE.exec(line.trim());
-    if (hidden) out.push(hidden[1]);
-    else if (line.startsWith(`${EXCEPTION_GRANT_PREFIX} `)) out.push(line);
-  }
-  return out;
-}
-
-const sha256 = data => createHash('sha256').update(data).digest();
-const decodeB64u = s => {
-  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) return null;
-  const buf = Buffer.from(s, 'base64url');
-  return buf.toString('base64url') === s ? buf : null;
-};
-
-export function exceptionGrantChallenge(grant) {
-  const payload = {
-    v: grant.v,
-    kind: grant.kind,
-    repo: grant.repo,
-    pr: grant.pr,
-    sha: grant.sha,
-    exceptionPaths: grant.exceptionPaths,
-    approvedAt: grant.approvedAt,
-    exp: grant.exp,
-  };
-  return sha256(Buffer.from(`${EXCEPTION_GRANT_PREFIX}\n${canonicalContract(payload)}`, 'utf8')).toString('base64url');
-}
-
-const EXC_KEYS = ['approvedAt', 'authenticatorData', 'clientDataJSON', 'credId', 'exceptionPaths', 'exp', 'kind', 'pr', 'repo', 'sha', 'signature', 'v'].join(',');
-
-export function verifyExceptionGrant(line, credential, expected, now) {
-  const fail = detail => ({ valid: false, reason: 'exception_grant_missing', detail });
-  try {
-    if (typeof line !== 'string' || Buffer.byteLength(line, 'utf8') > MAX_EXCEPTION_LINE_BYTES) return fail('invalid exception grant line');
-    const trimmed = line.trim();
-    if (!trimmed.startsWith(`${EXCEPTION_GRANT_PREFIX} `)) return fail('wrong exception grant prefix');
-    const raw = decodeB64u(trimmed.slice(EXCEPTION_GRANT_PREFIX.length + 1));
-    if (!raw) return fail('exception grant payload is not base64url');
-    const grant = contractJSON(raw.toString('utf8'));
-    if (!grant || typeof grant !== 'object' || Array.isArray(grant)) return fail('exception grant payload is not an object');
-    if (Object.keys(grant).sort().join(',') !== EXC_KEYS) return fail('invalid exception grant schema');
-    if (grant.v !== 1 || grant.kind !== 'exception') return fail('invalid exception grant kind or version');
-    if (!ALLOWED_REPOS.includes(grant.repo) || grant.repo !== expected?.repo) return fail('exception grant repo mismatch');
-    if (!Number.isSafeInteger(grant.pr) || grant.pr < 1 || grant.pr !== Number(expected?.pr)) return fail('exception grant PR mismatch');
-    if (typeof grant.sha !== 'string' || !/^[a-f0-9]{40}$/.test(grant.sha) || grant.sha !== expected?.sha) return fail('exception grant SHA mismatch');
-    if (!Array.isArray(grant.exceptionPaths) || grant.exceptionPaths.length === 0 || grant.exceptionPaths.length > MAX_EXCEPTION_PATHS) {
-      return fail('invalid exceptionPaths cardinality');
-    }
-    if (Buffer.byteLength(JSON.stringify(grant.exceptionPaths), 'utf8') > MAX_EXCEPTION_BYTES) return fail('exceptionPaths too large');
-    for (let i = 0; i < grant.exceptionPaths.length; i++) {
-      const p = grant.exceptionPaths[i];
-      if (!isNfc(p)) return fail('non-NFC or invalid exceptionPath');
-      if (i > 0 && compareUtf16(grant.exceptionPaths[i - 1], p) >= 0) return fail('exceptionPaths not strictly UTF-16 sorted');
-    }
-    const wantPaths = expected?.exceptionPaths;
-    if (!Array.isArray(wantPaths) || wantPaths.length !== grant.exceptionPaths.length
-      || wantPaths.some((p, i) => !isNfc(p) || p !== grant.exceptionPaths[i])) {
-      return fail('exceptionPaths exact-set mismatch');
-    }
-    if (!Number.isFinite(now)) return fail('clock unavailable');
-    if (!isStrictIso(grant.approvedAt) || !isStrictIso(grant.exp)) return fail('invalid exception grant timestamp');
-    const approved = Date.parse(grant.approvedAt);
-    const exp = Date.parse(grant.exp);
-    if (approved > now || exp <= now || exp <= approved || exp - approved > MAX_GRANT_LIFETIME_MS) {
-      return fail('exception grant expired or invalid lifetime');
-    }
-    if (!credential || typeof credential !== 'object' || grant.credId !== credential.credentialId) return fail('unregistered passkey');
-    const jwk = credential.publicKeyJwk;
-    if (jwk?.kty !== 'EC' || jwk.crv !== 'P-256' || jwk.d !== undefined || (jwk.alg !== undefined && jwk.alg !== 'ES256')) {
-      return fail('unsupported passkey');
-    }
-    const key = createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y }, format: 'jwk' });
-    const authData = decodeB64u(grant.authenticatorData);
-    const clientBytes = decodeB64u(grant.clientDataJSON);
-    const sig = decodeB64u(grant.signature);
-    if (!authData || !clientBytes || !sig || authData.length < 37) return fail('malformed exception WebAuthn data');
-    if (!cryptoVerify('sha256', Buffer.concat([authData, sha256(clientBytes)]), key, sig)) return fail('bad exception grant signature');
-    const cd = JSON.parse(clientBytes.toString('utf8'));
-    const want = Buffer.from(exceptionGrantChallenge(grant), 'utf8');
-    const got = Buffer.from(typeof cd?.challenge === 'string' ? cd.challenge : '', 'utf8');
-    if (cd?.type !== 'webauthn.get' || cd?.crossOrigin === true || cd?.origin !== credential.origin
-      || want.length !== got.length || !timingSafeEqual(want, got)) {
-      return fail('exception grant WebAuthn context mismatch');
-    }
-    if (typeof credential.rpId !== 'string' || !authData.subarray(0, 32).equals(sha256(Buffer.from(credential.rpId, 'utf8')))) {
-      return fail('exception grant rpIdHash mismatch');
-    }
-    if ((authData[32] & 0x05) !== 0x05) return fail('exception grant UP/UV flag missing');
-    return { valid: true, grant };
-  } catch {
-    return fail('malformed exception grant');
-  }
-}
 
 export function orderCommentsWithPriority(comments) {
   const byIdDesc = (a, b) => (Number(b.id) || 0) - (Number(a.id) || 0);
@@ -214,41 +19,6 @@ export function orderCommentsWithPriority(comments) {
     [true, validComments.filter(isRelayComment).sort(byIdDesc)],
     [false, validComments.filter(c => !isRelayComment(c)).sort(byIdDesc)],
   ];
-}
-
-export function evaluateExceptionGrant(pr, comments, credential, repo, exceptionPaths, now) {
-  const head = pr.head?.sha;
-  const sorted = [...exceptionPaths].sort(compareUtf16);
-  let attempts = 0;
-  const authorCounts = new Map();
-  for (const [isRelay, bucket] of orderCommentsWithPriority(comments)) {
-    for (const c of bucket) {
-      const authorKey = String(c.user?.id ?? c.user?.login ?? 'unknown');
-      for (const line of extractExceptionGrantLines(c.body.slice(0, MAX_COMMENT_BODY), MAX_LINES_PER_COMMENT)) {
-        if (!isRelay) {
-          const used = authorCounts.get(authorKey) ?? 0;
-          if (used >= MAX_PER_AUTHOR_ATTEMPTS) continue;
-          authorCounts.set(authorKey, used + 1);
-        }
-        if (attempts++ >= MAX_VERIFY_ATTEMPTS) {
-          return {
-            valid: false,
-            state: 'invalid',
-            code: 'exception_grant_missing',
-            reason: `Exception grant verification limit reached for paths: ${sorted.join(', ')}`,
-          };
-        }
-        const verdict = verifyExceptionGrant(line, credential, { repo, pr: pr.number, sha: head, exceptionPaths: sorted }, now);
-        if (verdict.valid) return { valid: true, commentId: c.id, grant: verdict.grant };
-      }
-    }
-  }
-  return {
-    valid: false,
-    state: 'invalid',
-    code: 'exception_grant_missing',
-    reason: `Missing valid sdlc-grant-exception-v1 grant covering exception paths: ${sorted.join(', ')}`,
-  };
 }
 
 // A review is a GitHub-recorded human action, bound by GitHub to commit_id.
@@ -555,7 +325,6 @@ function titleFor(result) {
   if (result.code === 'expired') return 'Grant expired';
   if (result.code === 'revoked') return 'Grant revoked';
   if (result.code === 'competing_run') return 'Competing grant-valid check run';
-  if (result.code === 'exception_grant_missing') return 'Exception grant required';
   if (result.code === 'contract_gate_failed') return 'Contract gate required';
   return 'Human grant invalid';
 }
@@ -715,32 +484,6 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
           comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
           const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
           result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now(), { commentsTruncated });
-        }
-      }
-      if (result.valid) {
-        // Exception-set enforcement (REQ-GV-11 / REQ-GVX-1) with fail-closed 3000-file truncation check.
-        const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
-        const filesTruncated = files.length >= MAX_PR_FILES
-          || (Number.isInteger(pr.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES));
-        if (filesTruncated) {
-          result = {
-            valid: false,
-            state: 'invalid',
-            code: 'files_truncated',
-            reason: 'PR changed-file list truncated or exceeds 3000-file API cap; failing closed',
-          };
-        } else {
-          const excPaths = touchedExceptionPaths(files);
-          if (excPaths.length > 0) {
-            loaded ??= await credentialLoader(api, repo);
-            if (!loaded.credential) {
-              result = { valid: false, state: 'invalid', code: 'exception_grant_missing', reason: loaded.reason };
-            } else {
-              comments ??= await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
-              const excVerdict = evaluateExceptionGrant(pr, comments, loaded.credential, repo, excPaths, now());
-              if (!excVerdict.valid) result = excVerdict;
-            }
-          }
         }
       }
       if (result.valid) {

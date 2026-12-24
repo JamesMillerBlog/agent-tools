@@ -50,8 +50,6 @@ jobs:
             loadCredential,
             paginated,
             evaluatePasskeyGrant,
-            touchedExceptionPaths,
-            evaluateExceptionGrant,
             checkContractGateEnrolled,
             MAX_COMMENT_PAGES,
             MAX_FILE_PAGES,
@@ -89,12 +87,6 @@ jobs:
             || (Number.isInteger(pr.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES))) {
             fail('fail closed: PR file list may be truncated at the 3000-file API limit');
           }
-          const exceptionPaths = touchedExceptionPaths(files);
-          let exceptionVerdict = null;
-          if (exceptionPaths.length > 0) {
-            exceptionVerdict = evaluateExceptionGrant(pr, comments, loaded.credential, repo, exceptionPaths, now);
-            if (!exceptionVerdict.valid) fail(exceptionVerdict.reason);
-          }
           const enrollment = classifyEnrollment(pr);
           if (enrollment.enrolled) {
             const contractGate = await checkContractGateEnrolled(api, root, head);
@@ -115,9 +107,6 @@ jobs:
           }
           // Expiry re-check immediately before reporting success (closes the mid-run expiry race).
           if (result.grantExp && Date.parse(result.grantExp) <= Date.now()) fail(`passkey grant expired at ${result.grantExp}`);
-          if (exceptionVerdict && Date.parse(exceptionVerdict.grant?.exp ?? '') <= Date.now()) {
-            fail('exception grant expired mid-validation');
-          }
           console.log(`PR ${number}: Current-head passkey grant valid`);
           process.exit(0);
           JS

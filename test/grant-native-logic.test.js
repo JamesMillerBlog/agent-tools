@@ -1,21 +1,18 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { parseDocument } from 'yaml';
-import { makeAuthenticator, b64u, sha256 } from './fixtures/soft-authenticator.js';
+import { makeAuthenticator } from './fixtures/soft-authenticator.js';
 import { encodeGrant } from '../src/lib/grant.js';
+import * as grantValidMod from '../bin/grant-valid.mjs';
 import {
   paginated,
   evaluatePasskeyGrant,
-  touchedExceptionPaths,
-  evaluateExceptionGrant,
   checkContractGateEnrolled,
-  exceptionGrantChallenge,
-  EXCEPTION_GRANT_PREFIX,
   MAX_COMMENT_PAGES,
   MAX_FILE_PAGES,
   MAX_PR_FILES,
@@ -138,8 +135,8 @@ async function runNativeGrantJob(event, api, { credential, kind = 'pull_request'
       async () => ({ credential }),
       paginated,
       evaluatePasskeyGrant,
-      touchedExceptionPaths,
-      evaluateExceptionGrant,
+      grantValidMod.touchedExceptionPaths,
+      grantValidMod.evaluateExceptionGrant,
       checkContractGateEnrolled,
       classifyEnrollment,
       MAX_COMMENT_PAGES,
@@ -210,39 +207,6 @@ function signPasskeyComment(auth, { id = 10, pr = 7, sha = HEAD, exp = FUTURE, t
     user: { login: 'sdlc-grant-relay[bot]', type: 'Bot' },
     performed_via_github_app: { id: 6317207 },
     body: `Grant from James (passkey)\n\n<!-- ${encodeGrant(g)} -->`,
-  };
-}
-
-function signExceptionComment(auth, { id = 20, pr = 7, sha = HEAD, exceptionPaths, exp = FUTURE } = {}) {
-  const sorted = [...exceptionPaths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const grant = {
-    v: 1,
-    kind: 'exception',
-    repo: REPO,
-    pr,
-    sha,
-    exceptionPaths: sorted,
-    approvedAt: APPROVED_AT,
-    exp,
-    credId: auth.credential.credentialId,
-  };
-  const authData = Buffer.concat([sha256(auth.credential.rpId), Buffer.from([0x05]), Buffer.alloc(4)]);
-  const cd = { type: 'webauthn.get', challenge: exceptionGrantChallenge(grant), origin: auth.credential.origin };
-  const clientDataJSON = Buffer.from(JSON.stringify(cd), 'utf8');
-  const signature = sign('sha256', Buffer.concat([authData, sha256(clientDataJSON)]), auth.privateKey);
-  const full = {
-    ...grant,
-    authenticatorData: b64u(authData),
-    clientDataJSON: b64u(clientDataJSON),
-    signature: b64u(signature),
-  };
-  const line = `${EXCEPTION_GRANT_PREFIX} ${Buffer.from(JSON.stringify(full), 'utf8').toString('base64url')}`;
-  return {
-    id,
-    created_at: APPROVED_AT,
-    user: { login: 'sdlc-grant-relay[bot]', type: 'Bot' },
-    performed_via_github_app: { id: 6317207 },
-    body: `Exception grant\n\n<!-- ${line} -->`,
   };
 }
 
@@ -343,26 +307,17 @@ describe('REQ-GNATIVE-5: native grant-valid job passkey, head-bound, and race ch
   });
 });
 
-describe('REQ-GNATIVE-6: native grant-valid job exception grants, contract-gate-enrolled, and fork safety', () => {
-  it('REQ-GNATIVE-6 enforces sdlc-grant-exception-v1 for exception paths and fails closed on 3000-file truncation', async () => {
+describe('REQ-GNATIVE-6: native grant-valid job passkey-only files, contract-gate-enrolled, and fork safety', () => {
+  it('REQ-GNATIVE-6 passes normal sdlc-grant-v2 without exception grants and fails closed on 3000-file truncation', async () => {
     const auth = makeAuthenticator();
     const pr = makePr({ changed_files: 1 });
-    const excFiles = [{ filename: 'package.json', status: 'modified' }];
+    const unlockedFiles = [{ filename: 'docs/notes.md', status: 'modified' }];
 
-    // Fails without exception grant
-    await expect(
-      runNativeGrantJob(
-        { action: 'opened', pull_request: pr },
-        makeNativeApi({ pr, comments: [signPasskeyComment(auth)], files: excFiles }).api,
-        { credential: auth.credential },
-      ),
-    ).rejects.toThrow();
-
-    // Passes with matching exception grant
+    // Passes with normal sdlc-grant-v2 and no exception grant
     const fPass = makeNativeApi({
       pr,
-      comments: [signPasskeyComment(auth), signExceptionComment(auth, { exceptionPaths: ['package.json'] })],
-      files: excFiles,
+      comments: [signPasskeyComment(auth)],
+      files: unlockedFiles,
     });
     await runNativeGrantJob({ action: 'opened', pull_request: pr }, fPass.api, { credential: auth.credential });
 

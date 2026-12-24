@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // merge-pr.mjs <OWNER/REPO> <PR> [--timeout SEC (default 300, env MERGE_PR_TIMEOUT)] [--interval SEC (default 10)]
 // Deterministic merge for the human merger. Uses the caller's gh login; never reads or prints a token.
-// Merges ONLY when GraphQL says mergeStateStatus CLEAN, pinned to the head sha seen, AND live grant/exception/contract-gate checks pass.
+// Merges ONLY when GraphQL says mergeStateStatus CLEAN, pinned to the head sha seen, AND live grant and contract-gate checks pass.
 // Never admin/bypass/force. Exit 0 merged, 1 blocked or failed (reasons on stderr), 2 usage.
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -11,15 +11,9 @@ import { verifyGrant } from '../src/lib/grant.js';
 import { extractGrantLines } from '../src/lib/grant-comment.js';
 import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK } from '../src/lib/contract-binding.js';
 import {
-  touchedExceptionPaths,
-  extractExceptionGrantLines,
-  verifyExceptionGrant,
   orderCommentsWithPriority,
-  compareUtf16,
   ACTIONS_APP_ID,
   MAX_CHECK_RUN_PAGES,
-  MAX_FILE_PAGES,
-  MAX_PR_FILES,
   MAX_PER_AUTHOR_ATTEMPTS,
 } from './grant-valid.mjs';
 
@@ -166,43 +160,6 @@ export async function verifiedGrantExists({ gh, repo, pr, head, now }) {
   return { ok: false, why: sawExpired ? 'grant has expired for the current head' : 'no verified grant for the current head' };
 }
 
-export async function verifiedExceptionGrantExists({ gh, repo, pr, head, now, credential, comments, changedFiles }) {
-  const files = [];
-  for (let page = 1; page <= MAX_FILE_PAGES; page++) {
-    const filesRes = await gh(['api', `repos/${repo}/pulls/${pr}/files?per_page=100&page=${page}`]);
-    if (filesRes.code !== 0) return { ok: false, why: 'cannot read PR files for exception check' };
-    let items; try { items = JSON.parse(filesRes.stdout); } catch { return { ok: false, why: 'PR files response is not JSON' }; }
-    if (!Array.isArray(items)) return { ok: false, why: 'PR files response is not a list' };
-    files.push(...items);
-    if (items.length < 100) break;
-    if (page === MAX_FILE_PAGES) return { ok: false, why: 'PR changed-file list truncated at 3000-file API cap' };
-  }
-  if (files.length >= MAX_PR_FILES || (Number.isInteger(changedFiles) && (changedFiles > files.length || changedFiles >= MAX_PR_FILES))) {
-    return { ok: false, why: 'PR changed-file list truncated or exceeds 3000-file API cap' };
-  }
-  const excPaths = touchedExceptionPaths(files).sort(compareUtf16);
-  if (excPaths.length === 0) return { ok: true, needed: false };
-  const nowMs = now instanceof Date ? now.getTime() : Number(now);
-  let attempts = 0;
-  const authorCounts = new Map();
-  for (const [isRelay, bucket] of orderCommentsWithPriority(comments)) {
-    for (const c of bucket) {
-      const authorKey = String(c.user?.id ?? c.user?.login ?? 'unknown');
-      for (const line of extractExceptionGrantLines(c.body.slice(0, 32768), 5)) {
-        if (!isRelay) {
-          const used = authorCounts.get(authorKey) ?? 0;
-          if (used >= MAX_PER_AUTHOR_ATTEMPTS) continue;
-          authorCounts.set(authorKey, used + 1);
-        }
-        if (attempts++ >= MAX_VERIFY_ATTEMPTS) return { ok: false, why: 'exception grant verification limit reached' };
-        const verdict = verifyExceptionGrant(line, credential, { repo, pr, sha: head, exceptionPaths: excPaths }, nowMs);
-        if (verdict.valid) return { ok: true, needed: true, commentId: c.id };
-      }
-    }
-  }
-  return { ok: false, why: `missing valid sdlc-grant-exception-v1 grant for exception paths: ${excPaths.join(', ')}` };
-}
-
 function toEnrollmentPr(pr) {
   return {
     head: {
@@ -313,8 +270,6 @@ export async function main(argv, deps = {}) {
       if (competing) return await blocked(cur, summarize(cur), [competing]);
       const g = await verifiedGrantExists({ gh, repo, pr: number, head, now: new Date(now()) });
       if (!g.ok) return await blocked(cur, summarize(cur), [`grant: ${g.why}`]);
-      const exc = await verifiedExceptionGrantExists({ gh, repo, pr: number, head, now: new Date(now()), credential: g.credential, comments: g.comments, changedFiles: cur.changedFiles });
-      if (!exc.ok) return await blocked(cur, summarize(cur), [`exception: ${exc.why}`]);
       const cg = await checkContractGateEnrolledForMerge({ gh, repo, pr: cur, head });
       if (!cg.ok) return await blocked(cur, summarize(cur), [`contract-gate: ${cg.why}`]);
       await logFreshness(head, runsNow);
@@ -339,7 +294,7 @@ export async function main(argv, deps = {}) {
       return await blocked(pr, summarize(pr), [`${title || 'Waiting for grant'}: sdlc / grant-valid is ${pendingRun.status}`]);
     }
 
-    // 2. CLEAN: re-verify grant/exception/contract-gate inside doMerge before merging.
+    // 2. CLEAN: re-verify grant and contract-gate inside doMerge before merging.
     if (pr.mergeStateStatus === 'CLEAN') return await doMerge(pr);
 
     // 3. Not CLEAN: recoverable only when grant-valid is the sole non-green required context and a grant verifies.

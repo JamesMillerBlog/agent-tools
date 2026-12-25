@@ -13,16 +13,21 @@ import { resolveTrustedTicket } from './contract-binding.js';
 import { scopeContract } from './proof-contract.js';
 
 export const CONTRACT_GATE_OUTPUT_TITLE = 'sdlc-contract-gate-output-v1';
+export const MAX_ANNOTATION_MESSAGE_LENGTH = 4096;
+export const MAX_ANNOTATION_CHUNK_LENGTH = 3500;
+const MAX_ANNOTATION_PARTS = 50;
 
 const SHA40_RE = /^[a-f0-9]{40}$/;
 const SHA64_RE = /^[a-f0-9]{64}$/;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const OUTPUT_KEYS = ['allowedFiles', 'hash', 'head', 'repo', 'ticket', 'v'];
+const MULTIPART_KEYS = ['d', 'i', 'n', 'p', 'v'];
 const IS_CANONICAL_ISO = (value) =>
   typeof value === 'string' &&
   /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
   new Date(value).toISOString() === value;
 
-export function formatContractGateAnnotation({ repo, ticket, head, hash, allowedFiles }) {
+export function formatContractGateAnnotations({ repo, ticket, head, hash, allowedFiles }) {
   if (typeof repo !== 'string' || !repo.trim()) {
     throw new Error('invalid repo for contract gate annotation');
   }
@@ -47,44 +52,35 @@ export function formatContractGateAnnotation({ repo, ticket, head, hash, allowed
     hash,
     allowedFiles: validated,
   });
-  return `::notice title=${CONTRACT_GATE_OUTPUT_TITLE}::${payload}`;
+  if (Buffer.byteLength(payload, 'utf8') <= MAX_ANNOTATION_MESSAGE_LENGTH) {
+    return [`::notice title=${CONTRACT_GATE_OUTPUT_TITLE}::${payload}`];
+  }
+  const encoded = Buffer.from(payload, 'utf8').toString('base64url');
+  const payloadHash = createHash('sha256').update(payload, 'utf8').digest('hex');
+  const chunks = [];
+  for (let offset = 0; offset < encoded.length; offset += MAX_ANNOTATION_CHUNK_LENGTH) {
+    chunks.push(encoded.slice(offset, offset + MAX_ANNOTATION_CHUNK_LENGTH));
+  }
+  if (chunks.length > MAX_ANNOTATION_PARTS) {
+    throw new Error(`contract gate annotation exceeds maximum ${MAX_ANNOTATION_PARTS} parts`);
+  }
+  return chunks.map((chunk, idx) => {
+    const partPayload = canonicalContract({
+      v: 2,
+      p: payloadHash,
+      n: chunks.length,
+      i: idx + 1,
+      d: chunk,
+    });
+    return `::notice title=${CONTRACT_GATE_OUTPUT_TITLE}::${partPayload}`;
+  });
 }
 
-export function parseContractGateAnnotations(annotations, expected = {}) {
-  if (!Array.isArray(annotations)) {
-    return { ok: false, code: 'contract_gate_output_missing', reason: 'contract-gate-enrolled annotations unavailable' };
-  }
-  const matches = annotations.filter(
-    (ann) =>
-      ann &&
-      ann.annotation_level === 'notice' &&
-      ann.title === CONTRACT_GATE_OUTPUT_TITLE &&
-      typeof ann.message === 'string',
-  );
-  if (matches.length === 0) {
-    return {
-      ok: false,
-      code: 'contract_gate_output_missing',
-      reason: `missing ${CONTRACT_GATE_OUTPUT_TITLE} notice annotation on contract-gate-enrolled check run`,
-    };
-  }
-  if (matches.length > 1) {
-    return {
-      ok: false,
-      code: 'contract_gate_output_invalid',
-      reason: `expected exactly one ${CONTRACT_GATE_OUTPUT_TITLE} annotation, found ${matches.length}`,
-    };
-  }
-  let parsed;
-  try {
-    parsed = contractJSON(matches[0].message);
-  } catch {
-    return {
-      ok: false,
-      code: 'contract_gate_output_invalid',
-      reason: `malformed JSON in ${CONTRACT_GATE_OUTPUT_TITLE} annotation`,
-    };
-  }
+export function formatContractGateAnnotation(input) {
+  return formatContractGateAnnotations(input).join('\n');
+}
+
+function validateContractGatePayload(parsed, expected = {}) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, code: 'contract_gate_output_invalid', reason: 'annotation payload is not an object' };
   }
@@ -141,6 +137,132 @@ export function parseContractGateAnnotations(annotations, expected = {}) {
       'allowed-files': allowedFiles,
     },
   };
+}
+
+export function parseContractGateAnnotations(annotations, expected = {}) {
+  if (!Array.isArray(annotations)) {
+    return { ok: false, code: 'contract_gate_output_missing', reason: 'contract-gate-enrolled annotations unavailable' };
+  }
+  const matches = annotations.filter(
+    (ann) =>
+      ann &&
+      ann.annotation_level === 'notice' &&
+      ann.title === CONTRACT_GATE_OUTPUT_TITLE &&
+      typeof ann.message === 'string',
+  );
+  if (matches.length === 0) {
+    return {
+      ok: false,
+      code: 'contract_gate_output_missing',
+      reason: `missing ${CONTRACT_GATE_OUTPUT_TITLE} notice annotation on contract-gate-enrolled check run`,
+    };
+  }
+  if (matches.length === 1) {
+    let parsed;
+    try {
+      parsed = contractJSON(matches[0].message);
+    } catch {
+      return {
+        ok: false,
+        code: 'contract_gate_output_invalid',
+        reason: `malformed JSON in ${CONTRACT_GATE_OUTPUT_TITLE} annotation`,
+      };
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.v === 2) {
+      return {
+        ok: false,
+        code: 'contract_gate_output_invalid',
+        reason: `incomplete multipart ${CONTRACT_GATE_OUTPUT_TITLE} annotation`,
+      };
+    }
+    return validateContractGatePayload(parsed, expected);
+  }
+  const parts = new Map();
+  let expectedTotal = null;
+  let expectedHash = null;
+  for (const ann of matches) {
+    let part;
+    try {
+      part = contractJSON(ann.message);
+    } catch {
+      return {
+        ok: false,
+        code: 'contract_gate_output_invalid',
+        reason: `malformed JSON in multipart ${CONTRACT_GATE_OUTPUT_TITLE} annotation`,
+      };
+    }
+    if (!part || typeof part !== 'object' || Array.isArray(part)) {
+      return { ok: false, code: 'contract_gate_output_invalid', reason: 'multipart annotation part is not an object' };
+    }
+    const keys = Object.keys(part).sort();
+    if (keys.join(',') !== MULTIPART_KEYS.join(',') || part.v !== 2) {
+      return { ok: false, code: 'contract_gate_output_invalid', reason: 'invalid or mixed multipart annotation part' };
+    }
+    if (!SHA64_RE.test(part.p ?? '')) {
+      return { ok: false, code: 'contract_gate_output_invalid', reason: 'multipart annotation payload hash invalid' };
+    }
+    if (
+      !Number.isSafeInteger(part.n) ||
+      part.n < 2 ||
+      part.n > MAX_ANNOTATION_PARTS ||
+      !Number.isSafeInteger(part.i) ||
+      part.i < 1 ||
+      part.i > part.n
+    ) {
+      return { ok: false, code: 'contract_gate_output_invalid', reason: 'multipart annotation part index invalid' };
+    }
+    if (typeof part.d !== 'string' || !part.d || !BASE64URL_RE.test(part.d)) {
+      return { ok: false, code: 'contract_gate_output_invalid', reason: 'multipart annotation chunk invalid' };
+    }
+    if (expectedTotal === null) {
+      expectedTotal = part.n;
+      expectedHash = part.p;
+    } else if (part.n !== expectedTotal || part.p !== expectedHash) {
+      return { ok: false, code: 'contract_gate_output_invalid', reason: 'inconsistent multipart annotation metadata' };
+    }
+    if (parts.has(part.i)) {
+      return { ok: false, code: 'contract_gate_output_invalid', reason: `duplicate multipart annotation part ${part.i}` };
+    }
+    parts.set(part.i, part.d);
+  }
+  if (parts.size !== expectedTotal) {
+    return {
+      ok: false,
+      code: 'contract_gate_output_invalid',
+      reason: `missing multipart annotation parts: got ${parts.size} of ${expectedTotal}`,
+    };
+  }
+  const chunks = [];
+  for (let i = 1; i <= expectedTotal; i++) {
+    if (!parts.has(i)) {
+      return { ok: false, code: 'contract_gate_output_invalid', reason: `missing multipart annotation part ${i}` };
+    }
+    chunks.push(parts.get(i));
+  }
+  const combined = chunks.join('');
+  if (!BASE64URL_RE.test(combined) || combined.length % 4 === 1) {
+    return { ok: false, code: 'contract_gate_output_invalid', reason: 'multipart annotation encoding invalid' };
+  }
+  const decodedBytes = Buffer.from(combined, 'base64url');
+  if (decodedBytes.toString('base64url') !== combined) {
+    return { ok: false, code: 'contract_gate_output_invalid', reason: 'noncanonical multipart annotation encoding' };
+  }
+  const rawPayload = decodedBytes.toString('utf8');
+  const actualHash = createHash('sha256').update(rawPayload, 'utf8').digest('hex');
+  if (actualHash !== expectedHash) {
+    return { ok: false, code: 'contract_gate_output_invalid', reason: 'multipart annotation payload digest mismatch' };
+  }
+  let parsed;
+  try {
+    parsed = contractJSON(rawPayload);
+  } catch {
+    return {
+      ok: false,
+      code: 'contract_gate_output_invalid',
+      reason: `malformed reassembled JSON in ${CONTRACT_GATE_OUTPUT_TITLE} annotation`,
+    };
+  }
+  return validateContractGatePayload(parsed, expected);
 }
 
 export async function verifyPlannerTestsUnchanged(plannerTests, readFileAtHead) {

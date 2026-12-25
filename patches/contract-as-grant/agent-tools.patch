@@ -83,7 +83,7 @@ index b802ff0..69e881c 100644
                    await waitOrTimeout(result.reason, attempt);
                    continue;
 diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
-index 6c8739d..7c82ad5 100644
+index 6c8739d..d9f910e 100644
 --- a/bin/grant-valid.mjs
 +++ b/bin/grant-valid.mjs
 @@ -1,7 +1,9 @@
@@ -97,7 +97,7 @@ index 6c8739d..7c82ad5 100644
  
  export const CONTEXT = 'sdlc / grant-valid';
  export const HUMAN = 'JamesMillerBlog';
-@@ -329,6 +331,148 @@ function titleFor(result) {
+@@ -329,6 +331,177 @@ function titleFor(result) {
    return 'Human grant invalid';
  }
  
@@ -144,7 +144,36 @@ index 6c8739d..7c82ad5 100644
 +  try {
 +    ledgerComments = await paginated(api, `${root}/issues/${ledgerIssue}/comments`, MAX_COMMENT_PAGES);
 +  } catch {
-+    return { optedIn: false };
++    return {
++      optedIn: true,
++      valid: false,
++      state: 'invalid',
++      code: 'contract_ledger_read_failed',
++      reason: 'cannot read contract ledger comments',
++    };
++  }
++  if (ledgerComments.length >= MAX_COMMENT_PAGES * 100) {
++    let extra;
++    try {
++      extra = await api(`${root}/issues/${ledgerIssue}/comments?per_page=100&page=${MAX_COMMENT_PAGES + 1}`);
++    } catch {
++      return {
++        optedIn: true,
++        valid: false,
++        state: 'invalid',
++        code: 'contract_ledger_truncated',
++        reason: `contract ledger comments reached the ${MAX_COMMENT_PAGES * 100}-comment read limit; failing closed`,
++      };
++    }
++    if (!Array.isArray(extra) || extra.length > 0) {
++      return {
++        optedIn: true,
++        valid: false,
++        state: 'invalid',
++        code: 'contract_ledger_truncated',
++        reason: `contract ledger comments exceed the ${MAX_COMMENT_PAGES * 100}-comment read limit; failing closed`,
++      };
++    }
 +  }
 +
 +  const anyOpted = approvedContractForTicket(
@@ -246,59 +275,30 @@ index 6c8739d..7c82ad5 100644
  export async function checkPullRequest(api, repo, number, { mode = 'either', now = () => Date.now(), credentialLoader = loadCredential, evalId = process.env.GITHUB_RUN_ID ?? 'local' } = {}) {
    if (!new RegExp('^JamesMillerBlog/(agent-tools|blog)$').test(repo) || !Number.isSafeInteger(number) || number < 1) {
      throw new Error('Unsupported repository or PR');
-@@ -470,20 +614,37 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
-       };
-     } else {
-       result = { valid: false, state: 'pending', code: 'missing', reason: `No passkey grant found for head ${String(head ?? '').slice(0, 7)}.` };
--      if (mode === 'either') {
--        const reviews = await paginated(api, `${root}/pulls/${number}/reviews`);
--        result = evaluateGrant(pr, reviews);
--      }
--      let comments = null;
-       let loaded = null;
--      if (!result.valid) {
--        loaded = await credentialLoader(api, repo);
--        if (!loaded.credential) {
--          result = { valid: false, state: 'invalid', code: 'credential_unavailable', reason: loaded.reason };
--        } else {
--          comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
--          const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
--          result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now(), { commentsTruncated });
-+      const cgRes = await tryContractAsGrant(
-+        api,
-+        repo,
-+        root,
-+        pr,
-+        number,
-+        head,
-+        () => {
-+          if (!loaded) loaded = credentialLoader(api, repo);
-+          return loaded;
-+        },
-+        now(),
-+      );
-+      if (cgRes.optedIn) {
-+        result = cgRes;
-+      } else {
-+        if (mode === 'either') {
-+          const reviews = await paginated(api, `${root}/pulls/${number}/reviews`);
-+          result = evaluateGrant(pr, reviews);
-+        }
-+        let comments = null;
-+        if (!result.valid) {
-+          const resolvedCred = await (loaded ?? credentialLoader(api, repo));
-+          if (!resolvedCred.credential) {
-+            result = { valid: false, state: 'invalid', code: 'credential_unavailable', reason: resolvedCred.reason };
-+          } else {
-+            comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
-+            const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
-+            result = evaluatePasskeyGrant(pr, comments, resolvedCred.credential, repo, now(), { commentsTruncated });
+@@ -484,6 +657,21 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
+           comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
+           const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
+           result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now(), { commentsTruncated });
++          if (!result.valid) {
++            const cgRes = await tryContractAsGrant(
++              api,
++              repo,
++              root,
++              pr,
++              number,
++              head,
++              () => Promise.resolve(loaded),
++              now(),
++            );
++            if (cgRes.optedIn) {
++              result = cgRes;
++            }
 +          }
          }
        }
        if (result.valid) {
 diff --git a/bin/merge-pr.mjs b/bin/merge-pr.mjs
-index 26852e2..b3a5f4e 100644
+index 26852e2..7a79164 100644
 --- a/bin/merge-pr.mjs
 +++ b/bin/merge-pr.mjs
 @@ -9,12 +9,16 @@ import { fileURLToPath } from 'node:url';
@@ -328,7 +328,7 @@ index 26852e2..b3a5f4e 100644
  author{login __typename} headRepository{nameWithOwner} baseRepository{nameWithOwner}
  commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){nodes{
  __typename
-@@ -197,7 +201,151 @@ export async function checkContractGateEnrolledForMerge({ gh, repo, pr, head })
+@@ -197,7 +201,170 @@ export async function checkContractGateEnrolledForMerge({ gh, repo, pr, head })
      const state = newest.status === 'completed' ? newest.conclusion : newest.status;
      return { ok: false, why: `newest ${CONTRACT_GATE_ENROLLED_CHECK} run is ${state}, not success` };
    }
@@ -384,14 +384,33 @@ index 26852e2..b3a5f4e 100644
 +  }
 +
 +  const ledgerComments = [];
++  let ledgerTruncated = false;
 +  for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
 +    const r = await gh(['api', `repos/${repo}/issues/${cfg.ledgerIssue}/comments?per_page=100&page=${page}`]);
-+    if (r.code !== 0) return { ok: false, optedIn: false, why: 'cannot read contract ledger comments' };
++    if (r.code !== 0) return { ok: false, optedIn: true, code: 'contract_ledger_read_failed', why: 'cannot read contract ledger comments' };
 +    let items;
-+    try { items = JSON.parse(r.stdout); } catch { return { ok: false, optedIn: false, why: 'contract ledger response is not JSON' }; }
-+    if (!Array.isArray(items)) return { ok: false, optedIn: false, why: 'contract ledger response is not a list' };
++    try { items = JSON.parse(r.stdout); } catch { return { ok: false, optedIn: true, code: 'contract_ledger_invalid_json', why: 'contract ledger response is not JSON' }; }
++    if (!Array.isArray(items)) return { ok: false, optedIn: true, code: 'contract_ledger_invalid', why: 'contract ledger response is not a list' };
 +    ledgerComments.push(...items);
 +    if (items.length < 100) break;
++    if (page === MAX_COMMENT_PAGES) {
++      const next = await gh(['api', `repos/${repo}/issues/${cfg.ledgerIssue}/comments?per_page=100&page=${MAX_COMMENT_PAGES + 1}`]);
++      if (next.code !== 0) {
++        ledgerTruncated = true;
++        break;
++      }
++      let nextItems;
++      try { nextItems = JSON.parse(next.stdout); } catch { ledgerTruncated = true; break; }
++      if (!Array.isArray(nextItems) || nextItems.length > 0) ledgerTruncated = true;
++    }
++  }
++  if (ledgerTruncated) {
++    return {
++      ok: false,
++      optedIn: true,
++      code: 'contract_ledger_truncated',
++      why: `contract ledger comments reached the ${MAX_COMMENT_PAGES * 100}-comment read limit; failing closed`,
++    };
 +  }
 +
 +  const anyOpted = approvedContractForTicket(
@@ -481,7 +500,7 @@ index 26852e2..b3a5f4e 100644
  }
  
  export async function main(argv, deps = {}) {
-@@ -268,8 +416,12 @@ export async function main(argv, deps = {}) {
+@@ -268,8 +435,12 @@ export async function main(argv, deps = {}) {
        const runsNow = await grantRuns(head);
        const competing = hasCompetingGrantRuns(runsNow, number, head);
        if (competing) return await blocked(cur, summarize(cur), [competing]);
@@ -496,7 +515,7 @@ index 26852e2..b3a5f4e 100644
        const cg = await checkContractGateEnrolledForMerge({ gh, repo, pr: cur, head });
        if (!cg.ok) return await blocked(cur, summarize(cur), [`contract-gate: ${cg.why}`]);
        await logFreshness(head, runsNow);
-@@ -302,8 +454,12 @@ export async function main(argv, deps = {}) {
+@@ -302,8 +473,12 @@ export async function main(argv, deps = {}) {
      const names = new Set([...checks0.filter(c => c.required).map(c => c.name), ...await required()]);
      const others = [...names].filter(n => n !== CONTEXT && !checks0.some(c => c.name === n && c.green));
      if (pr.mergeStateStatus !== 'BLOCKED' || others.length) return await blocked(pr, checks0, others.map(n => `required context ${n} is not green on this head`));
@@ -511,18 +530,31 @@ index 26852e2..b3a5f4e 100644
      await logFreshness(head, runs);
      const wfList = async () => {
        const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);
+diff --git a/docs/batch-contract-approval.md b/docs/batch-contract-approval.md
+index 751434b..6e3cb8c 100644
+--- a/docs/batch-contract-approval.md
++++ b/docs/batch-contract-approval.md
+@@ -10,7 +10,7 @@ A single WebAuthn passkey signature (`sdlc-contract-batch-v1`) can approve a **r
+ | --- | --- | --- | --- |
+ | `approvePlans` | ON (`true`) | Approves every listed contract and its planner tests without per-ticket clicks. | Falls back to per-ticket approval. |
+ | `plannerAmendments` | OFF (`false`) | Not yet operational: `verifyScopedAmendment` verifies a planner-signed `sdlc-plan-record-v1` bound to `(repo, ticket, prevHash, hash, plannerTests)`, but the gate does not call it yet. Contract or test changes still require fresh human passkey approval. | Any contract/test change requires fresh human passkey approval. |
+-| `mergeWhenReady` | OFF (`false`) | Not yet operational: sets `mergeWhenReady: true` in the signed batch and `mergeGrant: true` on materialized per-contract ledger grants, but merge scripts do not consume `mergeGrant` yet. A per-PR passkey grant is still required to merge. | Falls back to per-PR passkey grant. |
++| `mergeWhenReady` | OFF (`false`) | Sets `mergeWhenReady: true` in the signed batch and `mergeGrant: true` on materialized per-contract ledger grants. A signed `mergeWhenReady` lets a qualifying opted-in contract merge without a per-PR passkey grant. | Falls back to per-PR passkey grant. |
+ 
+ Single-ticket grants (`sdlc prework <ticket>`, `?kind=contract#<single>`, `relayContractGrant`, and single-ticket `verifyContractGrant`) remain unchanged.
+ 
 diff --git a/patches/proofs-activation-v3/run-contract-gate.mjs.txt b/patches/proofs-activation-v3/run-contract-gate.mjs.txt
-index 0e1cd5a..9fd8833 100644
+index 0e1cd5a..777181a 100644
 --- a/patches/proofs-activation-v3/run-contract-gate.mjs.txt
 +++ b/patches/proofs-activation-v3/run-contract-gate.mjs.txt
 @@ -1,5 +1,5 @@
  import { appendFile } from "node:fs/promises";
 -import { runContractGate } from "../../src/lib/contract-gate.js";
-+import { runContractGate, formatContractGateAnnotation } from "../../src/lib/contract-gate.js";
++import { runContractGate, formatContractGateAnnotations } from "../../src/lib/contract-gate.js";
  
  // runContractGate fetches the LIVE PR body/head and HEAD commit trailer from the GitHub API
  // (never event.pull_request.body), reads trust root files at GITHUB_SHA, and wires
-@@ -64,6 +64,18 @@ if (summaryPath) {
+@@ -64,6 +64,19 @@ if (summaryPath) {
    );
  }
  for (const check of result.checks) {
@@ -531,15 +563,16 @@ index 0e1cd5a..9fd8833 100644
 +  console.log(`${check.status.toUpperCase()} ${check.name}: ${safeMessage}`);
 +}
 +if (exitCode === 0 && result.enrolled === true && result.contractSummary) {
-+  console.log(
-+    formatContractGateAnnotation({
-+      repo: result.contractSummary.repo || process.env.GITHUB_REPOSITORY || "",
-+      ticket: result.contractSummary.ticket,
-+      head: result.contractSummary.headSha,
-+      hash: result.contractSummary.hash,
-+      allowedFiles: result.contractSummary.allowedFiles,
-+    }),
-+  );
++  const annotations = formatContractGateAnnotations({
++    repo: result.contractSummary.repo || process.env.GITHUB_REPOSITORY || "",
++    ticket: result.contractSummary.ticket,
++    head: result.contractSummary.headSha,
++    hash: result.contractSummary.hash,
++    allowedFiles: result.contractSummary.allowedFiles,
++  });
++  for (const line of annotations) {
++    console.log(line);
++  }
  }
  process.exitCode = exitCode;
 diff --git a/relay/contract-grants.js b/relay/contract-grants.js
@@ -559,7 +592,7 @@ index c87c203..b3b0dfb 100644
        if (!Number.isSafeInteger(result?.id) || result.id < 1) {
          return {
 diff --git a/relay/contract-page.js b/relay/contract-page.js
-index 496b041..48afc8e 100644
+index 496b041..ebf0ea5 100644
 --- a/relay/contract-page.js
 +++ b/relay/contract-page.js
 @@ -107,6 +107,7 @@ export async function signContractRequest(
@@ -579,3 +612,21 @@ index 496b041..48afc8e 100644
      };
      const challenge = new Uint8Array(
          await hashBytes(contractGrantPayload(identity)),
+@@ -516,7 +519,7 @@ export function createContractApp({
+         const active = [];
+         if (perms.approvePlans) active.push("approve plans");
+         if (perms.plannerAmendments) active.push("planner-signed amendments");
+-        if (perms.mergeWhenReady) active.push("merge when ready (flag only)");
++        if (perms.mergeWhenReady) active.push("merge when ready (no per-PR passkey)");
+         return active.join(", ");
+     }
+     function updateBatchPermissionsUI() {
+@@ -615,7 +618,7 @@ export function createContractApp({
+         addPerm(
+             "mergeWhenReady",
+             "perm-merge-when-ready",
+-            "Record mergeWhenReady flag (merge integration pending; per-PR passkey still required)",
++            "Allow qualifying opted-in contracts to merge when ready without a per-PR passkey (mergeWhenReady)",
+             batchPermissions.mergeWhenReady,
+         );
+         batchModeLabel = el("p", "", "perm-mode-label");

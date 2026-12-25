@@ -11,7 +11,7 @@ ungranted PR that turned "waiting for grant" into a red required check (see PR
 ## Contents
 
 - `bin-grant-valid.patch` — admin patch against `bin/grant-valid.mjs` (locked path; apply on `main`, never edit in a worker PR).
-- `test-grant-valid.patch` — companion patch against `test/grant-valid.test.js`; updates the legacy `'API error publishes failure, never success'` assertion to the new behaviour (`expect(writes).toHaveLength(0)`). Note: after landing `bin-grant-valid.patch`, the `tools` case of `'internal error: one completed failure run, original error rethrown, never in_progress'` in `test/mergefix-grant-valid.test.js` also asserts the legacy `api_error` failure write and should be updated when landing on `main`.
+- `test-grant-valid.patch` — companion patch against `test/grant-valid.test.js` and `test/mergefix-grant-valid.test.js`; updates the legacy `'API error publishes failure, never success'` assertion in `test/grant-valid.test.js` to the new behaviour (`expect(writes).toHaveLength(0)`), and updates the `tools` variant of the internal-error case in `test/mergefix-grant-valid.test.js` to expect zero writes while keeping the `blog` variant's existing assertions unchanged.
 - `test/grant-api-error.test.js` (already in the repo via this PR, not a patch) — the planner-written suite (REQ-GVAPI-1..4, 17 tests). It tests the live file once the admin patch has landed, and until then applies `bin-grant-valid.patch` to a temp copy.
 
 ## What `bin-grant-valid.patch` changes

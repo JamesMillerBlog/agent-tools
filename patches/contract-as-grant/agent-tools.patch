@@ -530,19 +530,6 @@ index 26852e2..7a79164 100644
      await logFreshness(head, runs);
      const wfList = async () => {
        const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);
-diff --git a/docs/batch-contract-approval.md b/docs/batch-contract-approval.md
-index 751434b..6e3cb8c 100644
---- a/docs/batch-contract-approval.md
-+++ b/docs/batch-contract-approval.md
-@@ -10,7 +10,7 @@ A single WebAuthn passkey signature (`sdlc-contract-batch-v1`) can approve a **r
- | --- | --- | --- | --- |
- | `approvePlans` | ON (`true`) | Approves every listed contract and its planner tests without per-ticket clicks. | Falls back to per-ticket approval. |
- | `plannerAmendments` | OFF (`false`) | Not yet operational: `verifyScopedAmendment` verifies a planner-signed `sdlc-plan-record-v1` bound to `(repo, ticket, prevHash, hash, plannerTests)`, but the gate does not call it yet. Contract or test changes still require fresh human passkey approval. | Any contract/test change requires fresh human passkey approval. |
--| `mergeWhenReady` | OFF (`false`) | Not yet operational: sets `mergeWhenReady: true` in the signed batch and `mergeGrant: true` on materialized per-contract ledger grants, but merge scripts do not consume `mergeGrant` yet. A per-PR passkey grant is still required to merge. | Falls back to per-PR passkey grant. |
-+| `mergeWhenReady` | OFF (`false`) | Sets `mergeWhenReady: true` in the signed batch and `mergeGrant: true` on materialized per-contract ledger grants. A signed `mergeWhenReady` lets a qualifying opted-in contract merge without a per-PR passkey grant. | Falls back to per-PR passkey grant. |
- 
- Single-ticket grants (`sdlc prework <ticket>`, `?kind=contract#<single>`, `relayContractGrant`, and single-ticket `verifyContractGrant`) remain unchanged.
- 
 diff --git a/patches/proofs-activation-v3/run-contract-gate.mjs.txt b/patches/proofs-activation-v3/run-contract-gate.mjs.txt
 index 0e1cd5a..777181a 100644
 --- a/patches/proofs-activation-v3/run-contract-gate.mjs.txt

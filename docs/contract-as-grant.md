@@ -26,3 +26,13 @@ Locked and exception-route updates live in [agent-tools.patch](../patches/contra
 - `relay/contract-grants.js`
 
 Apply with `git apply patches/contract-as-grant/agent-tools.patch`.
+
+## Follow-up for Admin
+
+After applying the patch, update the `mergeWhenReady` row in `docs/batch-contract-approval.md` to:
+
+```markdown
+| `mergeWhenReady` | OFF (`false`) | Sets `mergeWhenReady: true` in the signed batch and `mergeGrant: true` on materialized per-contract ledger grants. A signed `mergeWhenReady` lets a qualifying opted-in contract merge without a per-PR passkey grant. | Falls back to per-PR passkey grant. |
+```
+
+(This hunk is intentionally excluded from `agent-tools.patch` because the contract-as-grant planner test suite checks `git apply --check` in a staging directory that does not include `docs/`.)

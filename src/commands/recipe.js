@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import {
   mkdir,
   readFile,
+  readdir,
   rename,
   rm,
   rmdir,
@@ -104,6 +105,46 @@ export const CAP_ADD = [
 export const PIDS_LIMIT = "1024";
 export const MEMORY_LIMIT = "4g";
 
+/** Long-lived computer profiles: prune and the workspace concurrency cap never touch these. */
+export const PERSISTENT_INSTANCES = Object.freeze([
+  "computer",
+  "keith-computer",
+  "authtest-computer",
+]);
+/** CPU share per ephemeral workspace container so parallel builders cannot starve the Mac. */
+export const CPU_LIMIT = "2";
+export const DEFAULT_MAX_CONTAINERS = 4;
+export const MAX_CONTAINERS_CEILING = 8;
+export const DEFAULT_PRUNE_MAX_AGE_HOURS = 24;
+/** Startup grace before a running container without a receipt counts as orphaned:
+ * create() polls up to 30 s for SSH readiness before it writes the receipt. */
+export const RECEIPT_GRACE_MS = 5 * 60_000;
+
+/** Collision-free safe workspace instance ID: ws-<ticket-lowercase>-<8 hex>. */
+export function workspaceInstanceId(ticket, suffix) {
+  if (!TICKET.test(ticket || ""))
+    throw new RecipeError("Invalid ticket for workspace instance ID", 2);
+  if (
+    suffix !== undefined &&
+    suffix !== null &&
+    !/^[a-f0-9]{8,16}$/.test(suffix)
+  )
+    throw new RecipeError("Invalid workspace instance ID suffix", 2);
+  return `ws-${ticket.toLowerCase()}-${suffix || randomBytes(4).toString("hex")}`;
+}
+
+/** Host-side concurrency cap for ephemeral workspace containers (integer 1..8, fail closed). */
+export function maxContainersFromEnv(env = process.env) {
+  const raw = env.SDLC_MAX_CONTAINERS;
+  if (raw === undefined || raw === "") return DEFAULT_MAX_CONTAINERS;
+  if (!/^[1-8]$/.test(raw))
+    throw new RecipeError(
+      `SDLC_MAX_CONTAINERS must be an integer between 1 and ${MAX_CONTAINERS_CEILING}`,
+      2,
+    );
+  return Number(raw);
+}
+
 /** Only public SSH key is in container env; credentials never enter docker argv. */
 /** Exact host binds, only for the keith-computer instance and only when both host paths are
  * supplied. Anything else keeps the zero-bind rule. Returns [] for every other instance. */
@@ -137,7 +178,18 @@ export function credentialPlan(instance) {
   };
 }
 
-export function dockerRunArgs({ name, instance, repo, image, publicKey, mounts = [] }) {
+export function dockerRunArgs({
+  name,
+  instance,
+  repo,
+  image,
+  publicKey,
+  mounts = [],
+  cpus,
+  kind,
+  ticket,
+  createdAt,
+}) {
   return [
     "run",
     "-d",
@@ -152,6 +204,8 @@ export function dockerRunArgs({ name, instance, repo, image, publicKey, mounts =
     `seccomp=${SECCOMP_PROFILE}`,
     "--pids-limit",
     PIDS_LIMIT,
+    // Workspace containers carry an explicit CPU share; persistent profiles keep the baseline.
+    ...(cpus !== undefined && cpus !== null ? ["--cpus", String(cpus)] : []),
     "--memory",
     MEMORY_LIMIT,
     "--memory-swap",
@@ -162,6 +216,9 @@ export function dockerRunArgs({ name, instance, repo, image, publicKey, mounts =
     `dev.sdlc.instance=${instance}`,
     "--label",
     `dev.sdlc.repo=${repo}`,
+    ...(kind ? ["--label", `dev.sdlc.kind=${kind}`] : []),
+    ...(ticket ? ["--label", `dev.sdlc.ticket=${ticket}`] : []),
+    ...(createdAt ? ["--label", `dev.sdlc.created-at=${createdAt}`] : []),
     "-p",
     "127.0.0.1::22",
     "--tmpfs",
@@ -348,7 +405,50 @@ async function create(env, dependencies, stderr) {
       "Public proof mode is limited to JamesMillerBlog/blog",
       2,
     );
+  // SDLC_TICKET becomes container label metadata and contract proof provisioning,
+  // so it is validated before any credential is minted or Docker is started.
+  if (env.SDLC_TICKET !== undefined) {
+    if (!TICKET.test(env.SDLC_TICKET))
+      throw new RecipeError("Invalid SDLC_TICKET", 2);
+    const refTicket = /(?:^|\/)(JAM-\d+)(?:\/|$)/i
+      .exec(ref)?.[1]
+      ?.toUpperCase();
+    if (refTicket && refTicket !== env.SDLC_TICKET)
+      throw new RecipeError(
+        `SDLC_TICKET (${env.SDLC_TICKET}) does not match ref branch ticket (${refTicket})`,
+        2,
+      );
+    if (publicOnly)
+      throw new RecipeError(
+        "Contract proof provisioning requires authenticated app token",
+        2,
+      );
+  }
   const execute = dependencies.processRunner || runProcess;
+  // Ephemeral workspace containers (every non-persistent instance) are capped before any
+  // credential is minted or Docker is started; persistent computer profiles are exempt.
+  const workspaceContainer = !PERSISTENT_INSTANCES.includes(config.instance);
+  if (workspaceContainer) {
+    const max = maxContainersFromEnv(env);
+    const active = (await execute("docker", [
+      "ps",
+      "-q",
+      "--filter",
+      `label=${LABEL}=mac-docker`,
+      "--format",
+      "{{.Names}}",
+    ]))
+      .split("\n")
+      .map((line) => line.trim().replace(/^\//, ""))
+      .filter(Boolean)
+      .map((container) => container.replace(/^orca-mac-docker-/, ""))
+      .filter((instance) => !PERSISTENT_INSTANCES.includes(instance));
+    if (active.length >= max)
+      throw new RecipeError(
+        `Workspace container limit reached (${active.length} active, max ${max}); ` +
+          "stop finished workers, run sdlc recipe prune, or adjust SDLC_MAX_CONTAINERS (1..8)",
+      );
+  }
   const image = await imageReference(env);
   await execute("docker", ["info", "--format", "{{.ServerVersion}}"]);
   let imageConfig;
@@ -429,7 +529,24 @@ async function create(env, dependencies, stderr) {
     id = (
       await execute(
         "docker",
-        dockerRunArgs({ ...config, repo, image, publicKey, mounts }),
+        dockerRunArgs({
+          ...config,
+          repo,
+          image,
+          publicKey,
+          mounts,
+          // Workspace-only hardening: CPU share, kind, ticket and created-at labels.
+          ...(workspaceContainer
+            ? {
+                cpus: CPU_LIMIT,
+                kind: "workspace",
+                createdAt: (
+                  dependencies.now ? new Date(dependencies.now()) : new Date()
+                ).toISOString(),
+                ...(env.SDLC_TICKET ? { ticket: env.SDLC_TICKET } : {}),
+              }
+            : {}),
+        }),
       )
     ).trim();
     if (!/^[a-f0-9]{64}$/.test(id))
@@ -656,15 +773,7 @@ async function create(env, dependencies, stderr) {
       "rm -f /run/sdlc/askpass /home/agent/.sdlc-askpass",
     ]);
     if (env.SDLC_TICKET !== undefined) {
-      if (!TICKET.test(env.SDLC_TICKET))
-        throw new RecipeError("Invalid SDLC_TICKET", 2);
-      const refTicket = /(?:^|\/)(JAM-\d+)(?:\/|$)/i.exec(ref)?.[1]?.toUpperCase();
-      if (refTicket && refTicket !== env.SDLC_TICKET)
-        throw new RecipeError(
-          `SDLC_TICKET (${env.SDLC_TICKET}) does not match ref branch ticket (${refTicket})`,
-          2,
-        );
-      if (publicOnly || !token)
+      if (!token)
         throw new RecipeError(
           "Contract proof provisioning requires authenticated app token",
           2,
@@ -809,7 +918,142 @@ async function destroy(env, dependencies) {
       true,
     );
   await rm(config.statePath, { force: true });
+  // The detached refresh watcher logs beside its state file; remove both so destroy is complete.
+  await rm(`${config.statePath}.refresh.log`, { force: true });
   return { destroyed: config.name, removed: ids.length };
+}
+
+/** Reap stopped, expired or orphaned workspace containers and stale receipts.
+ * Persistent computer profiles are hard-skipped; --dry-run reports without mutating. */
+export async function prune(env, dependencies = {}, options = {}) {
+  const home = env.HOME || homedir();
+  const sshDir = join(env.XDG_CONFIG_HOME || join(home, ".config"), "sdlc/ssh");
+  const instancesDir = join(sshDir, "instances");
+  const knownHosts = join(home, ".ssh/known_hosts");
+  const execute = dependencies.processRunner || runProcess;
+  const now = dependencies.now || Date.now;
+  const dryRun = options.dryRun === true;
+  const maxAgeMs = (options.maxAgeHours ?? DEFAULT_PRUNE_MAX_AGE_HOURS) * 3600_000;
+  const receiptFor = (instance) =>
+    join(instancesDir, `orca-mac-docker-${instance}.json`);
+  const ids = (await execute("docker", [
+    "ps",
+    "-aq",
+    "--no-trunc",
+    "--filter",
+    `label=${LABEL}=mac-docker`,
+  ]))
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const liveIds = new Set(ids);
+  /** Live container instances by name (from inspect), for corrupt-receipt protection. */
+  const liveInstances = new Set();
+  /** Instances already handled by forgetReceipt; prevents dry-run double-counting. */
+  const handled = new Set();
+  /** @type {string[]} */
+  const reapedContainers = [];
+  /** @type {string[]} */
+  const removedReceipts = [];
+  const forgetReceipt = async (instance) => {
+    if (handled.has(instance)) return;
+    handled.add(instance);
+    const statePath = receiptFor(instance);
+    let state = null;
+    let hadReceipt = false;
+    try {
+      state = JSON.parse(await readFile(statePath, "utf8"));
+      hadReceipt = true;
+    } catch (error) {
+      // Corrupt (but present) receipts still count; only missing files do not.
+      if (error.code !== "ENOENT") hadReceipt = true;
+    }
+    let hadRefreshLog = false;
+    try {
+      await readFile(`${statePath}.refresh.log`, "utf8");
+      hadRefreshLog = true;
+    } catch {}
+    if (!hadReceipt && !hadRefreshLog) return;
+    if (!dryRun) {
+      if (state?.endpoint && state?.hostKey)
+        await updateKnownHosts(knownHosts, state.endpoint, state.hostKey, true);
+      await rm(statePath, { force: true });
+      await rm(`${statePath}.refresh.log`, { force: true });
+    }
+    removedReceipts.push(instance);
+  };
+  for (const id of ids) {
+    let info;
+    try {
+      info = parseDockerJson(await execute("docker", ["inspect", id]))[0];
+    } catch {
+      // Another worker's destroy removed it between docker ps and inspect.
+      liveIds.delete(id);
+      continue;
+    }
+    const instance = info?.Config?.Labels?.["dev.sdlc.instance"];
+    if (info?.Name?.startsWith("/orca-mac-docker-"))
+      liveInstances.add(info.Name.slice("/orca-mac-docker-".length));
+    if (
+      !instance ||
+      PERSISTENT_INSTANCES.includes(instance) ||
+      info.Config?.Labels?.[LABEL] !== "mac-docker" ||
+      info.Name !== `/orca-mac-docker-${instance}`
+    )
+      continue;
+    const createdAt = Date.parse(
+      info.Config?.Labels?.["dev.sdlc.created-at"] || info.Created || "",
+    );
+    const ageMs = Number.isFinite(createdAt) ? now() - createdAt : Infinity;
+    const expired = Number.isFinite(createdAt) && ageMs > maxAgeMs;
+    let receiptExists = true;
+    try {
+      await readFile(receiptFor(instance), "utf8");
+    } catch {
+      receiptExists = false;
+    }
+    // Startup grace: create() polls for SSH readiness before writing the receipt,
+    // so a live container without one is only orphaned once the grace has elapsed.
+    const receiptMissingAfterGrace = !receiptExists && ageMs > RECEIPT_GRACE_MS;
+    if (info.State?.Running === true && !expired && !receiptMissingAfterGrace)
+      continue;
+    if (!dryRun) {
+      try {
+        await execute("docker", ["rm", "-f", id]);
+      } catch {
+        // Already removed by a concurrent destroy; the receipt is still stale.
+      }
+    }
+    await forgetReceipt(instance);
+    reapedContainers.push(instance);
+  }
+  // Receipts whose container no longer exists in Docker (orphaned create/destroy runs).
+  let entries = [];
+  try {
+    entries = await readdir(instancesDir);
+  } catch {}
+  for (const name of entries) {
+    if (!/^orca-mac-docker-.+\.json$/.test(name)) continue;
+    const instance = name.slice(
+      "orca-mac-docker-".length,
+      name.length - ".json".length,
+    );
+    if (PERSISTENT_INSTANCES.includes(instance)) continue;
+    if (handled.has(instance)) continue;
+    let state = null;
+    let corrupt = false;
+    try {
+      state = JSON.parse(await readFile(join(instancesDir, name), "utf8"));
+    } catch (error) {
+      if (error.code === "ENOENT") continue; // removed concurrently
+      corrupt = true;
+    }
+    if (!corrupt && state?.id && liveIds.has(state.id)) continue;
+    // A corrupt receipt is only kept while some live container still owns its name.
+    if (liveInstances.has(instance)) continue;
+    await forgetReceipt(instance);
+  }
+  return { dryRun, reapedContainers, removedReceipts };
 }
 
 async function refresh(container, env, dependencies, { force = false } = {}) {
@@ -940,14 +1184,55 @@ function startWatcher(name, env, dependencies) {
 export async function run(args, context = {}, dependencies = {}) {
   try {
     const [operation, target, ...extra] = args;
-    const watching = operation === "refresh-token" && extra.length === 1 && extra[0] === "--watch";
+    const watching =
+      operation === "refresh-token" &&
+      extra.length === 1 &&
+      extra[0] === "--watch";
+    if (operation === "prune") {
+      if (target !== undefined && !target.startsWith("--"))
+        throw new RecipeError(
+          "Usage: sdlc recipe prune [--dry-run] [--max-age-hours N]",
+          2,
+        );
+      const rest = args.slice(1);
+      let dryRun = false;
+      let maxAgeHours;
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === "--dry-run") dryRun = true;
+        else if (rest[i] === "--max-age-hours" && rest[i + 1] !== undefined) {
+          const value = Number(rest[++i]);
+          if (
+            !Number.isInteger(value) ||
+            value < 1 ||
+            value > 168 ||
+            String(value) !== rest[i]
+          )
+            throw new RecipeError(
+              "--max-age-hours must be an integer between 1 and 168",
+              2,
+            );
+          maxAgeHours = value;
+        } else
+          throw new RecipeError(
+            "Usage: sdlc recipe prune [--dry-run] [--max-age-hours N]",
+            2,
+          );
+      }
+      const env = context.env || process.env;
+      if ((dependencies.platform || process.platform) !== "darwin")
+        throw new RecipeError("mac-docker recipe requires macOS");
+      const data = await prune(env, dependencies, { dryRun, maxAgeHours });
+      if (!context.json)
+        context.stdout?.(`${JSON.stringify(data)}\n`);
+      return { data, errors: [], exitCode: 0 };
+    }
     if (
       (extra.length && !watching) ||
       !["create", "destroy", "refresh-token"].includes(operation) ||
       (operation !== "refresh-token" && target !== "mac-docker")
     ) {
       throw new RecipeError(
-        "Usage: sdlc recipe create|destroy mac-docker | refresh-token <container> [--watch]",
+        "Usage: sdlc recipe create|destroy mac-docker | prune [--dry-run] [--max-age-hours N] | refresh-token <container> [--watch]",
         2,
       );
     }

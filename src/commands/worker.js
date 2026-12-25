@@ -311,7 +311,15 @@ async function start(options, context, dependencies) {
     logPath = join(directory, testCommand ? "agent.log" : "pi.jsonl");
   const statePath = join(p.workers, id + ".json");
   /** @type {NodeJS.ProcessEnv} */
-  const runEnv = { ...env, ORCA_VM_INSTANCE_ID: id, SDLC_REPO: options.repo };
+  const runEnv = {
+    ...env,
+    ORCA_VM_INSTANCE_ID: id,
+    SDLC_REPO: options.repo,
+    // Standalone workers get the same host-provisioned contract proof context as
+    // recipe workspaces: one container per ticket, each with its own /run/sdlc.
+    // Public-clone mode has no app token, so proof provisioning stays off there.
+    ...(env.SDLC_PUBLIC_CLONE === "1" ? {} : { SDLC_TICKET: options.ticket }),
+  };
   if (options["container-image-override"])
     runEnv.SDLC_IMAGE = options["container-image-override"];
   /** @type {WorkerRecord} */

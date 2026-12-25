@@ -1,5 +1,5 @@
 import { appendFile } from "node:fs/promises";
-import { runContractGate } from "../../src/lib/contract-gate.js";
+import { runContractGate, formatContractGateAnnotations } from "../../src/lib/contract-gate.js";
 
 // runContractGate fetches the LIVE PR body/head and HEAD commit trailer from the GitHub API
 // (never event.pull_request.body), reads trust root files at GITHUB_SHA, and wires
@@ -64,6 +64,19 @@ if (summaryPath) {
   );
 }
 for (const check of result.checks) {
-  console.log(`${check.status.toUpperCase()} ${check.name}: ${check.message}`);
+  const safeMessage = String(check.message).replace(/^::/, ": :");
+  console.log(`${check.status.toUpperCase()} ${check.name}: ${safeMessage}`);
+}
+if (exitCode === 0 && result.enrolled === true && result.contractSummary) {
+  const annotations = formatContractGateAnnotations({
+    repo: result.contractSummary.repo || process.env.GITHUB_REPOSITORY || "",
+    ticket: result.contractSummary.ticket,
+    head: result.contractSummary.headSha,
+    hash: result.contractSummary.hash,
+    allowedFiles: result.contractSummary.allowedFiles,
+  });
+  for (const line of annotations) {
+    console.log(line);
+  }
 }
 process.exitCode = exitCode;

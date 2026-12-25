@@ -75,7 +75,10 @@ export async function relayContractGrant(line, credential, store, now) {
           reason: "comment_not_confirmed",
         };
       }
-      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt} (valid until contract hash changes; link expires ${grant.exp}).\n\n${line}`;
+      const mergeGrantLine = grant.mergeGrant === true
+        ? "Merge grant: opted-in."
+        : "Merge grant: per-PR passkey required.";
+      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt} (valid until contract hash changes; link expires ${grant.exp}).\n${mergeGrantLine}\n\n${line}`;
       const result = await store.post(grant.repo, ledger.issue, body);
       if (!Number.isSafeInteger(result?.id) || result.id < 1) {
         return {

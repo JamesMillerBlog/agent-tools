@@ -51,6 +51,7 @@ jobs:
             paginated,
             evaluatePasskeyGrant,
             checkContractGateEnrolled,
+            tryContractAsGrant,
             MAX_COMMENT_PAGES,
             MAX_FILE_PAGES,
             MAX_PR_FILES,
@@ -115,6 +116,33 @@ jobs:
               const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
               const result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, Date.now(), { commentsTruncated });
               if (!result.valid) {
+                if (typeof tryContractAsGrant === 'function') {
+                  const cgRes = await tryContractAsGrant(api, repo, root, pr, number, head, () => Promise.resolve(loaded), Date.now());
+                  if (cgRes.optedIn) {
+                    if (cgRes.valid) {
+                      const open = await paginated(api, `${root}/pulls?state=open`);
+                      if (open.filter(other => other.head?.sha === head).length !== 1) {
+                        fail(`head ${head.slice(0, 7)} is not unambiguous across open PRs`);
+                      }
+                      const current = await api(`${root}/pulls/${number}`);
+                      if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
+                        fail('live PR changed mid-validation (head, state, or base ref)');
+                      }
+                      if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
+                        fail('live PR changed mid-validation (changed_files count)');
+                      }
+                      if (cgRes.grantExp && Date.parse(cgRes.grantExp) <= Date.now()) fail(`contract merge grant expired at ${cgRes.grantExp}`);
+                      writeSummary(`### sdlc / grant-valid: passed\n\nPR #${number}: Contract-as-grant verified for head ${head.slice(0, 7)}.`);
+                      console.log(`PR ${number}: Current-head contract-as-grant valid`);
+                      process.exit(0);
+                    }
+                    if (cgRes.state === 'pending') {
+                      await waitOrTimeout(cgRes.reason, attempt);
+                      continue;
+                    }
+                    fail(cgRes.reason);
+                  }
+                }
                 if (result.state === 'pending') {
                   await waitOrTimeout(result.reason, attempt);
                   continue;

@@ -33,7 +33,7 @@ jobs:
   recheck:
     if: >-
       (github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))) &&
+      (github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-contract-grant-v1 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))) &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.run_attempt == 1)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -49,7 +49,7 @@ jobs:
         run: |
           node --input-type=module <<'JS'
           import { readFileSync } from 'node:fs';
-          import { githubClient, loadCredential, paginated, evaluatePasskeyGrant, MAX_COMMENT_PAGES } from '/opt/agent-tools/bin/grant-valid.mjs';
+          import { githubClient, loadCredential, paginated, evaluatePasskeyGrant, tryContractAsGrant, MAX_COMMENT_PAGES } from '/opt/agent-tools/bin/grant-valid.mjs';
           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const repo = process.env.GITHUB_REPOSITORY;
           if (!/^JamesMillerBlog\/(agent-tools|blog)$/.test(repo ?? '')) throw new Error('Unsupported repository');
@@ -106,8 +106,13 @@ jobs:
                 const commentsTruncated = comments.length >= maxCommentPages * 100;
                 const verdict = evaluatePasskeyGrant(current, comments, loaded.credential, repo, Date.now(), { commentsTruncated });
                 if (!verdict.valid) {
-                  console.log(`PR ${pr.number}: Skipping rerun (${verdict.code ?? 'ungranted'})`);
-                  continue;
+                  const cgRes = typeof tryContractAsGrant === 'function'
+                    ? await tryContractAsGrant(api, repo, root, current, pr.number, head, () => Promise.resolve(loaded), Date.now())
+                    : null;
+                  if (!cgRes?.optedIn || !cgRes?.valid) {
+                    console.log(`PR ${pr.number}: Skipping rerun (${cgRes?.code ?? verdict.code ?? 'ungranted'})`);
+                    continue;
+                  }
                 }
               }
               await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');

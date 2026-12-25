@@ -95,6 +95,7 @@ export async function parseContractRequest(fragment, config, now) {
         hash,
         contract,
         exp: request.exp,
+        ...(request.mergeGrant === true ? { mergeGrant: true } : {}),
     };
 }
 export async function signContractRequest(
@@ -107,6 +108,7 @@ export async function signContractRequest(
         Date.parse(request.exp) - Date.parse(approvedAt) > 24 * 3600000
     )
         throw new Error("contract request expired");
+    const plannerTests = request.plannerTests ?? request.contract?.plannerTests;
     const identity = {
         kind: "contract",
         repo: request.repo,
@@ -114,6 +116,8 @@ export async function signContractRequest(
         hash: request.hash,
         approvedAt,
         exp: request.exp,
+        ...(request.mergeGrant === true ? { mergeGrant: true } : {}),
+        ...(Array.isArray(plannerTests) && plannerTests.length > 0 ? { plannerTests } : {}),
     };
     const challenge = new Uint8Array(
         await hashBytes(contractGrantPayload(identity)),
@@ -353,6 +357,9 @@ export function createContractApp({
         lastSignedLine = null,
         submittedBatchPermissions = null,
         batchPermInputs = [],
+        singleMergeGrant = false,
+        singleMergeGrantInput = null,
+        singleSignedPre = null,
         retryBtn = null,
         errorBox = null,
         batchSignedPre = null,
@@ -413,6 +420,40 @@ export function createContractApp({
         summary.append(dl);
         list.append(summary);
 
+        // Explicit single-contract mergeGrant opt-in control (default disabled)
+        const mergeGrantCard = el("section", undefined, "card permissions-card");
+        mergeGrantCard.append(el("h2", "Merge grant opt-in"));
+        const mergeGrantLabel = el("label", undefined, "perm-option");
+        const mergeGrantInput = el("input");
+        mergeGrantInput.type = "checkbox";
+        mergeGrantInput.className = "perm-merge-grant";
+        mergeGrantInput.checked = false;
+        mergeGrantInput.addEventListener("change", () => {
+            if (lastSignedLine || busy) {
+                mergeGrantInput.checked = singleMergeGrant;
+                return;
+            }
+            singleMergeGrant = Boolean(mergeGrantInput.checked);
+            if (request) {
+                if (singleMergeGrant) {
+                    request.mergeGrant = true;
+                } else {
+                    delete request.mergeGrant;
+                }
+                updateSingleSignedText();
+            }
+        });
+        singleMergeGrantInput = mergeGrantInput;
+        mergeGrantLabel.append(mergeGrantInput);
+        mergeGrantLabel.append(
+            el(
+                "span",
+                "Allow this contract to merge when ready without a per-PR passkey (mergeGrant)",
+            ),
+        );
+        mergeGrantCard.append(mergeGrantLabel);
+        list.append(mergeGrantCard);
+
         // Requirements: one card per requirement with ID, plain claim, and collapsed check argv
         const reqSection = el("section", undefined, "requirements-section");
         reqSection.append(
@@ -466,24 +507,37 @@ export function createContractApp({
                 "signed-text-note",
             ),
         );
-        const payloadPreview = contractGrantPayload({
+        const payloadPreview = singlePayloadPreview(req, singleMergeGrant);
+        const canonical = canonicalContract(req.contract);
+        const signedPre = el("pre", undefined, "signed-text");
+        singleSignedPre = el(
+            "code",
+            `${payloadPreview}\n\nCanonical contract JSON:\n${canonical}`,
+        );
+        signedPre.append(singleSignedPre);
+        signedDetails.append(signedPre);
+        list.append(signedDetails);
+    }
+    function singlePayloadPreview(req, mergeGrant) {
+        const plannerTests = req.plannerTests ?? req.contract?.plannerTests;
+        return contractGrantPayload({
             kind: "contract",
             repo: req.repo,
             ticket: req.ticket,
             hash: req.hash,
             approvedAt: "<approvedAt>",
             exp: req.exp,
+            ...(mergeGrant === true ? { mergeGrant: true } : {}),
+            ...(Array.isArray(plannerTests) && plannerTests.length > 0
+                ? { plannerTests }
+                : {}),
         });
-        const canonical = canonicalContract(req.contract);
-        const signedPre = el("pre", undefined, "signed-text");
-        signedPre.append(
-            el(
-                "code",
-                `${payloadPreview}\n\nCanonical contract JSON:\n${canonical}`,
-            ),
-        );
-        signedDetails.append(signedPre);
-        list.append(signedDetails);
+    }
+    function updateSingleSignedText() {
+        if (!singleSignedPre || !request) return;
+        const payloadPreview = singlePayloadPreview(request, singleMergeGrant);
+        const canonical = canonicalContract(request.contract);
+        singleSignedPre.textContent = `${payloadPreview}\n\nCanonical contract JSON:\n${canonical}`;
     }
     function batchPayloadPreview(req, perms) {
         const canonicalEntries = [...req.entries]
@@ -516,7 +570,7 @@ export function createContractApp({
         const active = [];
         if (perms.approvePlans) active.push("approve plans");
         if (perms.plannerAmendments) active.push("planner-signed amendments");
-        if (perms.mergeWhenReady) active.push("merge when ready (flag only)");
+        if (perms.mergeWhenReady) active.push("merge when ready (no per-PR passkey)");
         return active.join(", ");
     }
     function updateBatchPermissionsUI() {
@@ -615,7 +669,7 @@ export function createContractApp({
         addPerm(
             "mergeWhenReady",
             "perm-merge-when-ready",
-            "Record mergeWhenReady flag (merge integration pending; per-PR passkey still required)",
+            "Allow qualifying opted-in contracts to merge when ready without a per-PR passkey (mergeWhenReady)",
             batchPermissions.mergeWhenReady,
         );
         batchModeLabel = el("p", "", "perm-mode-label");
@@ -879,7 +933,14 @@ export function createContractApp({
                 await submitBatchLine(line);
                 return;
             }
-            const line = await signContractRequest(request, {
+            if (singleMergeGrantInput) singleMergeGrantInput.disabled = true;
+            const signRequest = { ...request };
+            if (singleMergeGrant) {
+                signRequest.mergeGrant = true;
+            } else {
+                delete signRequest.mergeGrant;
+            }
+            const line = await signContractRequest(signRequest, {
                 credentials,
                 config,
                 now,
@@ -906,6 +967,9 @@ export function createContractApp({
             if (isBatch) {
                 updateBatchPermissionsUI();
             } else {
+                if (singleMergeGrantInput) {
+                    singleMergeGrantInput.disabled = lastSignedLine !== null;
+                }
                 $("sign").disabled = false;
             }
         }

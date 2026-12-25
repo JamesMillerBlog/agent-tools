@@ -1,7 +1,9 @@
 import { pathToFileURL } from 'node:url';
 import { verify as verifyPasskeyGrant, MAX_INPUT_BYTES } from '../src/lib/grant.js';
 import { extractGrantLines } from '../src/lib/grant-comment.js';
-import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK } from '../src/lib/contract-binding.js';
+import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../src/lib/contract-binding.js';
+import { approvedContractForTicket } from '../src/lib/contract-grant.js';
+import { evaluateContractAsGrant, parseContractGateAnnotations } from '../src/lib/contract-as-grant.js';
 
 export const CONTEXT = 'sdlc / grant-valid';
 export const HUMAN = 'JamesMillerBlog';
@@ -329,6 +331,190 @@ function titleFor(result) {
   return 'Human grant invalid';
 }
 
+
+export async function tryContractAsGrant(api, repo, root, pr, number, head, getCredential, nowMs = Date.now()) {
+  const entryWallMs = Date.now();
+  const enrollment = classifyEnrollment(pr);
+  if (!enrollment.enrolled || enrollment.isFork) return { optedIn: false };
+  let loaded;
+  try {
+    loaded = await getCredential();
+  } catch {
+    return { optedIn: false };
+  }
+  if (!loaded?.credential) return { optedIn: false };
+
+  let headCommitMessage = '';
+  try {
+    const headCommit = await api(`${root}/commits/${head}`);
+    headCommitMessage = headCommit?.commit?.message ?? '';
+  } catch {
+    return { optedIn: false };
+  }
+  const ticketRes = resolveTrustedTicket(pr, { headCommitMessage });
+  if (!ticketRes.ok) return { optedIn: false };
+  const ticket = ticketRes.ticket;
+
+  let branch = 'main';
+  try {
+    const info = await api(root);
+    if (typeof info?.default_branch === 'string' && info.default_branch) branch = info.default_branch;
+  } catch { /* fallback to main */ }
+
+  let ledgerIssue;
+  try {
+    const cfgFile = await api(`${root}/contents/rules/contract-grants.json?ref=${encodeURIComponent(branch)}`);
+    if (cfgFile?.encoding !== 'base64' || typeof cfgFile.content !== 'string') return { optedIn: false };
+    const cfg = JSON.parse(Buffer.from(cfgFile.content, 'base64').toString('utf8'));
+    if (!Number.isSafeInteger(cfg?.ledgerIssue) || cfg.ledgerIssue < 1) return { optedIn: false };
+    ledgerIssue = cfg.ledgerIssue;
+  } catch {
+    return { optedIn: false };
+  }
+
+  let ledgerComments;
+  try {
+    ledgerComments = await paginated(api, `${root}/issues/${ledgerIssue}/comments`, MAX_COMMENT_PAGES);
+  } catch {
+    return {
+      optedIn: true,
+      valid: false,
+      state: 'invalid',
+      code: 'contract_ledger_read_failed',
+      reason: 'cannot read contract ledger comments',
+    };
+  }
+  if (ledgerComments.length >= MAX_COMMENT_PAGES * 100) {
+    let extra;
+    try {
+      extra = await api(`${root}/issues/${ledgerIssue}/comments?per_page=100&page=${MAX_COMMENT_PAGES + 1}`);
+    } catch {
+      return {
+        optedIn: true,
+        valid: false,
+        state: 'invalid',
+        code: 'contract_ledger_truncated',
+        reason: `contract ledger comments reached the ${MAX_COMMENT_PAGES * 100}-comment read limit; failing closed`,
+      };
+    }
+    if (!Array.isArray(extra) || extra.length > 0) {
+      return {
+        optedIn: true,
+        valid: false,
+        state: 'invalid',
+        code: 'contract_ledger_truncated',
+        reason: `contract ledger comments exceed the ${MAX_COMMENT_PAGES * 100}-comment read limit; failing closed`,
+      };
+    }
+  }
+
+  const anyOpted = approvedContractForTicket(
+    ledgerComments,
+    loaded.credential,
+    { repo, ticket, requireMergeGrant: true, requireApprovePlans: false },
+    nowMs,
+  );
+
+  const cg = await checkContractGateEnrolled(api, root, head);
+  if (!cg.ok) {
+    if (!anyOpted) return { optedIn: false };
+    const reason = cg.reason ?? '';
+    if (/^Missing | is (in_progress|queued|waiting|pending|requested), not success/i.test(reason)) {
+      return { optedIn: true, valid: false, state: 'pending', code: 'contract_gate_pending', reason };
+    }
+    return { optedIn: true, valid: false, state: 'invalid', code: 'contract_gate_failed', reason };
+  }
+
+  let annotations;
+  try {
+    annotations = await paginated(api, `${root}/check-runs/${cg.runId}/annotations`, 5);
+  } catch {
+    if (!anyOpted) return { optedIn: false };
+    return {
+      optedIn: true,
+      valid: false,
+      state: 'invalid',
+      code: 'contract_gate_output_missing',
+      reason: 'could not read contract-gate-enrolled check run annotations',
+    };
+  }
+
+  const parsedOut = parseContractGateAnnotations(annotations, { repo, ticket, head });
+  if (!parsedOut.ok) {
+    if (!anyOpted) return { optedIn: false };
+    return {
+      optedIn: true,
+      valid: false,
+      state: 'invalid',
+      code: parsedOut.code,
+      reason: parsedOut.reason,
+    };
+  }
+
+  // Strictly bind lookup to the hash validated by contract-gate-enrolled (CWE-863).
+  const approval = approvedContractForTicket(
+    ledgerComments,
+    loaded.credential,
+    { repo, ticket, hash: parsedOut.hash, requireMergeGrant: true, requireApprovePlans: false },
+    nowMs,
+  );
+  if (!approval || approval.mergeGrant !== true) return { optedIn: false };
+
+  const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
+  const filesTruncated = files.length >= MAX_PR_FILES
+    || (Number.isInteger(pr.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES));
+
+  let lockedPatterns;
+  try {
+    const pp = await api(`${root}/contents/.sdlc/protected-paths?ref=${encodeURIComponent(branch)}`);
+    if (pp?.encoding === 'base64' && typeof pp.content === 'string') {
+      lockedPatterns = Buffer.from(pp.content, 'base64')
+        .toString('utf8')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(line => line && !line.startsWith('#'));
+    }
+  } catch { /* fallback to default LOCKED */ }
+
+  const readFileAtHead = async (filePath) => {
+    try {
+      const encoded = filePath.split('/').map(encodeURIComponent).join('/');
+      const f = await api(`${root}/contents/${encoded}?ref=${head}`);
+      if (f?.encoding !== 'base64' || typeof f.content !== 'string') return null;
+      return Buffer.from(f.content, 'base64');
+    } catch {
+      return null;
+    }
+  };
+
+  const evalRes = await evaluateContractAsGrant({
+    pr,
+    headCommitMessage,
+    repo,
+    head,
+    files,
+    filesTruncated,
+    contract: parsedOut.contract,
+    approval,
+    ...(lockedPatterns ? { lockedPatterns } : {}),
+    contractGateResult: cg,
+    readFileAtHead,
+    now: nowMs,
+  });
+  const postEvalNowMs = nowMs + Math.max(0, Date.now() - entryWallMs);
+  if (evalRes.valid && evalRes.grantExp && Date.parse(evalRes.grantExp) <= postEvalNowMs) {
+    return {
+      optedIn: true,
+      valid: false,
+      state: 'invalid',
+      code: 'expired',
+      reason: `Contract merge grant expired at ${evalRes.grantExp}. Approve again on the grant page.`,
+      grantExp: evalRes.grantExp,
+    };
+  }
+  return { optedIn: true, ...evalRes };
+}
+
 export async function checkPullRequest(api, repo, number, { mode = 'either', now = () => Date.now(), credentialLoader = loadCredential, evalId = process.env.GITHUB_RUN_ID ?? 'local' } = {}) {
   if (!new RegExp('^JamesMillerBlog/(agent-tools|blog)$').test(repo) || !Number.isSafeInteger(number) || number < 1) {
     throw new Error('Unsupported repository or PR');
@@ -484,6 +670,21 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
           comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
           const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
           result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now(), { commentsTruncated });
+          if (!result.valid) {
+            const cgRes = await tryContractAsGrant(
+              api,
+              repo,
+              root,
+              pr,
+              number,
+              head,
+              () => Promise.resolve(loaded),
+              now(),
+            );
+            if (cgRes.optedIn) {
+              result = cgRes;
+            }
+          }
         }
       }
       if (result.valid) {

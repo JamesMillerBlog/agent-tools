@@ -102,3 +102,5 @@ export function verifyWorkflowsReceiptPatch({ repoRoot, patchPath }) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// Verification marker (proof re-record): comment only, no behaviour change.

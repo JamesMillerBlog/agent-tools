@@ -105,6 +105,8 @@ async function runNativeGrantJob(event, api, { credential, kind = 'pull_request'
   const fn = new AsyncFunction(
     'process',
     'readFileSync',
+    'appendFileSync',
+    'writeFileSync',
     'console',
     'githubClient',
     'loadCredential',
@@ -124,12 +126,16 @@ async function runNativeGrantJob(event, api, { credential, kind = 'pull_request'
     GITHUB_REPOSITORY: repo,
     GITHUB_EVENT_NAME: kind,
     GITHUB_TOKEN: 'synthetic-token-not-a-secret',
+    GRANT_POLL_MAX_MS: '0',
+    GRANT_POLL_INTERVAL_MS: '0',
   };
   const exit = new Error('synthetic-exit');
   try {
     await fn(
       { env, exit: codeNum => { if (codeNum) throw new Error(`exit ${codeNum}`); throw exit; } },
       () => JSON.stringify(event),
+      () => {},
+      () => {},
       { log() {}, error() {} },
       () => api,
       async () => ({ credential }),
@@ -148,11 +154,21 @@ async function runNativeGrantJob(event, api, { credential, kind = 'pull_request'
   }
 }
 
-async function runRecheckJob(event, kind, api, { repo = REPO } = {}) {
+async function runRecheckJob(event, kind, api, { credential = null, repo = REPO } = {}) {
   const dir = getPatchedWorkflowRoot();
   const wf = parseYamlFile(join(dir, '.github/workflows/grant-valid.yml'));
   const code = extractInlineScript(wf.jobs.recheck);
-  const fn = new AsyncFunction('process', 'readFileSync', 'console', 'githubClient', 'paginated', code);
+  const fn = new AsyncFunction(
+    'process',
+    'readFileSync',
+    'console',
+    'githubClient',
+    'loadCredential',
+    'paginated',
+    'evaluatePasskeyGrant',
+    'MAX_COMMENT_PAGES',
+    code,
+  );
   const env = {
     GITHUB_EVENT_PATH: 'event.json',
     GITHUB_REPOSITORY: repo,
@@ -166,7 +182,10 @@ async function runRecheckJob(event, kind, api, { repo = REPO } = {}) {
       () => JSON.stringify(event),
       { log() {}, error() {} },
       () => api,
+      async () => ({ credential }),
       paginated,
+      evaluatePasskeyGrant,
+      MAX_COMMENT_PAGES,
     );
   } catch (err) {
     if (err !== exit) throw err;
@@ -394,6 +413,10 @@ describe('REQ-GNATIVE-7: rerun-only grant-valid.yml runtime and bin/merge-pr.mjs
       if (path.includes('/pulls?')) return prs;
       let m;
       if ((m = path.match(/\/pulls\/(\d+)$/))) return prs.find(p => p.number === Number(m[1]));
+      if ((m = path.match(/\/issues\/(\d+)\/comments/))) {
+        const s = spec.find(x => x.pr === Number(m[1]));
+        return s?.comments ?? [];
+      }
       if ((m = path.match(/\/actions\/workflows\/self-gate\.yml\/runs\?(.*)$/))) {
         const q = new URLSearchParams(m[1]);
         const head = q.get('head_sha');
@@ -428,21 +451,23 @@ describe('REQ-GNATIVE-7: rerun-only grant-valid.yml runtime and bin/merge-pr.mjs
   }
 
   it('REQ-GNATIVE-7 reruns only failed/cancelled native grant jobs, never success/in_progress, and isolates sweep errors', async () => {
+    const auth = makeAuthenticator();
+    const shaFor = pr => String(pr).padStart(2, '0').repeat(20);
     const w = makeRecheckWorld([
-      { pr: 11, conclusion: 'failure' },
-      { pr: 12, conclusion: 'cancelled' },
-      { pr: 13, conclusion: 'success' },
-      { pr: 14, conclusion: 'failure', jobStatus: 'in_progress' },
-      { pr: 15, conclusion: 'none' },
-      { pr: 16, conclusion: 'failure', duplicate: true },
+      { pr: 11, conclusion: 'failure', comments: [signPasskeyComment(auth, { pr: 11, sha: shaFor(11) })] },
+      { pr: 12, conclusion: 'cancelled', comments: [signPasskeyComment(auth, { pr: 12, sha: shaFor(12) })] },
+      { pr: 13, conclusion: 'success', comments: [signPasskeyComment(auth, { pr: 13, sha: shaFor(13) })] },
+      { pr: 14, conclusion: 'failure', jobStatus: 'in_progress', comments: [signPasskeyComment(auth, { pr: 14, sha: shaFor(14) })] },
+      { pr: 15, conclusion: 'none', comments: [] },
+      { pr: 16, conclusion: 'failure', duplicate: true, comments: [signPasskeyComment(auth, { pr: 16, sha: shaFor(16) })] },
     ]);
-    await expect(runRecheckJob({}, 'schedule', w.api)).rejects.toThrow(/exactly one native grant job/i);
+    await expect(runRecheckJob({}, 'schedule', w.api, { credential: auth.credential })).rejects.toThrow(/exactly one native grant job/i);
     expect(w.posts.sort()).toEqual([w.jobFor(11), w.jobFor(12)].sort());
 
     // Ignores run_attempt > 1 (no feedback loop) and non-PR comments
-    const w2 = makeRecheckWorld([{ pr: 11, conclusion: 'failure' }]);
-    await runRecheckJob({ workflow_run: { run_attempt: 2 } }, 'workflow_run', w2.api);
-    await runRecheckJob({ issue: { number: 11 } }, 'issue_comment', w2.api);
+    const w2 = makeRecheckWorld([{ pr: 11, conclusion: 'failure', comments: [signPasskeyComment(auth, { pr: 11, sha: shaFor(11) })] }]);
+    await runRecheckJob({ workflow_run: { run_attempt: 2 } }, 'workflow_run', w2.api, { credential: auth.credential });
+    await runRecheckJob({ issue: { number: 11 } }, 'issue_comment', w2.api, { credential: auth.credential });
     expect(w2.posts).toEqual([]);
   });
 

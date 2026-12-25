@@ -1,0 +1,217 @@
+diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
+index b5d8c2a..2fdaf7e 100644
+--- a/.github/workflows/grant-valid.yml
++++ b/.github/workflows/grant-valid.yml
+@@ -49,7 +49,7 @@ jobs:
+         run: |
+           node --input-type=module <<'JS'
+           import { readFileSync } from 'node:fs';
+-          import { githubClient, paginated } from '/opt/agent-tools/bin/grant-valid.mjs';
++          import { githubClient, loadCredential, paginated, evaluatePasskeyGrant, MAX_COMMENT_PAGES } from '/opt/agent-tools/bin/grant-valid.mjs';
+           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+           const repo = process.env.GITHUB_REPOSITORY;
+           if (!/^JamesMillerBlog\/(agent-tools|blog)$/.test(repo ?? '')) throw new Error('Unsupported repository');
+@@ -61,6 +61,9 @@ jobs:
+               (kind === 'workflow_run' && event.workflow_run?.run_attempt !== 1)) process.exit(0);
+           const api = githubClient(process.env.GITHUB_TOKEN);
+           const root = `/repos/${repo}`;
++          const hasPrecheck = typeof loadCredential === 'function' && typeof evaluatePasskeyGrant === 'function';
++          const loaded = hasPrecheck ? await loadCredential(api, repo) : null;
++          if (hasPrecheck && !loaded.credential) throw new Error(loaded.reason ?? 'credential missing');
+           const workflow = repo.endsWith('/agent-tools') ? 'self-gate.yml' : 'sdlc.yml';
+           const prs = kind === 'issue_comment'
+             ? [await api(`${root}/pulls/${event.issue.number}`)]
+@@ -97,6 +100,16 @@ jobs:
+               if (done.has(job.id)) continue;
+               const current = await api(`${root}/pulls/${pr.number}`);
+               if (current.state !== 'open' || current.base?.ref !== 'main' || current.head?.sha !== head) continue;
++              if (hasPrecheck) {
++                const maxCommentPages = typeof MAX_COMMENT_PAGES === 'number' ? MAX_COMMENT_PAGES : 20;
++                const comments = await paginated(api, `${root}/issues/${pr.number}/comments`, maxCommentPages);
++                const commentsTruncated = comments.length >= maxCommentPages * 100;
++                const verdict = evaluatePasskeyGrant(current, comments, loaded.credential, repo, Date.now(), { commentsTruncated });
++                if (!verdict.valid) {
++                  console.log(`PR ${pr.number}: Skipping rerun (${verdict.code ?? 'ungranted'})`);
++                  continue;
++                }
++              }
+               await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');
+               done.add(job.id);
+               console.log(`Requested grant job rerun for PR ${pr.number}`);
+diff --git a/.github/workflows/self-gate.yml b/.github/workflows/self-gate.yml
+index 2ecf2a9..ceea8d8 100644
+--- a/.github/workflows/self-gate.yml
++++ b/.github/workflows/self-gate.yml
+@@ -28,7 +28,7 @@ jobs:
+   grant-valid:
+     name: sdlc / grant-valid
+     runs-on: ubuntu-latest
+-    timeout-minutes: 10
++    timeout-minutes: 360
+     permissions:
+       contents: read
+       packages: read
+@@ -39,12 +39,12 @@ jobs:
+         username: ${{ github.actor }}
+         password: ${{ secrets.GITHUB_TOKEN }}
+     steps:
+-      - name: Verify current-head grant using live API
++      - name: Wait for and verify current-head grant (polls every 30s, up to 6h)
+         env:
+           GITHUB_TOKEN: ${{ github.token }}
+         run: |
+           node --input-type=module <<'JS'
+-          import { readFileSync } from 'node:fs';
++          import { readFileSync, appendFileSync } from 'node:fs';
+           import {
+             githubClient,
+             loadCredential,
+@@ -56,6 +56,18 @@ jobs:
+             MAX_PR_FILES,
+           } from '/opt/agent-tools/bin/grant-valid.mjs';
+           import { classifyEnrollment } from '/opt/agent-tools/src/lib/contract-binding.js';
++          const parseNonNegInt = (raw, fallback) => {
++            if (raw === undefined || raw === '') return fallback;
++            const n = Number(raw);
++            return Number.isInteger(n) && n >= 0 ? n : fallback;
++          };
++          const POLL_INTERVAL_MS = parseNonNegInt(process.env.GRANT_POLL_INTERVAL_MS, 30_000);
++          const POLL_MAX_MS = parseNonNegInt(process.env.GRANT_POLL_MAX_MS, 355 * 60 * 1000);
++          const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
++          const writeSummary = text => {
++            if (!process.env.GITHUB_STEP_SUMMARY) return;
++            try { appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`); } catch {}
++          };
+           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+           const repo = process.env.GITHUB_REPOSITORY;
+           const kind = process.env.GITHUB_EVENT_NAME;
+@@ -67,46 +79,90 @@ jobs:
+           if (!/^[a-f0-9]{40}$/.test(head ?? '')) throw new Error('Invalid pull request head SHA');
+           const api = githubClient(process.env.GITHUB_TOKEN);
+           const root = `/repos/${repo}`;
+-          const fail = message => { console.error(`PR ${number}: ${message}`); process.exit(1); };
+-          // Live PR state first: the event payload alone can be superseded before this job starts.
+-          const pr = await api(`${root}/pulls/${number}`);
+-          if (pr.head?.sha !== head) fail(`event head ${head.slice(0, 7)} is superseded by live head ${String(pr.head?.sha ?? '').slice(0, 7)}`);
+-          if (pr.state !== 'open' || pr.base?.ref !== 'main') fail('live PR is not open and targeting main');
+-          // Trusted passkey credential from the default branch (never from PR content).
++          const fail = message => {
++            writeSummary(`### sdlc / grant-valid: failed\n\nPR #${number}: ${message}`);
++            console.error(`PR ${number}: ${message}`);
++            process.exit(1);
++          };
++          // Cache trusted passkey credential from the default branch once (saves 2 GET requests per tick).
+           const loaded = await loadCredential(api, repo);
+           if (!loaded.credential) fail(`passkey grants unavailable: ${loaded.reason ?? 'credential missing'}`);
+-          // Comment flood guard: fail closed when the comment scan cannot be exhaustive.
+-          const comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
+-          const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
+-          const now = Date.now();
+-          const result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now, { commentsTruncated });
+-          if (!result.valid) fail(result.reason);
+-          // 3000-file truncation guard: fail closed when the file list may be incomplete.
+-          const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
+-          if (files.length >= MAX_PR_FILES
+-            || (Number.isInteger(pr.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES))) {
+-            fail('fail closed: PR file list may be truncated at the 3000-file API limit');
++          const deadline = Date.now() + POLL_MAX_MS;
++          let lastReason = null;
++          const waitOrTimeout = async (reason, attempt) => {
++            if (reason !== lastReason) {
++              console.log(`PR ${number}: Waiting for grant — ${reason}`);
++              console.log(`::notice title=Waiting for grant::PR ${number}: ${reason}`);
++              lastReason = reason;
++            } else if (attempt % 20 === 0) {
++              console.log(`PR ${number}: Still waiting for grant (tick ${attempt}) — ${reason}`);
++            }
++            const remaining = deadline - Date.now();
++            if (remaining <= 0) {
++              const mins = Math.round(POLL_MAX_MS / 60_000);
++              fail(`Timed out after ${mins} minutes waiting for a valid current-head passkey grant (${reason}). Post a passkey grant comment on this PR to automatically rerun sdlc / grant-valid.`);
++            }
++            await sleep(Math.min(POLL_INTERVAL_MS, remaining));
++          };
++          for (let attempt = 1; ; attempt++) {
++            try {
++              // Live PR state first: the event payload alone can be superseded before this job starts.
++              const pr = await api(`${root}/pulls/${number}`);
++              if (pr.head?.sha !== head) fail(`event head ${head.slice(0, 7)} is superseded by live head ${String(pr.head?.sha ?? '').slice(0, 7)}`);
++              if (pr.state !== 'open' || pr.base?.ref !== 'main') fail('live PR is not open and targeting main');
++              // Comment flood guard: fail closed when the comment scan cannot be exhaustive.
++              const comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
++              const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
++              const result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, Date.now(), { commentsTruncated });
++              if (!result.valid) {
++                if (result.state === 'pending') {
++                  await waitOrTimeout(result.reason, attempt);
++                  continue;
++                }
++                fail(result.reason);
++              }
++              // 3000-file truncation guard: fail closed when the file list may be incomplete.
++              const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
++              if (files.length >= MAX_PR_FILES
++                || (Number.isInteger(pr.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES))) {
++                fail('fail closed: PR file list may be truncated at the 3000-file API limit');
++              }
++              const enrollment = classifyEnrollment(pr);
++              if (enrollment.enrolled) {
++                const contractGate = await checkContractGateEnrolled(api, root, head);
++                if (!contractGate.ok) {
++                  const reason = contractGate.reason ?? '';
++                  if (/^Missing | is (in_progress|queued|waiting|pending|requested), not success/i.test(reason)) {
++                    await waitOrTimeout(reason, attempt);
++                    continue;
++                  }
++                  fail(reason);
++                }
++              }
++              // Ambiguity guard: the head must belong to exactly one open PR targeting main.
++              const open = await paginated(api, `${root}/pulls?state=open`);
++              if (open.filter(other => other.head?.sha === head).length !== 1) {
++                fail(`head ${head.slice(0, 7)} is not unambiguous across open PRs`);
++              }
++              // Race guard: re-read the live PR and fail closed if anything moved mid-validation.
++              const current = await api(`${root}/pulls/${number}`);
++              if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
++                fail('live PR changed mid-validation (head, state, or base ref)');
++              }
++              if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
++                fail('live PR changed mid-validation (changed_files count)');
++              }
++              // Expiry re-check immediately before reporting success (closes the mid-run expiry race).
++              if (result.grantExp && Date.parse(result.grantExp) <= Date.now()) fail(`passkey grant expired at ${result.grantExp}`);
++              writeSummary(`### sdlc / grant-valid: passed\n\nPR #${number}: Passkey grant verified for head ${head.slice(0, 7)}.`);
++              console.log(`PR ${number}: Current-head passkey grant valid`);
++              process.exit(0);
++            } catch (error) {
++              if (error && typeof error.message === 'string' && /HTTP (429|5\d\d)/.test(error.message)) {
++                await waitOrTimeout(`transient API error: ${error.message}`, attempt);
++                continue;
++              }
++              throw error;
++            }
+           }
+-          const enrollment = classifyEnrollment(pr);
+-          if (enrollment.enrolled) {
+-            const contractGate = await checkContractGateEnrolled(api, root, head);
+-            if (!contractGate.ok) fail(contractGate.reason);
+-          }
+-          // Ambiguity guard: the head must belong to exactly one open PR targeting main.
+-          const open = await paginated(api, `${root}/pulls?state=open`);
+-          if (open.filter(other => other.head?.sha === head).length !== 1) {
+-            fail(`head ${head.slice(0, 7)} is not unambiguous across open PRs`);
+-          }
+-          // Race guard: re-read the live PR and fail closed if anything moved mid-validation.
+-          const current = await api(`${root}/pulls/${number}`);
+-          if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
+-            fail('live PR changed mid-validation (head, state, or base ref)');
+-          }
+-          if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
+-            fail('live PR changed mid-validation (changed_files count)');
+-          }
+-          // Expiry re-check immediately before reporting success (closes the mid-run expiry race).
+-          if (result.grantExp && Date.parse(result.grantExp) <= Date.now()) fail(`passkey grant expired at ${result.grantExp}`);
+-          console.log(`PR ${number}: Current-head passkey grant valid`);
+-          process.exit(0);
+           JS

@@ -122,6 +122,25 @@ export async function pages(api, path, maxPages = 20) {
     "GitHub metadata pagination incomplete; refusing truncated authority",
   );
 }
+function isValidPlannerCredential(cred) {
+  if (!cred || typeof cred !== "object" || Array.isArray(cred)) return false;
+  if (cred.v !== 1) return false;
+  if (typeof cred.keyId !== "string" || !cred.keyId.trim()) return false;
+  const jwk = cred.publicKeyJwk;
+  if (
+    !jwk ||
+    typeof jwk !== "object" ||
+    jwk.kty !== "EC" ||
+    jwk.crv !== "P-256" ||
+    typeof jwk.x !== "string" ||
+    typeof jwk.y !== "string" ||
+    jwk.d !== undefined ||
+    (jwk.alg !== undefined && jwk.alg !== "ES256")
+  ) {
+    return false;
+  }
+  return true;
+}
 async function baseFile(api, repo, ref, path, json = true) {
   const file = await api(
     `/repos/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`,
@@ -178,6 +197,20 @@ export async function contractAuthority(
     base,
     "rules/grant-credential.json",
   );
+  let plannerCredential = null;
+  try {
+    const candidate = await baseFile(
+      caller,
+      repo,
+      base,
+      "rules/planner-credential.json",
+    );
+    if (isValidPlannerCredential(candidate)) {
+      plannerCredential = candidate;
+    }
+  } catch {
+    plannerCredential = null;
+  }
   const protectedText = await baseFile(
     caller,
     repo,
@@ -205,6 +238,7 @@ export async function contractAuthority(
     base,
     config,
     credential,
+    plannerCredential,
     locked: [...new Set([...LOCKED, ...locked])],
     comments,
   };
@@ -281,8 +315,16 @@ export async function requireApprovedContract(
     const approval = approvedContract(
       authority.comments,
       authority.credential,
-      { repo, ticket, hash: parsed.hash },
+      {
+        repo,
+        ticket,
+        hash: parsed.hash,
+        ...(parsed.contract.plannerTests
+          ? { plannerTests: parsed.contract.plannerTests }
+          : {}),
+      },
       (dependencies.now || Date.now)(),
+      { plannerCredential: authority.plannerCredential },
     );
     if (!approval) throw new Error();
     return { ...parsed, approval };

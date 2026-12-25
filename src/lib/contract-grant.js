@@ -553,7 +553,13 @@ export function verifyScopedAmendment({
   }
 }
 // Comments are untrusted transport. Signature, not author/display text, selects authority.
-export function approvedContract(comments, credential, expected, now) {
+export function approvedContract(
+  comments,
+  credential,
+  expected,
+  now,
+  options = {},
+) {
   const valid = [];
   for (const comment of comments) {
     const lines =
@@ -566,9 +572,62 @@ export function approvedContract(comments, credential, expected, now) {
     const verdict = verifyContractGrant(lines[0], credential, expected, now);
     if (verdict.valid) valid.push(verdict.grant);
   }
-  return (
-    valid.sort(
+  if (valid.length > 0) {
+    return valid.sort(
       (a, b) => Date.parse(b.approvedAt) - Date.parse(a.approvedAt),
+    )[0];
+  }
+  if (!options?.plannerCredential) return null;
+  const scopeLines = [];
+  const planLines = [];
+  for (const comment of comments) {
+    if (typeof comment?.body !== "string") continue;
+    const split = comment.body.split("\n");
+    const grants = split.filter(
+      (line) =>
+        line.startsWith(`${CONTRACT_GRANT_PREFIX} `) ||
+        line.startsWith(`${CONTRACT_BATCH_PREFIX} `),
+    );
+    if (grants.length === 1) scopeLines.push(grants[0]);
+    const plans = split.filter((line) =>
+      line.startsWith(`${PLAN_RECORD_PREFIX} `),
+    );
+    if (plans.length === 1) planLines.push(plans[0]);
+  }
+  const amended = [];
+  for (const scopeGrantLine of scopeLines) {
+    for (const planRecordLine of planLines) {
+      const verdict = verifyScopedAmendment({
+        scopeGrantLine,
+        planRecordLine,
+        passkeyCredential: credential,
+        plannerCredential: options.plannerCredential,
+        expected,
+        now,
+      });
+      if (!verdict.valid) continue;
+      if (
+        expected?.plannerTests !== undefined &&
+        canonicalContract(verdict.planRecord.plannerTests) !==
+          canonicalContract(expected.plannerTests)
+      ) {
+        continue;
+      }
+      amended.push({
+        ...verdict.scopeGrant,
+        hash: verdict.planRecord.hash,
+        plannerTests: verdict.planRecord.plannerTests,
+        approvedAt: verdict.scopeGrant.approvedAt,
+        amendedAt: verdict.planRecord.issuedAt,
+        amendedFrom: verdict.planRecord.prevHash,
+        amended: true,
+        planRecord: verdict.planRecord,
+      });
+    }
+  }
+  return (
+    amended.sort(
+      (a, b) => Date.parse(b.amendedAt) - Date.parse(a.amendedAt),
     )[0] ?? null
   );
 }

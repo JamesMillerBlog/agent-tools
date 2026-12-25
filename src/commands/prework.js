@@ -271,7 +271,7 @@ async function resolveRepo(repoArg, context) {
     const { stdout } = await exec(
       "git",
       ["config", "--get", "remote.origin.url"],
-      { cwd: context.cwd, env: context.env, timeout: 5000 },
+      { cwd: context.cwd, env: scrubEnv(context.env), timeout: 5000 },
     );
     repo =
       /^(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\s*$/.exec(

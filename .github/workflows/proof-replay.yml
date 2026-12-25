@@ -123,7 +123,10 @@ jobs:
             resolveTrustedTicket,
             verifyTrustedBase,
           } from './base-tools/src/lib/contract-binding.js';
+          import { writeFile } from 'node:fs/promises';
+          import { join } from 'node:path';
           import { prepareReplayInputs } from './base-tools/src/lib/proof-replay-prepare.js';
+          import { resolveProofReceipts } from './base-tools/src/lib/proof-receipt.js';
           const apiUrl = process.env.GITHUB_API_URL || 'https://api.github.com';
           const repo = process.env.GITHUB_REPOSITORY;
           const prNumber = Number(process.env.PR_NUMBER);
@@ -181,6 +184,17 @@ jobs:
             console.error(`prepare replay inputs failed: ${res.message}`);
             process.exit(1);
           }
+          const receipts = await resolveProofReceipts({
+            repo,
+            head: headSha,
+            token: process.env.GH_TOKEN,
+            apiUrl,
+          });
+          await writeFile(
+            join(process.env.SDLC_RECORDS_DIR, '.receipts.json'),
+            JSON.stringify(Object.fromEntries(receipts)) + '\n',
+            'utf8',
+          );
           const delim = `EOF_${randomBytes(8).toString('hex')}`;
           await appendFile(process.env.GITHUB_OUTPUT, `reqs<<${delim}\n${res.reqs.join(',')}\n${delim}\ncontract_hash<<${delim}\n${contractResult.hash}\n${delim}\n`);
           JS

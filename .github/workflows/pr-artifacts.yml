@@ -82,3 +82,44 @@ jobs:
         run: |
           gh extension install github/gh-pr-artifact
           bin/publish-pr-artifacts.sh "$PR_URL" "$HEAD_SHA" "$RUNNER_TEMP/proofs"
+      - name: 'Generate proof receipt manifest'
+        if: steps.body-guard.outputs.run == 'true'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { machineAttachment } from './src/lib/proof-record.js';
+          import { buildProofReceipt, PROOF_RECEIPT_FILENAME } from './src/lib/proof-receipt.js';
+          const proofsCommit = process.env.SDLC_PROOFS_COMMIT || '';
+          const head = process.env.HEAD_SHA || '';
+          const pr = Number(process.env.PR_NUMBER);
+          if (!/^[a-f0-9]{40}$/.test(proofsCommit) || !/^[a-f0-9]{40}$/.test(head) || !Number.isSafeInteger(pr) || pr <= 0) {
+            process.exit(0);
+          }
+          const dir = join(process.env.RUNNER_TEMP, 'proofs');
+          const records = [];
+          for (const name of readdirSync(dir).sort()) {
+            if (!name.endsWith('.json')) continue;
+            try {
+              const rec = machineAttachment(readFileSync(join(dir, name)));
+              if (rec) records.push(rec);
+            } catch {
+              // Skip invalid attachments; CI verifiers fail closed independently.
+            }
+          }
+          const manifest = buildProofReceipt({ head, pr, proofsCommit, records });
+          if (manifest) {
+            writeFileSync(join(process.env.RUNNER_TEMP, PROOF_RECEIPT_FILENAME), JSON.stringify(manifest) + '\n', 'utf8');
+          }
+          JS
+      - name: 'Upload trusted proof receipt artifact'
+        if: steps.body-guard.outputs.run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdlc-proof-receipt-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/proof-receipt.json
+          if-no-files-found: ignore
+          retention-days: 90

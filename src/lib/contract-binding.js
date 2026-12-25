@@ -241,8 +241,16 @@ export async function loadApprovedContract(input, deps = {}) {
   const approval = approvedContract(
     authority.comments,
     authority.credential,
-    { repo, ticket, hash: parsed.hash },
+    {
+      repo,
+      ticket,
+      hash: parsed.hash,
+      ...(parsed.contract.plannerTests
+        ? { plannerTests: parsed.contract.plannerTests }
+        : {}),
+    },
     now,
+    { plannerCredential: authority.plannerCredential },
   );
   if (!approval) {
     throw new Error(preworkMessage(ticket));
@@ -259,6 +267,7 @@ export async function loadApprovedContract(input, deps = {}) {
     requirements: parsed.contract.requirements,
     allowedFiles: parsed.contract["allowed-files"],
     approvedAt: approval.approvedAt,
+    amended: approval.amended === true,
     approval,
     authority,
   };

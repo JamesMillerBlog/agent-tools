@@ -1,0 +1,8 @@
+diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
+--- a/.sdlc/protected-paths
++++ b/.sdlc/protected-paths
+@@ -19,3 +19,4 @@ grant-page/**
+ rules/attest-ca.pub
+ image.lock
+ patches/cp5/**
++rules/planner-credential.json

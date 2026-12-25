@@ -39,3 +39,6 @@ APP_ID = "6317207"
 # Installation id per repo (public). One installation covers all JamesMillerBlog repos;
 # keep per-repo keys either way.
 INSTALLATIONS_JSON = '{"JamesMillerBlog/agent-tools":195383939,"JamesMillerBlog/blog":195383939}'
+
+[observability]
+enabled = true

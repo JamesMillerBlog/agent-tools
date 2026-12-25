@@ -19,7 +19,7 @@ import { formatGrantComment, extractGrantLine } from '../src/lib/grant-comment.j
 import { serveRequest } from './private-page.mjs';
 import { CONTRACT_GRANT_PREFIX, CONTRACT_BATCH_PREFIX } from '../src/lib/contract-grant.js';
 import { relayContractGrant, relayContractBatchGrant } from './contract-grants.js';
-import { contractGrantStore } from './contract-store.js';
+import { contractGrantStore, ContractStoreError, classifyGithubError } from './contract-store.js';
 
 export const ALLOWED_PATH = '/grant';
 export const MAX_BODY_BYTES = 16 * 1024;
@@ -362,18 +362,19 @@ export async function handleRequest(request, env, deps = {}) {
   }
 
   if (line.startsWith(`${CONTRACT_GRANT_PREFIX} `)) {
+    const startedAt = Date.now();
     let token;
     let activeRepo;
     const api = async (repo, path, method = 'GET', body) => {
-      if (activeRepo && activeRepo !== repo) throw new Error('contract repo changed');
-      if (!path.startsWith(`/repos/${repo}`)) throw new Error('invalid contract ledger path');
+      if (activeRepo && activeRepo !== repo) throw new ContractStoreError('contract_repo_changed');
+      if (!path.startsWith(`/repos/${repo}`)) throw new ContractStoreError('invalid_contract_ledger_path');
       if (!token) {
         let installations;
-        try { installations = JSON.parse(env.INSTALLATIONS_JSON); } catch { throw new Error('relay configuration unavailable'); }
+        try { installations = JSON.parse(env.INSTALLATIONS_JSON); } catch { throw new ContractStoreError('installation_token_failed'); }
         const id = installations[repo];
-        if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new Error('installation unavailable');
+        if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new ContractStoreError('installation_token_failed');
         const result = await installationToken(gh, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, id, nowMs);
-        if (!result.token) throw new Error('installation unavailable');
+        if (!result.token) throw new ContractStoreError('installation_token_failed');
         token = result.token;
         activeRepo = repo;
       }
@@ -385,8 +386,8 @@ export async function handleRequest(request, env, deps = {}) {
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
-      if (result.fail || !result.res.ok) throw new Error('contract ledger unavailable');
-      try { return await result.res.json(); } catch { throw new Error('contract ledger metadata invalid'); }
+      if (result.fail || !result.res.ok) throw classifyGithubError(result);
+      try { return await result.res.json(); } catch { throw new ContractStoreError('github_invalid_response'); }
     };
     const result = await relayContractGrant(
       line,
@@ -394,10 +395,52 @@ export async function handleRequest(request, env, deps = {}) {
       deps.contractStore || contractGrantStore(api),
       nowMs,
     );
-    const ok = ['posted', 'skipped'].includes(result.status);
+    const confirmed =
+      (result.status === 'posted' || result.status === 'skipped') &&
+      Number.isSafeInteger(result.commentId) &&
+      result.commentId >= 1;
+    const httpStatus = confirmed
+      ? 200
+      : result.status === 'refused'
+        ? 422
+        : result.reason === 'github_rate_limited'
+          ? 429
+          : 502;
+    const errorCode = confirmed ? null : (result.reason || 'comment_not_confirmed');
+    logEvent('contract_approval', {
+      outcome: result.status,
+      approved: confirmed,
+      reason: errorCode,
+      repo: result.repo ?? null,
+      ticket: result.ticket ?? null,
+      hashPrefix: typeof result.hash === 'string' ? result.hash.slice(0, 12) : null,
+      commentId: confirmed ? result.commentId : null,
+      httpStatus,
+      durationMs: Math.max(0, Date.now() - startedAt),
+    });
     return jsonResponse(
-      ok ? 200 : result.status === 'refused' ? 422 : 502,
-      { ok, results: [result] },
+      httpStatus,
+      confirmed
+        ? {
+            ok: true,
+            approved: true,
+            status: result.status,
+            repo: result.repo,
+            ticket: result.ticket,
+            hash: result.hash,
+            commentId: result.commentId,
+            results: [result],
+          }
+        : {
+            ok: false,
+            approved: false,
+            error: errorCode,
+            repo: result.repo ?? null,
+            ticket: result.ticket ?? null,
+            hash: result.hash ?? null,
+            ...(result.retryAfter ? { retryAfter: result.retryAfter } : {}),
+            results: [result],
+          },
       cors,
     );
   }

@@ -354,6 +354,7 @@ export function createContractApp({
         submittedBatchPermissions = null,
         batchPermInputs = [],
         retryBtn = null,
+        errorBox = null,
         batchSignedPre = null,
         batchModeLabel = null,
         batchPermissions = {
@@ -741,6 +742,121 @@ export function createContractApp({
             `Approval not complete. Landed: ${landed.length ? landed.join(", ") : "none"}. Failed: ${failed.length ? failed.join(", ") : "unknown"}. Click Retry to post missing comments.`,
         );
     }
+    function clearErrorBox() {
+        if (!errorBox) return;
+        if (typeof errorBox.remove === "function") {
+            errorBox.remove();
+        } else {
+            const list = $("list");
+            if (list && Array.isArray(list.children)) {
+                const idx = list.children.indexOf(errorBox);
+                if (idx >= 0) list.children.splice(idx, 1);
+            }
+        }
+        errorBox = null;
+    }
+    function plainErrorMessage(code) {
+        if (code === "rate_limited" || code === "github_rate_limited") {
+            return "Approval was not saved because too many requests were sent. Wait a moment and click Retry.";
+        }
+        if (code === "comment_not_confirmed") {
+            return "Approval was not confirmed in the ledger. Click Retry to confirm delivery.";
+        }
+        if (code === "network_error" || code === "github_network_error" || code === "github_timeout") {
+            return "Approval could not reach the relay or ledger. Check your connection and click Retry.";
+        }
+        if (code === "invalid_contract_approval") {
+            return "Approval was refused by the relay. Check that the link has not expired and click Retry.";
+        }
+        return "Approval was not saved in the ledger. Click Retry to try again.";
+    }
+    function showApprovalFailure(code, message, canRetrySigned) {
+        $("status").className = "error";
+        $("status").textContent = `${message} (${code})`;
+        clearErrorBox();
+        const box = el("div", undefined, "approval-error");
+        box.append(el("p", message, "approval-error-message"));
+        box.append(el("p", `Error code: ${code}`, "approval-error-code"));
+        box.append(el("p", `Ticket: ${request.ticket}`, "approval-error-ticket"));
+        box.append(el("p", `Hash: ${request.hash}`, "approval-error-hash"));
+        const btn = el("button", "Retry", "retry-btn");
+        btn.type = "button";
+        btn.addEventListener("click", async () => {
+            if (busy) return;
+            if (canRetrySigned && lastSignedLine) {
+                busy = true;
+                btn.disabled = true;
+                try {
+                    await submitContractLine(lastSignedLine);
+                } finally {
+                    busy = false;
+                    btn.disabled = false;
+                }
+            } else {
+                await sign();
+            }
+        });
+        box.append(btn);
+        errorBox = box;
+        $("list").append(box);
+    }
+    async function submitContractLine(line) {
+        $("status").className = "";
+        status("Submitting approval to the ledger…");
+        let response = null;
+        let result = null;
+        try {
+            response = await fetch(
+                `${String(config.relayUrl).replace(/\/+$/, "")}/grant`,
+                {
+                    method: "POST",
+                    credentials: "same-origin",
+                    referrerPolicy: "no-referrer",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ line }),
+                },
+            );
+            try {
+                result = await response.json();
+            } catch {
+                result = null;
+            }
+        } catch {
+            response = null;
+            result = null;
+        }
+        const commentId = result?.commentId ?? result?.results?.[0]?.commentId;
+        const confirmed = Boolean(
+            response &&
+                response.ok &&
+                result?.ok === true &&
+                Number.isSafeInteger(commentId) &&
+                commentId >= 1,
+        );
+        if (confirmed) {
+            clearErrorBox();
+            $("out").value = line;
+            $("signed").textContent =
+                `${request.ticket}: contract ${request.hash}; expires ${request.exp}`;
+            $("output").hidden = false;
+            $("status").className = "ok";
+            $("status").textContent =
+                `Approved and recorded in the ledger (comment #${commentId}) for ${request.ticket}.`;
+            $("sign").hidden = true;
+            return;
+        }
+        const code =
+            result?.error ||
+            result?.results?.[0]?.reason ||
+            (!response
+                ? "network_error"
+                : response.status === 429
+                  ? "rate_limited"
+                  : response.ok
+                    ? "comment_not_confirmed"
+                    : `http_${response.status}`);
+        showApprovalFailure(code, plainErrorMessage(code), true);
+    }
     async function sign() {
         if (!request || busy) return;
         busy = true;
@@ -768,36 +884,23 @@ export function createContractApp({
                 config,
                 now,
             });
-            $("out").value = line;
-            $("output").hidden = false;
-            $("signed").textContent =
-                `${request.ticket}: contract ${request.hash}; expires ${request.exp}`;
-            status(
-                "Signed. Posting approval to the designated contract ledger…",
-            );
-            const response = await fetch(
-                `${String(config.relayUrl).replace(/\/+$/, "")}/grant`,
-                {
-                    method: "POST",
-                    credentials: "same-origin",
-                    referrerPolicy: "no-referrer",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ line }),
-                },
-            );
-            const result = await response.json();
-            status(
-                response.ok && result.ok
-                    ? "Contract approval stored in the designated ledger."
-                    : "Signed, but approval was not stored. Copy the grant line and ask the coordinator to retry the relay.",
-            );
+            lastSignedLine = line;
+            await submitContractLine(line);
         } catch {
             if (isBatch && !lastSignedLine) {
                 submittedBatchPermissions = null;
             }
-            status(
-                "Contract not approved: cancelled, expired or relay unavailable. No approval claimed.",
-            );
+            if (!isBatch && request) {
+                showApprovalFailure(
+                    "signing_failed",
+                    "Contract was not approved: signing was cancelled, expired, or unavailable.",
+                    Boolean(lastSignedLine),
+                );
+            } else {
+                status(
+                    "Contract not approved: cancelled, expired or relay unavailable. No approval claimed.",
+                );
+            }
         } finally {
             busy = false;
             if (isBatch) {

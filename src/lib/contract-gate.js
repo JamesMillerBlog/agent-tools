@@ -32,6 +32,8 @@ export async function evaluateContractGate(input, deps = {}) {
     checks,
     contractSummary: loaded
       ? {
+          repo,
+          headSha,
           ticket: loaded.ticket,
           hash: loaded.hash,
           approvedAt: loaded.approvedAt,

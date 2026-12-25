@@ -95,7 +95,13 @@ jobs:
             process.exit(1);
           }
           const delim = `EOF_${randomBytes(8).toString('hex')}`;
+          if (res.skip) {
+            console.log(`skipping proof replay: ${res.reason}`);
+            await appendFile(process.env.GITHUB_OUTPUT, `skip<<${delim}\ntrue\n${delim}\n`);
+            process.exit(0);
+          }
           const lines = [
+            `skip<<${delim}\nfalse\n${delim}`,
             `pr_number<<${delim}\n${res.prNumber}\n${delim}`,
             `head_sha<<${delim}\n${res.headSha}\n${delim}`,
             `base_sha<<${delim}\n${res.baseSha}\n${delim}`,
@@ -105,6 +111,7 @@ jobs:
           JS
 
       - name: 'Prepare proof records from approved Linear contract (PR 98 contract-binding.js)'
+        if: steps.target.outputs.skip != 'true'
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -200,6 +207,7 @@ jobs:
           JS
 
       - name: 'Check out PR head as read-only data (exact verified SHA)'
+        if: steps.target.outputs.skip != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.target.outputs.head_sha }}
@@ -207,6 +215,7 @@ jobs:
           persist-credentials: false
 
       - name: 'Check out base commit for explicit main-comparison pass'
+        if: steps.target.outputs.skip != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.target.outputs.base_sha }}
@@ -214,12 +223,14 @@ jobs:
           persist-credentials: false
 
       - name: 'Pull pinned sdlc image by digest'
+        if: steps.target.outputs.skip != 'true'
         env:
           SDLC_PROOF_IMAGE: 'sha256:5ee85a21e200e4a45a030742334025d091d6182362a67f50d22ad0be02d51134'
         run: |
           docker pull "ghcr.io/jamesmillerblog/agent-tools/sdlc@${SDLC_PROOF_IMAGE}"
 
       - name: 'Resolve SDLC_REPLAY_URL from paginated job steps API'
+        if: steps.target.outputs.skip != 'true'
         id: resolve_url
         env:
           GH_TOKEN: ${{ github.token }}
@@ -248,6 +259,7 @@ jobs:
           JS
 
       - name: 'Replay recorded proofs inside pinned image (no network, no secrets, read-only mount)'
+        if: steps.target.outputs.skip != 'true'
         id: run_replay
         env:
           SDLC_PROOF_IMAGE: 'sha256:5ee85a21e200e4a45a030742334025d091d6182362a67f50d22ad0be02d51134'
@@ -283,6 +295,7 @@ jobs:
           fi
 
       - name: 'Upload replay manifest artifact'
+        if: steps.target.outputs.skip != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sdlc-proof-replay-manifest
@@ -290,6 +303,7 @@ jobs:
           if-no-files-found: error
 
       - name: 'Verify replay provenance and gate rule (base-side)'
+        if: steps.target.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}

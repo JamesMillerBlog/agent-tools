@@ -40,7 +40,13 @@ export async function resolveReplayTarget(input, deps = {}) {
   }
   const wr = input.event?.workflow_run;
   if (!wr) return { ok: false, message: "missing workflow_run payload" };
-  if (wr.event !== "pull_request") {
+  const isDefaultBranchNoPr =
+    Array.isArray(wr.pull_requests) &&
+    wr.pull_requests.length === 0 &&
+    typeof input.defaultBranch === "string" &&
+    input.defaultBranch.length > 0 &&
+    wr.head_branch === input.defaultBranch;
+  if (wr.event !== "pull_request" && !(wr.event === "push" && isDefaultBranchNoPr)) {
     return { ok: false, message: `workflow_run event ${wr.event ?? "missing"} is not pull_request` };
   }
   if (wr.head_repository?.full_name !== input.repo) {
@@ -60,6 +66,13 @@ export async function resolveReplayTarget(input, deps = {}) {
   }
   if (!SHA40.test(wr.head_sha ?? "")) {
     return { ok: false, message: "workflow_run head_sha missing or invalid" };
+  }
+  if (isDefaultBranchNoPr) {
+    return {
+      ok: true,
+      skip: true,
+      reason: `no pull request on default branch (${input.defaultBranch}); skipping proof replay`,
+    };
   }
   const prs = wr.pull_requests;
   if (!Array.isArray(prs) || prs.length !== 1 || !Number.isSafeInteger(prs[0]?.number)) {

@@ -1,0 +1,562 @@
+diff --git a/relay/contract-grants.js b/relay/contract-grants.js
+index 3cfd879..61da2b7 100644
+--- a/relay/contract-grants.js
++++ b/relay/contract-grants.js
+@@ -6,42 +6,110 @@ import {
+ } from "../src/lib/contract-grant.js";
+ // Store is injected for tests. Production resolves designated issue from trusted main,
+ // then uses the existing App transport. No repository-file grant storage or author trust.
++export const CONTRACT_DELIVERY_VERSION = 1;
++
++const inFlightPosts = new Map();
++
+ export async function relayContractGrant(line, credential, store, now) {
+   let grant;
+   try {
+     grant = parseContractGrant(line);
+   } catch {
+-    return { status: "refused", reason: "invalid_contract_approval" };
++    return {
++      status: "refused",
++      approved: false,
++      repo: null,
++      ticket: null,
++      hash: null,
++      reason: "invalid_contract_approval",
++    };
+   }
+-  if (!verifyContractGrant(line, credential, grant, now).valid)
+-    return { status: "refused", reason: "invalid_contract_approval" };
+-  try {
+-    const ledger = await store.resolve(grant.repo);
+-    if (
+-      !Number.isSafeInteger(ledger?.issue) ||
+-      ledger.issue < 1 ||
+-      !Array.isArray(ledger.comments)
+-    )
+-      throw new Error();
+-    if (
+-      ledger.comments.some(
+-        (comment) =>
+-          typeof comment?.body === "string" &&
+-          comment.body.split("\n").includes(line),
+-      )
+-    )
+-      return { status: "skipped", repo: grant.repo, ticket: grant.ticket };
+-    const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt}; expires ${grant.exp}.\n\n${line}`;
+-    const result = await store.post(grant.repo, ledger.issue, body);
++  if (!verifyContractGrant(line, credential, grant, now).valid) {
+     return {
+-      status: "posted",
+-      repo: grant.repo,
+-      ticket: grant.ticket,
+-      commentId: result.id,
++      status: "refused",
++      approved: false,
++      repo: grant?.repo ?? null,
++      ticket: grant?.ticket ?? null,
++      hash: grant?.hash ?? null,
++      reason: "invalid_contract_approval",
+     };
+-  } catch {
+-    return { status: "failed", reason: "trusted_contract_ledger_unavailable" };
+   }
++  if (inFlightPosts.has(line)) return inFlightPosts.get(line);
++  const work = (async () => {
++    try {
++      const ledger = await store.resolve(grant.repo);
++      if (
++        !Number.isSafeInteger(ledger?.issue) ||
++        ledger.issue < 1 ||
++        !Array.isArray(ledger.comments)
++      ) {
++        const err = new Error("ledger_config_invalid");
++        err.code = "ledger_config_invalid";
++        throw err;
++      }
++      const existing = ledger.comments.find(
++        (comment) =>
++          typeof comment?.body === "string" &&
++          comment.body.split("\n").includes(line),
++      );
++      if (existing) {
++        if (Number.isSafeInteger(existing.id) && existing.id >= 1) {
++          return {
++            status: "skipped",
++            approved: true,
++            repo: grant.repo,
++            ticket: grant.ticket,
++            hash: grant.hash,
++            commentId: existing.id,
++          };
++        }
++        return {
++          status: "skipped",
++          approved: false,
++          repo: grant.repo,
++          ticket: grant.ticket,
++          hash: grant.hash,
++          reason: "comment_not_confirmed",
++        };
++      }
++      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt}; expires ${grant.exp}.\n\n${line}`;
++      const result = await store.post(grant.repo, ledger.issue, body);
++      if (!Number.isSafeInteger(result?.id) || result.id < 1) {
++        return {
++          status: "failed",
++          approved: false,
++          repo: grant.repo,
++          ticket: grant.ticket,
++          hash: grant.hash,
++          reason: "comment_not_confirmed",
++        };
++      }
++      return {
++        status: "posted",
++        approved: true,
++        repo: grant.repo,
++        ticket: grant.ticket,
++        hash: grant.hash,
++        commentId: result.id,
++      };
++    } catch (err) {
++      return {
++        status: "failed",
++        approved: false,
++        repo: grant.repo,
++        ticket: grant.ticket,
++        hash: grant.hash,
++        reason: err?.code || "trusted_contract_ledger_unavailable",
++        ...(Number.isFinite(err?.retryAfter) && err.retryAfter > 0
++          ? { retryAfter: err.retryAfter }
++          : {}),
++      };
++    } finally {
++      inFlightPosts.delete(line);
++    }
++  })();
++  inFlightPosts.set(line, work);
++  return work;
+ }
+ 
+ export async function relayContractBatchGrant(line, credential, store, now) {
+diff --git a/relay/contract-page.js b/relay/contract-page.js
+index 153459a..87c3285 100644
+--- a/relay/contract-page.js
++++ b/relay/contract-page.js
+@@ -354,6 +354,7 @@ export function createContractApp({
+         submittedBatchPermissions = null,
+         batchPermInputs = [],
+         retryBtn = null,
++        errorBox = null,
+         batchSignedPre = null,
+         batchModeLabel = null,
+         batchPermissions = {
+@@ -741,6 +742,121 @@ export function createContractApp({
+             `Approval not complete. Landed: ${landed.length ? landed.join(", ") : "none"}. Failed: ${failed.length ? failed.join(", ") : "unknown"}. Click Retry to post missing comments.`,
+         );
+     }
++    function clearErrorBox() {
++        if (!errorBox) return;
++        if (typeof errorBox.remove === "function") {
++            errorBox.remove();
++        } else {
++            const list = $("list");
++            if (list && Array.isArray(list.children)) {
++                const idx = list.children.indexOf(errorBox);
++                if (idx >= 0) list.children.splice(idx, 1);
++            }
++        }
++        errorBox = null;
++    }
++    function plainErrorMessage(code) {
++        if (code === "rate_limited" || code === "github_rate_limited") {
++            return "Approval was not saved because too many requests were sent. Wait a moment and click Retry.";
++        }
++        if (code === "comment_not_confirmed") {
++            return "Approval was not confirmed in the ledger. Click Retry to confirm delivery.";
++        }
++        if (code === "network_error" || code === "github_network_error" || code === "github_timeout") {
++            return "Approval could not reach the relay or ledger. Check your connection and click Retry.";
++        }
++        if (code === "invalid_contract_approval") {
++            return "Approval was refused by the relay. Check that the link has not expired and click Retry.";
++        }
++        return "Approval was not saved in the ledger. Click Retry to try again.";
++    }
++    function showApprovalFailure(code, message, canRetrySigned) {
++        $("status").className = "error";
++        $("status").textContent = `${message} (${code})`;
++        clearErrorBox();
++        const box = el("div", undefined, "approval-error");
++        box.append(el("p", message, "approval-error-message"));
++        box.append(el("p", `Error code: ${code}`, "approval-error-code"));
++        box.append(el("p", `Ticket: ${request.ticket}`, "approval-error-ticket"));
++        box.append(el("p", `Hash: ${request.hash}`, "approval-error-hash"));
++        const btn = el("button", "Retry", "retry-btn");
++        btn.type = "button";
++        btn.addEventListener("click", async () => {
++            if (busy) return;
++            if (canRetrySigned && lastSignedLine) {
++                busy = true;
++                btn.disabled = true;
++                try {
++                    await submitContractLine(lastSignedLine);
++                } finally {
++                    busy = false;
++                    btn.disabled = false;
++                }
++            } else {
++                await sign();
++            }
++        });
++        box.append(btn);
++        errorBox = box;
++        $("list").append(box);
++    }
++    async function submitContractLine(line) {
++        $("status").className = "";
++        status("Submitting approval to the ledger…");
++        let response = null;
++        let result = null;
++        try {
++            response = await fetch(
++                `${String(config.relayUrl).replace(/\/+$/, "")}/grant`,
++                {
++                    method: "POST",
++                    credentials: "same-origin",
++                    referrerPolicy: "no-referrer",
++                    headers: { "Content-Type": "application/json" },
++                    body: JSON.stringify({ line }),
++                },
++            );
++            try {
++                result = await response.json();
++            } catch {
++                result = null;
++            }
++        } catch {
++            response = null;
++            result = null;
++        }
++        const commentId = result?.commentId ?? result?.results?.[0]?.commentId;
++        const confirmed = Boolean(
++            response &&
++                response.ok &&
++                result?.ok === true &&
++                Number.isSafeInteger(commentId) &&
++                commentId >= 1,
++        );
++        if (confirmed) {
++            clearErrorBox();
++            $("out").value = line;
++            $("signed").textContent =
++                `${request.ticket}: contract ${request.hash}; expires ${request.exp}`;
++            $("output").hidden = false;
++            $("status").className = "ok";
++            $("status").textContent =
++                `Approved and recorded in the ledger (comment #${commentId}) for ${request.ticket}.`;
++            $("sign").hidden = true;
++            return;
++        }
++        const code =
++            result?.error ||
++            result?.results?.[0]?.reason ||
++            (!response
++                ? "network_error"
++                : response.status === 429
++                  ? "rate_limited"
++                  : response.ok
++                    ? "comment_not_confirmed"
++                    : `http_${response.status}`);
++        showApprovalFailure(code, plainErrorMessage(code), true);
++    }
+     async function sign() {
+         if (!request || busy) return;
+         busy = true;
+@@ -768,36 +884,23 @@ export function createContractApp({
+                 config,
+                 now,
+             });
+-            $("out").value = line;
+-            $("output").hidden = false;
+-            $("signed").textContent =
+-                `${request.ticket}: contract ${request.hash}; expires ${request.exp}`;
+-            status(
+-                "Signed. Posting approval to the designated contract ledger…",
+-            );
+-            const response = await fetch(
+-                `${String(config.relayUrl).replace(/\/+$/, "")}/grant`,
+-                {
+-                    method: "POST",
+-                    credentials: "same-origin",
+-                    referrerPolicy: "no-referrer",
+-                    headers: { "Content-Type": "application/json" },
+-                    body: JSON.stringify({ line }),
+-                },
+-            );
+-            const result = await response.json();
+-            status(
+-                response.ok && result.ok
+-                    ? "Contract approval stored in the designated ledger."
+-                    : "Signed, but approval was not stored. Copy the grant line and ask the coordinator to retry the relay.",
+-            );
++            lastSignedLine = line;
++            await submitContractLine(line);
+         } catch {
+             if (isBatch && !lastSignedLine) {
+                 submittedBatchPermissions = null;
+             }
+-            status(
+-                "Contract not approved: cancelled, expired or relay unavailable. No approval claimed.",
+-            );
++            if (!isBatch && request) {
++                showApprovalFailure(
++                    "signing_failed",
++                    "Contract was not approved: signing was cancelled, expired, or unavailable.",
++                    Boolean(lastSignedLine),
++                );
++            } else {
++                status(
++                    "Contract not approved: cancelled, expired or relay unavailable. No approval claimed.",
++                );
++            }
+         } finally {
+             busy = false;
+             if (isBatch) {
+diff --git a/relay/contract-store.js b/relay/contract-store.js
+index 86549cd..f06a99b 100644
+--- a/relay/contract-store.js
++++ b/relay/contract-store.js
+@@ -1,18 +1,58 @@
+ // GitHub issue comments, same durable transport as merge-head grants. The issue number
+ // is configured at trusted default-branch commit, never supplied by browser/request.
++export class ContractStoreError extends Error {
++  constructor(code, { retryAfter } = {}) {
++    super(code);
++    this.name = "ContractStoreError";
++    this.code = code;
++    if (Number.isFinite(retryAfter) && retryAfter > 0) {
++      this.retryAfter = retryAfter;
++    }
++  }
++}
++
++export function classifyGithubError(result) {
++  if (result?.fail === "timeout") return new ContractStoreError("github_timeout");
++  if (result?.fail === "network") return new ContractStoreError("github_network_error");
++  const status = result?.res?.status;
++  const retryAfterRaw = result?.res?.headers?.get?.("retry-after");
++  const parsedRetryAfter = retryAfterRaw != null ? Number(retryAfterRaw) : NaN;
++  const retryAfter =
++    Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0
++      ? parsedRetryAfter
++      : undefined;
++  const remaining = result?.res?.headers?.get?.("x-ratelimit-remaining");
++  if (
++    status === 429 ||
++    (status === 403 && (remaining === "0" || retryAfterRaw != null))
++  ) {
++    return new ContractStoreError("github_rate_limited", { retryAfter });
++  }
++  if (status === 401 || status === 403) {
++    return new ContractStoreError("github_auth_failed");
++  }
++  if (status === 422) {
++    return new ContractStoreError("github_validation_failed");
++  }
++  if (status >= 500) {
++    return new ContractStoreError("github_server_error");
++  }
++  return new ContractStoreError("github_unavailable");
++}
++
+ export function contractGrantStore(api) {
+   return {
+     async resolve(repo) {
+       const root = `/repos/${repo}`;
+       const repository = await api(repo, root);
+       if (repository.full_name !== repo || !repository.default_branch)
+-        throw new Error("repository unavailable");
++        throw new ContractStoreError("ledger_config_invalid");
+       const commit = await api(
+         repo,
+         `${root}/commits/${encodeURIComponent(repository.default_branch)}`,
+       );
+       if (!/^[a-f0-9]{40}$/.test(commit.sha ?? ""))
+-        throw new Error("trusted base unavailable");
++        throw new ContractStoreError("ledger_config_invalid");
+       const file = await api(
+         repo,
+         `${root}/contents/rules/contract-grants.json?ref=${commit.sha}`,
+@@ -23,14 +63,14 @@ export function contractGrantStore(api) {
+         typeof file.content !== "string" ||
+         file.content.length > 4096
+       )
+-        throw new Error("ledger configuration unavailable");
++        throw new ContractStoreError("ledger_config_invalid");
+       let config;
+       try {
+         config = JSON.parse(
+           Buffer.from(file.content, "base64").toString("utf8"),
+         );
+       } catch {
+-        throw new Error("ledger configuration malformed");
++        throw new ContractStoreError("ledger_config_invalid");
+       }
+       if (
+         Object.keys(config ?? {})
+@@ -40,10 +80,10 @@ export function contractGrantStore(api) {
+         !Number.isSafeInteger(config.ledgerIssue) ||
+         config.ledgerIssue < 1
+       )
+-        throw new Error("ledger not provisioned");
++        throw new ContractStoreError("ledger_config_invalid");
+       const issue = await api(repo, `${root}/issues/${config.ledgerIssue}`);
+       if (issue.number !== config.ledgerIssue || issue.pull_request)
+-        throw new Error("ledger is not an issue");
++        throw new ContractStoreError("ledger_config_invalid");
+       const comments = [];
+       for (let page = 1; page <= 20; page++) {
+         const list = await api(
+@@ -51,11 +91,11 @@ export function contractGrantStore(api) {
+           `${root}/issues/${config.ledgerIssue}/comments?per_page=100&page=${page}`,
+         );
+         if (!Array.isArray(list) || list.length > 100)
+-          throw new Error("ledger comments invalid");
++          throw new ContractStoreError("ledger_config_invalid");
+         comments.push(...list);
+         if (list.length < 100) return { issue: config.ledgerIssue, comments };
+       }
+-      throw new Error("ledger pagination incomplete");
++      throw new ContractStoreError("ledger_pagination_incomplete");
+     },
+     async post(repo, issue, body) {
+       const result = await api(
+@@ -65,8 +105,8 @@ export function contractGrantStore(api) {
+         { body },
+       );
+       if (!Number.isSafeInteger(result?.id) || result.id < 1)
+-        throw new Error("ledger comment not confirmed");
+-      return result;
++        throw new ContractStoreError("comment_not_confirmed");
++      return { id: result.id, body: result.body };
+     },
+   };
+ }
+diff --git a/relay/worker.js b/relay/worker.js
+index aaf1a35..d8f36b3 100644
+--- a/relay/worker.js
++++ b/relay/worker.js
+@@ -19,7 +19,7 @@ import { formatGrantComment, extractGrantLine } from '../src/lib/grant-comment.j
+ import { serveRequest } from './private-page.mjs';
+ import { CONTRACT_GRANT_PREFIX, CONTRACT_BATCH_PREFIX } from '../src/lib/contract-grant.js';
+ import { relayContractGrant, relayContractBatchGrant } from './contract-grants.js';
+-import { contractGrantStore } from './contract-store.js';
++import { contractGrantStore, ContractStoreError, classifyGithubError } from './contract-store.js';
+ 
+ export const ALLOWED_PATH = '/grant';
+ export const MAX_BODY_BYTES = 16 * 1024;
+@@ -362,18 +362,19 @@ export async function handleRequest(request, env, deps = {}) {
+   }
+ 
+   if (line.startsWith(`${CONTRACT_GRANT_PREFIX} `)) {
++    const startedAt = Date.now();
+     let token;
+     let activeRepo;
+     const api = async (repo, path, method = 'GET', body) => {
+-      if (activeRepo && activeRepo !== repo) throw new Error('contract repo changed');
+-      if (!path.startsWith(`/repos/${repo}`)) throw new Error('invalid contract ledger path');
++      if (activeRepo && activeRepo !== repo) throw new ContractStoreError('contract_repo_changed');
++      if (!path.startsWith(`/repos/${repo}`)) throw new ContractStoreError('invalid_contract_ledger_path');
+       if (!token) {
+         let installations;
+-        try { installations = JSON.parse(env.INSTALLATIONS_JSON); } catch { throw new Error('relay configuration unavailable'); }
++        try { installations = JSON.parse(env.INSTALLATIONS_JSON); } catch { throw new ContractStoreError('installation_token_failed'); }
+         const id = installations[repo];
+-        if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new Error('installation unavailable');
++        if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new ContractStoreError('installation_token_failed');
+         const result = await installationToken(gh, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, id, nowMs);
+-        if (!result.token) throw new Error('installation unavailable');
++        if (!result.token) throw new ContractStoreError('installation_token_failed');
+         token = result.token;
+         activeRepo = repo;
+       }
+@@ -385,8 +386,8 @@ export async function handleRequest(request, env, deps = {}) {
+         },
+         ...(body ? { body: JSON.stringify(body) } : {}),
+       });
+-      if (result.fail || !result.res.ok) throw new Error('contract ledger unavailable');
+-      try { return await result.res.json(); } catch { throw new Error('contract ledger metadata invalid'); }
++      if (result.fail || !result.res.ok) throw classifyGithubError(result);
++      try { return await result.res.json(); } catch { throw new ContractStoreError('github_invalid_response'); }
+     };
+     const result = await relayContractGrant(
+       line,
+@@ -394,10 +395,52 @@ export async function handleRequest(request, env, deps = {}) {
+       deps.contractStore || contractGrantStore(api),
+       nowMs,
+     );
+-    const ok = ['posted', 'skipped'].includes(result.status);
++    const confirmed =
++      (result.status === 'posted' || result.status === 'skipped') &&
++      Number.isSafeInteger(result.commentId) &&
++      result.commentId >= 1;
++    const httpStatus = confirmed
++      ? 200
++      : result.status === 'refused'
++        ? 422
++        : result.reason === 'github_rate_limited'
++          ? 429
++          : 502;
++    const errorCode = confirmed ? null : (result.reason || 'comment_not_confirmed');
++    logEvent('contract_approval', {
++      outcome: result.status,
++      approved: confirmed,
++      reason: errorCode,
++      repo: result.repo ?? null,
++      ticket: result.ticket ?? null,
++      hashPrefix: typeof result.hash === 'string' ? result.hash.slice(0, 12) : null,
++      commentId: confirmed ? result.commentId : null,
++      httpStatus,
++      durationMs: Math.max(0, Date.now() - startedAt),
++    });
+     return jsonResponse(
+-      ok ? 200 : result.status === 'refused' ? 422 : 502,
+-      { ok, results: [result] },
++      httpStatus,
++      confirmed
++        ? {
++            ok: true,
++            approved: true,
++            status: result.status,
++            repo: result.repo,
++            ticket: result.ticket,
++            hash: result.hash,
++            commentId: result.commentId,
++            results: [result],
++          }
++        : {
++            ok: false,
++            approved: false,
++            error: errorCode,
++            repo: result.repo ?? null,
++            ticket: result.ticket ?? null,
++            hash: result.hash ?? null,
++            ...(result.retryAfter ? { retryAfter: result.retryAfter } : {}),
++            results: [result],
++          },
+       cors,
+     );
+   }
+diff --git a/relay/wrangler.toml b/relay/wrangler.toml
+index 6c7027a..0bfbae8 100644
+--- a/relay/wrangler.toml
++++ b/relay/wrangler.toml
+@@ -39,3 +39,6 @@ APP_ID = "6317207"
+ # Installation id per repo (public). One installation covers all JamesMillerBlog repos;
+ # keep per-repo keys either way.
+ INSTALLATIONS_JSON = '{"JamesMillerBlog/agent-tools":195383939,"JamesMillerBlog/blog":195383939}'
++
++[observability]
++enabled = true

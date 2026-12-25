@@ -402,7 +402,7 @@ export function verifyContractGrant(
         assertionOptions,
       );
     }
-    return { valid: true, grant };
+    return { valid: true, grant, mergeGrant: grant.mergeGrant === true };
   } catch {
     return {
       valid: false,
@@ -579,6 +579,63 @@ export function verifyScopedAmendment({
     };
   }
 }
+// Select newest valid contract approval for a repo/ticket (optional hash filter).
+export function approvedContractForTicket(
+  comments,
+  credential,
+  expected,
+  now,
+  options = {},
+) {
+  const valid = [];
+  for (const comment of comments) {
+    const lines =
+      typeof comment?.body === "string"
+        ? comment.body
+            .split("\n")
+            .filter((line) => line.startsWith(`${CONTRACT_GRANT_PREFIX} `))
+        : [];
+    if (lines.length !== 1) continue;
+    let parsed;
+    try {
+      parsed = parseContractGrant(lines[0]);
+    } catch {
+      continue;
+    }
+    if (parsed.repo !== expected?.repo || parsed.ticket !== expected?.ticket) {
+      continue;
+    }
+    if (expected?.hash !== undefined && parsed.hash !== expected.hash) {
+      continue;
+    }
+    const verifyExpected = {
+      repo: expected.repo,
+      ticket: expected.ticket,
+      hash: expected.hash ?? parsed.hash,
+      ...(expected?.requireMergeGrant !== undefined
+        ? { requireMergeGrant: expected.requireMergeGrant }
+        : {}),
+      ...(expected?.requireApprovePlans !== undefined
+        ? { requireApprovePlans: expected.requireApprovePlans }
+        : {}),
+    };
+    const verdict = verifyContractGrant(
+      lines[0],
+      credential,
+      verifyExpected,
+      now,
+      options,
+    );
+    if (verdict.valid) valid.push(verdict.grant);
+  }
+  if (valid.length > 0) {
+    return valid.sort(
+      (a, b) => Date.parse(b.approvedAt) - Date.parse(a.approvedAt),
+    )[0];
+  }
+  return null;
+}
+
 // Comments are untrusted transport. Signature, not author/display text, selects authority.
 export function approvedContract(
   comments,

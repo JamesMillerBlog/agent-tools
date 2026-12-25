@@ -1,0 +1,540 @@
+diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
+index 54db496..d7bb2d0 100644
+--- a/.github/workflows/grant-valid.yml
++++ b/.github/workflows/grant-valid.yml
+@@ -24,7 +24,7 @@ concurrency:
+   # workflow_run) share one slot: each sweep re-reads every open PR, so a superseded pending sweep
+   # loses nothing, and no comment run can ever occupy or starve it.
+   group: >-
+-    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))
++    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-contract-grant-v1 ') || (github.event.action == 'edited' && (contains(github.event.changes.body.from, 'sdlc-grant-v2 ') || contains(github.event.changes.body.from, 'sdlc-contract-grant-v1 ')))))
+     && format('pr-{0}', github.event.issue.number)
+     || (github.event_name == 'issue_comment' && format('skip-{0}', github.run_id))
+     || 'sweep' }}
+@@ -33,7 +33,7 @@ jobs:
+   recheck:
+     if: >-
+       (github.event_name != 'issue_comment' ||
+-      (github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))) &&
++      (github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-contract-grant-v1 ') || (github.event.action == 'edited' && (contains(github.event.changes.body.from, 'sdlc-grant-v2 ') || contains(github.event.changes.body.from, 'sdlc-contract-grant-v1 ')))))) &&
+       (github.event_name != 'workflow_run' || github.event.workflow_run.run_attempt == 1)
+     runs-on: ubuntu-latest
+     timeout-minutes: 10
+diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
+index 6c8739d..4e671e2 100644
+--- a/bin/grant-valid.mjs
++++ b/bin/grant-valid.mjs
+@@ -1,7 +1,10 @@
+ import { pathToFileURL } from 'node:url';
+ import { verify as verifyPasskeyGrant, MAX_INPUT_BYTES } from '../src/lib/grant.js';
+ import { extractGrantLines } from '../src/lib/grant-comment.js';
+-import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK } from '../src/lib/contract-binding.js';
++import { classifyEnrollment, resolveTrustedTicket, CONTRACT_GATE_ENROLLED_CHECK } from '../src/lib/contract-binding.js';
++import { approvedContractForTicket } from '../src/lib/contract-grant.js';
++import { evaluateContractAsGrant } from '../src/lib/contract-as-grant.js';
++import { LOCKED } from '../src/lib/contract-format.js';
+ 
+ export const CONTEXT = 'sdlc / grant-valid';
+ export const HUMAN = 'JamesMillerBlog';
+@@ -326,9 +329,175 @@ function titleFor(result) {
+   if (result.code === 'revoked') return 'Grant revoked';
+   if (result.code === 'competing_run') return 'Competing grant-valid check run';
+   if (result.code === 'contract_gate_failed') return 'Contract gate required';
++  if (result.code === 'contract_approval_expired') return 'Contract approval expired';
++  if (result.code === 'planner_tests_modified' || result.code === 'planner_tests_missing') return 'Planner tests verification failed';
++  if (result.code === 'locked_path_changed') return 'Locked path changed';
++  if (result.code === 'scope_exceeded') return 'Contract scope exceeded';
++  if (result.code === 'contract_hash_mismatch') return 'Contract hash mismatch';
+   return 'Human grant invalid';
+ }
+ 
++function decodeBase64File(file) {
++  if (file?.type !== 'file' || file?.encoding !== 'base64' || typeof file.content !== 'string') return null;
++  return Buffer.from(file.content.replace(/\s+/g, ''), 'base64');
++}
++
++async function tryContractAsGrant(api, repo, root, pr, number, head, credentialLoader, nowMs) {
++  const enrollment = classifyEnrollment(pr);
++  if (!enrollment.enrolled) return { optedIn: false };
++  if (enrollment.isFork) {
++    return {
++      optedIn: true,
++      valid: false,
++      state: 'invalid',
++      code: 'fork_refused',
++      reason: 'Fork PR cannot use contract-as-grant',
++    };
++  }
++  const loaded = await credentialLoader(api, repo);
++  if (!loaded?.credential) return { optedIn: false };
++
++  let branch = 'main';
++  try {
++    const info = await api(root);
++    if (typeof info?.default_branch === 'string' && info.default_branch) branch = info.default_branch;
++  } catch { /* default to main */ }
++
++  let ledgerIssue;
++  try {
++    const cfgFile = await api(`${root}/contents/rules/contract-grants.json?ref=${encodeURIComponent(branch)}`);
++    const cfgBuf = decodeBase64File(cfgFile);
++    const cfg = cfgBuf ? JSON.parse(cfgBuf.toString('utf8')) : null;
++    if (!Number.isSafeInteger(cfg?.ledgerIssue) || cfg.ledgerIssue < 1) return { optedIn: false };
++    ledgerIssue = cfg.ledgerIssue;
++  } catch {
++    return { optedIn: false };
++  }
++
++  let ledgerComments;
++  try {
++    ledgerComments = await paginated(api, `${root}/issues/${ledgerIssue}/comments`, MAX_COMMENT_PAGES);
++  } catch {
++    return { optedIn: false };
++  }
++
++  let headCommitMessage = '';
++  try {
++    const commit = await api(`${root}/commits/${head}`);
++    headCommitMessage = commit?.commit?.message ?? '';
++  } catch {
++    headCommitMessage = '';
++  }
++
++  const ticketRes = resolveTrustedTicket(pr, { headCommitMessage });
++  if (!ticketRes.ok) return { optedIn: false };
++
++  const approval = approvedContractForTicket(
++    ledgerComments,
++    loaded.credential,
++    { repo, ticket: ticketRes.ticket },
++    nowMs,
++  );
++  if (!approval || approval.mergeGrant !== true) return { optedIn: false };
++
++  let lockedPatterns = [...LOCKED];
++  try {
++    const protFile = await api(`${root}/contents/.sdlc/protected-paths?ref=${encodeURIComponent(branch)}`);
++    const protBuf = decodeBase64File(protFile);
++    if (protBuf) {
++      const extra = protBuf.toString('utf8').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
++      lockedPatterns = [...new Set([...lockedPatterns, ...extra])];
++    }
++  } catch { /* keep built-in LOCKED */ }
++
++  const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
++  const filesTruncated = files.length >= MAX_PR_FILES || (Number.isInteger(pr.changed_files) && pr.changed_files > files.length);
++
++  const cg = await checkContractGateEnrolled(api, root, head);
++  const readFileAtHead = async (path) => {
++    const encoded = path.split('/').map(encodeURIComponent).join('/');
++    const file = await api(`${root}/contents/${encoded}?ref=${encodeURIComponent(head)}`);
++    return decodeBase64File(file);
++  };
++
++  return evaluateContractAsGrant({
++    pr,
++    headCommitMessage,
++    repo,
++    head,
++    files,
++    filesTruncated,
++    contract: null,
++    approval,
++    lockedPatterns,
++    contractGateResult: cg,
++    readFileAtHead,
++    now: nowMs,
++  });
++}
++
++export async function evaluatePullRequestGrant(api, repo, number, { mode = 'either', now = () => Date.now(), credentialLoader = loadCredential, pr } = {}) {
++  const root = `/repos/${repo}`;
++  const currentPr = pr ?? await api(`${root}/pulls/${number}`);
++  const head = currentPr.head?.sha;
++  const externalId = `grant-valid:${number}:${head}`;
++  const initialRuns = await listGrantRuns(api, root, head);
++
++  let result;
++  const competing = findCompetingRuns(initialRuns, externalId);
++  if (initialRuns.truncated || competing.length > 0) {
++    result = {
++      valid: false,
++      state: 'invalid',
++      code: 'competing_run',
++      reason: initialRuns.truncated
++        ? `${CONTEXT} check-runs pagination exceeded limit; failing closed`
++        : `Competing ${CONTEXT} check run detected with unexpected external_id: ${competing[0].external_id ?? 'missing'}`,
++    };
++  } else {
++    const cgRes = await tryContractAsGrant(api, repo, root, currentPr, number, head, credentialLoader, now());
++    if (cgRes.optedIn) {
++      result = cgRes;
++    } else {
++      result = { valid: false, state: 'pending', code: 'missing', reason: `No passkey grant found for head ${String(head ?? '').slice(0, 7)}.` };
++      if (mode === 'either') {
++        const reviews = await paginated(api, `${root}/pulls/${number}/reviews`);
++        result = evaluateGrant(currentPr, reviews);
++      }
++      if (!result.valid) {
++        const loaded = await credentialLoader(api, repo);
++        if (!loaded.credential) {
++          result = { valid: false, state: 'invalid', code: 'credential_unavailable', reason: loaded.reason };
++        } else {
++          const comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
++          const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
++          result = evaluatePasskeyGrant(currentPr, comments, loaded.credential, repo, now(), { commentsTruncated });
++        }
++      }
++      if (result.valid) {
++        const enrollment = classifyEnrollment(currentPr);
++        if (enrollment.enrolled) {
++          const cg = await checkContractGateEnrolled(api, root, head);
++          if (!cg.ok) {
++            result = { valid: false, state: 'invalid', code: 'contract_gate_failed', reason: cg.reason };
++          }
++        }
++      }
++    }
++    const open = await paginated(api, `${root}/pulls?state=open`);
++    if (open.filter(item => item.head?.sha === head).length > 1) {
++      result = { valid: false, state: 'invalid', code: 'ambiguous_head', reason: 'Multiple open PRs share this head SHA; grant is ambiguous' };
++    }
++    const current = await api(`${root}/pulls/${number}`);
++    if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
++      result = { valid: false, state: 'invalid', code: 'pr_changed', reason: 'PR changed during grant validation' };
++    } else if (Number.isInteger(current.changed_files) && Number.isInteger(currentPr.changed_files) && current.changed_files !== currentPr.changed_files) {
++      result = { valid: false, state: 'invalid', code: 'pr_changed', reason: 'PR changed-file count changed during grant validation' };
++    }
++  }
++  return { result, initialRuns, externalId };
++}
++
+ export async function checkPullRequest(api, repo, number, { mode = 'either', now = () => Date.now(), credentialLoader = loadCredential, evalId = process.env.GITHUB_RUN_ID ?? 'local' } = {}) {
+   if (!new RegExp('^JamesMillerBlog/(agent-tools|blog)$').test(repo) || !Number.isSafeInteger(number) || number < 1) {
+     throw new Error('Unsupported repository or PR');
+@@ -458,56 +627,8 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
+ 
+   let result;
+   try {
+-    const competing = findCompetingRuns(initialRuns, externalId);
+-    if (initialRuns.truncated || competing.length > 0) {
+-      result = {
+-        valid: false,
+-        state: 'invalid',
+-        code: 'competing_run',
+-        reason: initialRuns.truncated
+-          ? `${CONTEXT} check-runs pagination exceeded limit; failing closed`
+-          : `Competing ${CONTEXT} check run detected with unexpected external_id: ${competing[0].external_id ?? 'missing'}`,
+-      };
+-    } else {
+-      result = { valid: false, state: 'pending', code: 'missing', reason: `No passkey grant found for head ${String(head ?? '').slice(0, 7)}.` };
+-      if (mode === 'either') {
+-        const reviews = await paginated(api, `${root}/pulls/${number}/reviews`);
+-        result = evaluateGrant(pr, reviews);
+-      }
+-      let comments = null;
+-      let loaded = null;
+-      if (!result.valid) {
+-        loaded = await credentialLoader(api, repo);
+-        if (!loaded.credential) {
+-          result = { valid: false, state: 'invalid', code: 'credential_unavailable', reason: loaded.reason };
+-        } else {
+-          comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
+-          const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
+-          result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now(), { commentsTruncated });
+-        }
+-      }
+-      if (result.valid) {
+-        // Enrolled PR contract-gate enforcement (REQ-GVC-1) pinned to Actions app 15368.
+-        const enrollment = classifyEnrollment(pr);
+-        if (enrollment.enrolled) {
+-          const cg = await checkContractGateEnrolled(api, root, head);
+-          if (!cg.ok) {
+-            result = { valid: false, state: 'invalid', code: 'contract_gate_failed', reason: cg.reason };
+-          }
+-        }
+-      }
+-      // Check runs attach to a SHA, not a PR: fail closed if multiple open PRs share this head.
+-      const open = await paginated(api, `${root}/pulls?state=open`);
+-      if (open.filter(item => item.head?.sha === head).length > 1) {
+-        result = { valid: false, state: 'invalid', code: 'ambiguous_head', reason: 'Multiple open PRs share this head SHA; grant is ambiguous' };
+-      }
+-      const current = await api(`${root}/pulls/${number}`);
+-      if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
+-        result = { valid: false, state: 'invalid', code: 'pr_changed', reason: 'PR changed during grant validation' };
+-      } else if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
+-        result = { valid: false, state: 'invalid', code: 'pr_changed', reason: 'PR changed-file count changed during grant validation' };
+-      }
+-    }
++    const evaluated = await evaluatePullRequestGrant(api, repo, number, { mode, now, credentialLoader, pr });
++    result = evaluated.result;
+   } catch (error) {
+     try {
+       await publish({ valid: false, state: 'invalid', code: 'api_error', reason: 'Review API unavailable or invalid response; retry required.' }, { recheck: false });
+diff --git a/bin/merge-pr.mjs b/bin/merge-pr.mjs
+index 26852e2..815def1 100644
+--- a/bin/merge-pr.mjs
++++ b/bin/merge-pr.mjs
+@@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url';
+ import { setTimeout as sleepMs } from 'node:timers/promises';
+ import { verifyGrant } from '../src/lib/grant.js';
+ import { extractGrantLines } from '../src/lib/grant-comment.js';
+-import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK } from '../src/lib/contract-binding.js';
++import { classifyEnrollment, resolveTrustedTicket, CONTRACT_GATE_ENROLLED_CHECK } from '../src/lib/contract-binding.js';
++import { approvedContractForTicket } from '../src/lib/contract-grant.js';
++import { evaluateContractAsGrant } from '../src/lib/contract-as-grant.js';
++import { LOCKED } from '../src/lib/contract-format.js';
+ import {
+   orderCommentsWithPriority,
+   ACTIONS_APP_ID,
+@@ -187,6 +190,124 @@ async function listCheckRunsGh(gh, repo, head, checkName) {
+   return { ok: true, runs };
+ }
+ 
++function toFullEnrollmentPr(pr) {
++  return {
++    number: pr.number,
++    body: pr.body ?? '',
++    changed_files: pr.changedFiles,
++    head: {
++      sha: pr.headRefOid ?? '',
++      ref: pr.headRefName ?? '',
++      repo: { full_name: pr.headRepository?.nameWithOwner ?? '' },
++    },
++    base: {
++      ref: pr.baseRefName ?? 'main',
++      sha: pr.baseRefOid ?? '',
++      repo: { full_name: pr.baseRepository?.nameWithOwner ?? '' },
++    },
++    user: pr.author ? { login: pr.author.login, type: pr.author.__typename } : undefined,
++  };
++}
++
++export async function verifiedContractGrantExists({ gh, repo, pr, head, now }) {
++  const restPr = toFullEnrollmentPr(pr);
++  const enrollment = classifyEnrollment(restPr);
++  if (!enrollment.enrolled) return { ok: false, optedIn: false, why: 'not enrolled' };
++  if (enrollment.isFork) return { ok: false, optedIn: true, code: 'fork_refused', why: 'fork PR cannot use contract-as-grant' };
++
++  const cfgRes = await gh(['api', `repos/${repo}/contents/rules/contract-grants.json?ref=main`, '-H', 'Accept: application/vnd.github.raw+json']);
++  if (cfgRes.code !== 0) return { ok: false, optedIn: false, why: 'cannot read rules/contract-grants.json' };
++  let ledgerIssue;
++  try {
++    const cfg = JSON.parse(cfgRes.stdout);
++    if (!Number.isSafeInteger(cfg?.ledgerIssue) || cfg.ledgerIssue < 1) return { ok: false, optedIn: false, why: 'invalid ledgerIssue' };
++    ledgerIssue = cfg.ledgerIssue;
++  } catch {
++    return { ok: false, optedIn: false, why: 'rules/contract-grants.json is not valid JSON' };
++  }
++
++  const credRes = await gh(['api', `repos/${repo}/contents/rules/grant-credential.json?ref=main`, '-H', 'Accept: application/vnd.github.raw+json']);
++  if (credRes.code !== 0) return { ok: false, optedIn: false, why: 'cannot read rules/grant-credential.json' };
++  let credential;
++  try { credential = JSON.parse(credRes.stdout); } catch { return { ok: false, optedIn: false, why: 'invalid grant-credential.json' }; }
++
++  const ledgerComments = [];
++  for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
++    const r = await gh(['api', `repos/${repo}/issues/${ledgerIssue}/comments?per_page=100&page=${page}`]);
++    if (r.code !== 0) return { ok: false, optedIn: false, why: 'cannot read ledger comments' };
++    let items; try { items = JSON.parse(r.stdout); } catch { return { ok: false, optedIn: false, why: 'ledger comments not JSON' }; }
++    if (!Array.isArray(items)) break;
++    ledgerComments.push(...items);
++    if (items.length < 100) break;
++  }
++
++  const commitRes = await gh(['api', `repos/${repo}/commits/${head}`]);
++  if (commitRes.code !== 0) return { ok: false, optedIn: false, why: 'cannot read head commit' };
++  let headCommitMessage = '';
++  try { headCommitMessage = JSON.parse(commitRes.stdout)?.commit?.message ?? ''; } catch { headCommitMessage = ''; }
++
++  const ticketRes = resolveTrustedTicket(restPr, { headCommitMessage });
++  if (!ticketRes.ok) return { ok: false, optedIn: false, why: ticketRes.reason };
++
++  const nowMs = now instanceof Date ? now.getTime() : Number(now);
++  const approval = approvedContractForTicket(ledgerComments, credential, { repo, ticket: ticketRes.ticket }, nowMs);
++  if (!approval || approval.mergeGrant !== true) {
++    return { ok: false, optedIn: false, why: 'contract approval is not opted into mergeGrant' };
++  }
++
++  let lockedPatterns = [...LOCKED];
++  const protRes = await gh(['api', `repos/${repo}/contents/.sdlc/protected-paths?ref=main`, '-H', 'Accept: application/vnd.github.raw+json']);
++  if (protRes.code === 0 && protRes.stdout) {
++    const extra = protRes.stdout.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
++    lockedPatterns = [...new Set([...lockedPatterns, ...extra])];
++  }
++
++  const files = [];
++  for (let page = 1; page <= 30; page++) {
++    const r = await gh(['api', `repos/${repo}/pulls/${pr.number}/files?per_page=100&page=${page}`]);
++    if (r.code !== 0) return { ok: false, optedIn: true, code: 'files_unavailable', why: 'cannot read PR files' };
++    let items; try { items = JSON.parse(r.stdout); } catch { return { ok: false, optedIn: true, code: 'files_unavailable', why: 'PR files not JSON' }; }
++    if (!Array.isArray(items)) break;
++    files.push(...items);
++    if (items.length < 100) break;
++  }
++  const filesTruncated = files.length >= 3000 || (Number.isInteger(pr.changedFiles) && pr.changedFiles > files.length);
++
++  const cgCheck = await checkContractGateEnrolledForMerge({ gh, repo, pr, head });
++  const readFileAtHead = async (path) => {
++    const encoded = path.split('/').map(encodeURIComponent).join('/');
++    const r = await gh(['api', `repos/${repo}/contents/${encoded}?ref=${encodeURIComponent(head)}`]);
++    if (r.code !== 0) return null;
++    try {
++      const obj = JSON.parse(r.stdout);
++      if (obj?.type !== 'file' || obj?.encoding !== 'base64' || typeof obj.content !== 'string') return null;
++      return Buffer.from(obj.content.replace(/\s+/g, ''), 'base64');
++    } catch {
++      return null;
++    }
++  };
++
++  const verdict = await evaluateContractAsGrant({
++    pr: restPr,
++    headCommitMessage,
++    repo,
++    head,
++    files,
++    filesTruncated,
++    contract: null,
++    approval,
++    lockedPatterns,
++    contractGateResult: cgCheck.ok ? { ok: true } : { ok: false, reason: cgCheck.why },
++    readFileAtHead,
++    now: nowMs,
++  });
++
++  if (verdict.valid) {
++    return { ok: true, optedIn: true, grantType: 'contract', ticket: verdict.ticket, contractHash: verdict.contractHash, grantExp: verdict.grantExp, reason: verdict.reason };
++  }
++  return { ok: false, optedIn: Boolean(verdict.optedIn), code: verdict.code, why: verdict.reason };
++}
++
+ export async function checkContractGateEnrolledForMerge({ gh, repo, pr, head }) {
+   if (!classifyEnrollment(toEnrollmentPr(pr)).enrolled) return { ok: true, enrolled: false };
+   const res = await listCheckRunsGh(gh, repo, head, CONTRACT_GATE_ENROLLED_CHECK);
+@@ -268,10 +389,15 @@ export async function main(argv, deps = {}) {
+       const runsNow = await grantRuns(head);
+       const competing = hasCompetingGrantRuns(runsNow, number, head);
+       if (competing) return await blocked(cur, summarize(cur), [competing]);
+-      const g = await verifiedGrantExists({ gh, repo, pr: number, head, now: new Date(now()) });
+-      if (!g.ok) return await blocked(cur, summarize(cur), [`grant: ${g.why}`]);
+-      const cg = await checkContractGateEnrolledForMerge({ gh, repo, pr: cur, head });
+-      if (!cg.ok) return await blocked(cur, summarize(cur), [`contract-gate: ${cg.why}`]);
++      const cgGrant = await verifiedContractGrantExists({ gh, repo, pr: cur, head, now: now() });
++      if (cgGrant.optedIn) {
++        if (!cgGrant.ok) return await blocked(cur, summarize(cur), [`contract-grant: ${cgGrant.why}`]);
++      } else {
++        const g = await verifiedGrantExists({ gh, repo, pr: number, head, now: new Date(now()) });
++        if (!g.ok) return await blocked(cur, summarize(cur), [`grant: ${g.why}`]);
++        const cg = await checkContractGateEnrolledForMerge({ gh, repo, pr: cur, head });
++        if (!cg.ok) return await blocked(cur, summarize(cur), [`contract-gate: ${cg.why}`]);
++      }
+       await logFreshness(head, runsNow);
+       log(`base at merge ${String(cur.baseRefOid).slice(0, 7)} (read at start ${String(pr.baseRefOid).slice(0, 7)})`);
+       const m = await gh(['pr', 'merge', String(number), '-R', repo, '--squash', '--match-head-commit', head]);
+@@ -302,8 +428,15 @@ export async function main(argv, deps = {}) {
+     const names = new Set([...checks0.filter(c => c.required).map(c => c.name), ...await required()]);
+     const others = [...names].filter(n => n !== CONTEXT && !checks0.some(c => c.name === n && c.green));
+     if (pr.mergeStateStatus !== 'BLOCKED' || others.length) return await blocked(pr, checks0, others.map(n => `required context ${n} is not green on this head`));
+-    const g = await verifiedGrantExists({ gh, repo, pr: number, head, now: new Date(now()) });
+-    if (!g.ok) return await blocked(pr, checks0, [`grant: ${g.why}`]);
++    const cgGrant = await verifiedContractGrantExists({ gh, repo, pr, head, now: now() });
++    let g;
++    if (cgGrant.optedIn) {
++      if (!cgGrant.ok) return await blocked(pr, checks0, [`contract-grant: ${cgGrant.why}`]);
++      g = { ok: true, commentId: `contract:${cgGrant.ticket}` };
++    } else {
++      g = await verifiedGrantExists({ gh, repo, pr: number, head, now: new Date(now()) });
++      if (!g.ok) return await blocked(pr, checks0, [`grant: ${g.why}`]);
++    }
+     await logFreshness(head, runs);
+     const wfList = async () => {
+       const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);
+diff --git a/relay/contract-grants.js b/relay/contract-grants.js
+index c87c203..2538a72 100644
+--- a/relay/contract-grants.js
++++ b/relay/contract-grants.js
+@@ -75,7 +75,8 @@ export async function relayContractGrant(line, credential, store, now) {
+           reason: "comment_not_confirmed",
+         };
+       }
+-      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt} (valid until contract hash changes; link expires ${grant.exp}).\n\n${line}`;
++      const mergeGrantNote = grant.mergeGrant === true ? "Merge grant: opted-in." : "Merge grant: per-PR passkey required.";
++      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt} (valid until contract hash changes; link expires ${grant.exp}). ${mergeGrantNote}\n\n${line}`;
+       const result = await store.post(grant.repo, ledger.issue, body);
+       if (!Number.isSafeInteger(result?.id) || result.id < 1) {
+         return {
+diff --git a/relay/contract-page.js b/relay/contract-page.js
+index 496b041..ca6f1ba 100644
+--- a/relay/contract-page.js
++++ b/relay/contract-page.js
+@@ -114,6 +114,8 @@ export async function signContractRequest(
+         hash: request.hash,
+         approvedAt,
+         exp: request.exp,
++        ...(request.mergeGrant === true ? { mergeGrant: true } : {}),
++        ...(Array.isArray(request.plannerTests) ? { plannerTests: request.plannerTests } : {}),
+     };
+     const challenge = new Uint8Array(
+         await hashBytes(contractGrantPayload(identity)),
+@@ -352,6 +354,7 @@ export function createContractApp({
+     let request,
+         lastSignedLine = null,
+         submittedBatchPermissions = null,
++        mergeGrantOptIn = false,
+         batchPermInputs = [],
+         retryBtn = null,
+         errorBox = null,
+@@ -456,6 +459,29 @@ export function createContractApp({
+         filesCard.append(ul);
+         list.append(filesCard);
+ 
++        // Opt-in merge grant checkbox (default unchecked)
++        const optInCard = el("section", undefined, "card merge-grant-card");
++        const optInLabel = el("label", undefined, "perm-option");
++        const optInInput = el("input");
++        optInInput.type = "checkbox";
++        optInInput.className = "perm-merge-grant";
++        optInInput.checked = false;
++        optInInput.addEventListener("change", () => {
++            mergeGrantOptIn = Boolean(optInInput.checked);
++            if (request) {
++                request.mergeGrant = mergeGrantOptIn ? true : undefined;
++            }
++        });
++        optInLabel.append(optInInput);
++        optInLabel.append(
++            el(
++                "span",
++                "Also grant merge for PRs covered by this contract (skip per-PR passkey; requires unchanged planner tests and allowed-files scope)",
++            ),
++        );
++        optInCard.append(optInLabel);
++        list.append(optInCard);
++
+         // Exact signed text: collapsed by default, every signed byte recoverable
+         const signedDetails = el("details", undefined, "card signed-text-details");
+         signedDetails.append(el("summary", "Exact signed text"));
+@@ -879,11 +905,17 @@ export function createContractApp({
+                 await submitBatchLine(line);
+                 return;
+             }
+-            const line = await signContractRequest(request, {
+-                credentials,
+-                config,
+-                now,
+-            });
++            const line = await signContractRequest(
++                {
++                    ...request,
++                    ...(mergeGrantOptIn ? { mergeGrant: true } : {}),
++                },
++                {
++                    credentials,
++                    config,
++                    now,
++                },
++            );
+             lastSignedLine = line;
+             await submitContractLine(line);
+         } catch {

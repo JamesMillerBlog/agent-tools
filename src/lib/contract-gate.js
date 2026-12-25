@@ -14,6 +14,7 @@ import {
 } from "./contract-binding.js";
 import { contractAuthority, githubContractAPI, pages, readLinearContract } from "./contract-authority.js";
 import { verifyContractPlannerTests, verifyPlannerTestsUnchanged } from "./plan-record.js";
+import { checkNoLockedPaths } from "./contract-as-grant.js";
 
 /** @param {{repo:string, ticket:string, prNumber:number, baseSha:string, headSha:string, files:any[], diffEntries?:any[], now?:number}} input
  * @param {{readLinear?:(ticket:string, token?:string)=>Promise<string>, authority?:(repo:string, opts?:any)=>Promise<any>, loadProofs?:(args:any)=>Promise<any[]>, verifyRecord?:(record:any, expected:any)=>Promise<{ok:boolean,message?:string}>, api?:(path:string)=>Promise<any>, planRecord?:any, verifyPlannerTestsUnchanged?:typeof verifyPlannerTestsUnchanged, testWorkflowText?:string}} [deps] */
@@ -168,6 +169,15 @@ export async function evaluateContractGate(input, deps = {}) {
       "pass",
       `${verifiedPlannerTests.length} planner test(s) verified unchanged`,
     );
+  }
+
+  // Defense in depth: opted-in contract-as-grant approvals must never touch locked paths.
+  if (loaded.approval?.mergeGrant === true && Array.isArray(loaded.authority?.locked)) {
+    const lockedRes = checkNoLockedPaths(files, loaded.authority.locked);
+    if (!lockedRes.ok) {
+      add("locked-paths", "fail", lockedRes.reason);
+      return done();
+    }
   }
 
   // Scope: PR changed files from GitHub API vs approved globs, forbidden-files, and planner tests.

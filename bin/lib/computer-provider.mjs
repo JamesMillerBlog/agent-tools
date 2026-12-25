@@ -3,10 +3,11 @@
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+export const OPENCODE_GO_BASE_URL = "https://opencode.ai/zen/go/v1";
 export const providerConfig = {
   providers: {
     opencode: {
-      baseUrl: "https://opencode.ai/zen/v1",
+      baseUrl: OPENCODE_GO_BASE_URL,
       api: "openai-completions",
       apiKey: "!cat /run/sdlc/opencode-api-key",
       models: [
@@ -24,6 +25,14 @@ export const providerConfig = {
 const legacyConfig = {
   providers: { opencode: { apiKey: "!cat /run/sdlc/opencode-api-key" } },
 };
+const legacyZenConfig = {
+  providers: {
+    opencode: {
+      ...providerConfig.providers.opencode,
+      baseUrl: OPENCODE_GO_BASE_URL.replace("/zen/go/", "/zen/"),
+    },
+  },
+};
 export async function configureProvider(path) {
   let previous;
   try {
@@ -33,7 +42,12 @@ export async function configureProvider(path) {
       throw new Error("Existing Pi model configuration is unreadable");
   }
   const same = (value) => JSON.stringify(value) === JSON.stringify(previous);
-  if (previous && !same(legacyConfig) && !same(providerConfig))
+  if (
+    previous &&
+    !same(legacyConfig) &&
+    !same(legacyZenConfig) &&
+    !same(providerConfig)
+  )
     throw new Error("Refusing unrelated Pi provider configuration");
   if (same(providerConfig)) return;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });

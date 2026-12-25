@@ -27,6 +27,7 @@ import {
 } from "../bin/lib/computer-startup.mjs";
 import { PI_WRAPPER } from "../src/commands/worker.js";
 import {
+  OPENCODE_GO_BASE_URL,
   configureProvider,
   providerConfig,
   removeLegacyShellExport,
@@ -306,8 +307,9 @@ describe("Pi provider bootstrap", () => {
     await configureProvider(path);
     const config = JSON.parse(await readFile(path, "utf8"));
     expect(config).toEqual(providerConfig);
+    expect(config.providers.opencode.baseUrl).toBe(OPENCODE_GO_BASE_URL);
     expect(config.providers.opencode.baseUrl).toBe(
-      "https://opencode.ai/zen/v1",
+      "https://opencode.ai/zen/go/v1",
     );
     expect(config.providers.opencode.models[0].id).toBe("glm-5.3");
     expect(config.providers.opencode.apiKey).toBe(

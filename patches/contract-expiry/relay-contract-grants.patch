@@ -1,22 +1,25 @@
 diff --git a/relay/contract-grants.js b/relay/contract-grants.js
-index 3cfd879..d149d79 100644
+index 61da2b7..2213969 100644
 --- a/relay/contract-grants.js
 +++ b/relay/contract-grants.js
-@@ -13,7 +13,7 @@ export async function relayContractGrant(line, credential, store, now) {
-   } catch {
-     return { status: "refused", reason: "invalid_contract_approval" };
+@@ -24,7 +24,10 @@ export async function relayContractGrant(line, credential, store, now) {
+       reason: "invalid_contract_approval",
+     };
    }
--  if (!verifyContractGrant(line, credential, grant, now).valid)
-+  if (!verifyContractGrant(line, credential, grant, now, { enforceExpiry: true }).valid)
-     return { status: "refused", reason: "invalid_contract_approval" };
-   try {
-     const ledger = await store.resolve(grant.repo);
-@@ -31,7 +31,7 @@ export async function relayContractGrant(line, credential, store, now) {
-       )
-     )
-       return { status: "skipped", repo: grant.repo, ticket: grant.ticket };
--    const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt}; expires ${grant.exp}.\n\n${line}`;
-+    const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt} (valid until contract hash changes; link expired ${grant.exp}).\n\n${line}`;
-     const result = await store.post(grant.repo, ledger.issue, body);
+-  if (!verifyContractGrant(line, credential, grant, now).valid) {
++  if (
++    !verifyContractGrant(line, credential, grant, now, { enforceExpiry: true })
++      .valid
++  ) {
      return {
-       status: "posted",
+       status: "refused",
+       approved: false,
+@@ -72,7 +75,7 @@ export async function relayContractGrant(line, credential, store, now) {
+           reason: "comment_not_confirmed",
+         };
+       }
+-      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt}; expires ${grant.exp}.\n\n${line}`;
++      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt} (valid until contract hash changes; link expired ${grant.exp}).\n\n${line}`;
+       const result = await store.post(grant.repo, ledger.issue, body);
+       if (!Number.isSafeInteger(result?.id) || result.id < 1) {
+         return {

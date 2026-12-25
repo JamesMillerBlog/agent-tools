@@ -1,6 +1,7 @@
-# Plan-Record Gate Admin Patch (`JAM-425`)
+# Plan-Record Gate Admin Patches (`JAM-425`)
 
-Adds `rules/planner-credential.json` to `.sdlc/protected-paths` so PRs cannot modify or replace the planner public key trust anchor.
+- `protected-paths.patch`: Adds `rules/planner-credential.json` to `.sdlc/protected-paths` so PRs cannot modify or replace the planner public key trust anchor.
+- `provision-context.patch`: Updates the locked host provisioner (`bin/provision-proof-context.mjs`) to pass `plannerTests` and `{ plannerCredential }` to `approvedContract`, matching `loadApprovedContract` and `requireApprovedContract` so amended contracts can provision proof context.
 
 ## Provisioning
 
@@ -26,11 +27,17 @@ Adds `rules/planner-credential.json` to `.sdlc/protected-paths` so PRs cannot mo
 ```sh
 git apply --check patches/plan-record-gate/protected-paths.patch
 git apply patches/plan-record-gate/protected-paths.patch
+
+git apply --check patches/plan-record-gate/provision-context.patch
+git apply patches/plan-record-gate/provision-context.patch
 ```
 
 ## Rollback
 
 ```sh
+git apply --reverse --check patches/plan-record-gate/provision-context.patch
+git apply --reverse patches/plan-record-gate/provision-context.patch
+
 git apply --reverse --check patches/plan-record-gate/protected-paths.patch
 git apply --reverse patches/plan-record-gate/protected-paths.patch
 ```

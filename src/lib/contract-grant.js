@@ -607,9 +607,8 @@ export function approvedContract(
       });
       if (!verdict.valid) continue;
       if (
-        expected?.plannerTests !== undefined &&
-        canonicalContract(verdict.planRecord.plannerTests) !==
-          canonicalContract(expected.plannerTests)
+        canonicalContract(verdict.planRecord.plannerTests ?? null) !==
+        canonicalContract(expected?.plannerTests ?? null)
       ) {
         continue;
       }
@@ -618,6 +617,12 @@ export function approvedContract(
         hash: verdict.planRecord.hash,
         plannerTests: verdict.planRecord.plannerTests,
         approvedAt: verdict.scopeGrant.approvedAt,
+        exp: new Date(
+          Math.min(
+            Date.parse(verdict.scopeGrant.exp),
+            Date.parse(verdict.planRecord.exp),
+          ),
+        ).toISOString(),
         amendedAt: verdict.planRecord.issuedAt,
         amendedFrom: verdict.planRecord.prevHash,
         amended: true,

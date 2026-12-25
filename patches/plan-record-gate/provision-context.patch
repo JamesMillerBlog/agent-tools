@@ -1,0 +1,21 @@
+diff --git a/bin/provision-proof-context.mjs b/bin/provision-proof-context.mjs
+--- a/bin/provision-proof-context.mjs
++++ b/bin/provision-proof-context.mjs
+@@ -98,8 +98,16 @@ export async function provisionContractProofContext(input) {
+   const parsed = parseContract(input.ticket, description, authority.locked);
+   const approval = approvedContract(
+     authority.comments,
+     authority.credential,
+-    { repo: input.repo, ticket: input.ticket, hash: parsed.hash },
++    {
++      repo: input.repo,
++      ticket: input.ticket,
++      hash: parsed.hash,
++      ...(parsed.contract.plannerTests
++        ? { plannerTests: parsed.contract.plannerTests }
++        : {}),
++    },
+     now,
++    { plannerCredential: authority.plannerCredential },
+   );
+   if (!approval) throw new Error(preworkMessage(input.ticket));

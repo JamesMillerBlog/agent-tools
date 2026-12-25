@@ -198,6 +198,7 @@ export async function contractAuthority(
     "rules/grant-credential.json",
   );
   let plannerCredential = null;
+  let plannerCredentialError = null;
   try {
     const candidate = await baseFile(
       caller,
@@ -208,8 +209,11 @@ export async function contractAuthority(
     if (isValidPlannerCredential(candidate)) {
       plannerCredential = candidate;
     }
-  } catch {
+  } catch (error) {
     plannerCredential = null;
+    if (isMetadataFailure(error) && error?.status !== 404) {
+      plannerCredentialError = error;
+    }
   }
   const protectedText = await baseFile(
     caller,
@@ -239,6 +243,7 @@ export async function contractAuthority(
     config,
     credential,
     plannerCredential,
+    ...(plannerCredentialError ? { plannerCredentialError } : {}),
     locked: [...new Set([...LOCKED, ...locked])],
     comments,
   };
@@ -326,7 +331,11 @@ export async function requireApprovedContract(
       (dependencies.now || Date.now)(),
       { plannerCredential: authority.plannerCredential },
     );
-    if (!approval) throw new Error();
+    if (!approval) {
+      if (authority.plannerCredentialError)
+        throw authority.plannerCredentialError;
+      throw new Error();
+    }
     return { ...parsed, approval };
   } catch (error) {
     // Honest failure when an authenticated metadata call was refused or failed

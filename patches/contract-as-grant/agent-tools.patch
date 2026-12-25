@@ -83,7 +83,7 @@ index b802ff0..69e881c 100644
                    await waitOrTimeout(result.reason, attempt);
                    continue;
 diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
-index 6c8739d..d9f910e 100644
+index 6c8739d..ca0e2e9 100644
 --- a/bin/grant-valid.mjs
 +++ b/bin/grant-valid.mjs
 @@ -1,7 +1,9 @@
@@ -97,13 +97,15 @@ index 6c8739d..d9f910e 100644
  
  export const CONTEXT = 'sdlc / grant-valid';
  export const HUMAN = 'JamesMillerBlog';
-@@ -329,6 +331,177 @@ function titleFor(result) {
+@@ -329,6 +331,190 @@ function titleFor(result) {
    return 'Human grant invalid';
  }
  
 +
 +export async function tryContractAsGrant(api, repo, root, pr, number, head, getCredential, nowMs = Date.now()) {
-+  if (!classifyEnrollment(pr).enrolled) return { optedIn: false };
++  const entryWallMs = Date.now();
++  const enrollment = classifyEnrollment(pr);
++  if (!enrollment.enrolled || enrollment.isFork) return { optedIn: false };
 +  let loaded;
 +  try {
 +    loaded = await getCredential();
@@ -179,7 +181,7 @@ index 6c8739d..d9f910e 100644
 +  const anyOpted = approvedContractForTicket(
 +    ledgerComments,
 +    loaded.credential,
-+    { repo, ticket, requireMergeGrant: true },
++    { repo, ticket, requireMergeGrant: true, requireApprovePlans: false },
 +    nowMs,
 +  );
 +
@@ -223,7 +225,7 @@ index 6c8739d..d9f910e 100644
 +  const approval = approvedContractForTicket(
 +    ledgerComments,
 +    loaded.credential,
-+    { repo, ticket, hash: parsedOut.hash },
++    { repo, ticket, hash: parsedOut.hash, requireMergeGrant: true, requireApprovePlans: false },
 +    nowMs,
 +  );
 +  if (!approval || approval.mergeGrant !== true) return { optedIn: false };
@@ -269,13 +271,24 @@ index 6c8739d..d9f910e 100644
 +    readFileAtHead,
 +    now: nowMs,
 +  });
++  const postEvalNowMs = nowMs + Math.max(0, Date.now() - entryWallMs);
++  if (evalRes.valid && evalRes.grantExp && Date.parse(evalRes.grantExp) <= postEvalNowMs) {
++    return {
++      optedIn: true,
++      valid: false,
++      state: 'invalid',
++      code: 'expired',
++      reason: `Contract merge grant expired at ${evalRes.grantExp}. Approve again on the grant page.`,
++      grantExp: evalRes.grantExp,
++    };
++  }
 +  return { optedIn: true, ...evalRes };
 +}
 +
  export async function checkPullRequest(api, repo, number, { mode = 'either', now = () => Date.now(), credentialLoader = loadCredential, evalId = process.env.GITHUB_RUN_ID ?? 'local' } = {}) {
    if (!new RegExp('^JamesMillerBlog/(agent-tools|blog)$').test(repo) || !Number.isSafeInteger(number) || number < 1) {
      throw new Error('Unsupported repository or PR');
-@@ -484,6 +657,21 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
+@@ -484,6 +670,21 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
            comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
            const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
            result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now(), { commentsTruncated });
@@ -298,7 +311,7 @@ index 6c8739d..d9f910e 100644
        }
        if (result.valid) {
 diff --git a/bin/merge-pr.mjs b/bin/merge-pr.mjs
-index 26852e2..7a79164 100644
+index 26852e2..0974e38 100644
 --- a/bin/merge-pr.mjs
 +++ b/bin/merge-pr.mjs
 @@ -9,12 +9,16 @@ import { fileURLToPath } from 'node:url';
@@ -328,7 +341,7 @@ index 26852e2..7a79164 100644
  author{login __typename} headRepository{nameWithOwner} baseRepository{nameWithOwner}
  commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){nodes{
  __typename
-@@ -197,7 +201,170 @@ export async function checkContractGateEnrolledForMerge({ gh, repo, pr, head })
+@@ -197,7 +201,182 @@ export async function checkContractGateEnrolledForMerge({ gh, repo, pr, head })
      const state = newest.status === 'completed' ? newest.conclusion : newest.status;
      return { ok: false, why: `newest ${CONTRACT_GATE_ENROLLED_CHECK} run is ${state}, not success` };
    }
@@ -338,6 +351,7 @@ index 26852e2..7a79164 100644
 +
 +
 +export async function verifiedContractGrantExists({ gh, repo, pr, head, now = Date.now() }) {
++  const entryWallMs = Date.now();
 +  const nowMs = now instanceof Date ? now.getTime() : Number(now);
 +  if (!Number.isSafeInteger(pr?.number) || pr.number < 1) {
 +    return { ok: false, optedIn: false, why: 'PR number missing or invalid' };
@@ -358,8 +372,9 @@ index 26852e2..7a79164 100644
 +    },
 +    user: pr.author ? { login: pr.author.login, type: pr.author.__typename } : undefined,
 +  };
-+  if (!classifyEnrollment(restPr).enrolled) {
-+    return { ok: false, optedIn: false, why: 'PR is not enrolled' };
++  const enrollment = classifyEnrollment(restPr);
++  if (!enrollment.enrolled || enrollment.isFork) {
++    return { ok: false, optedIn: false, why: enrollment.isFork ? 'fork PR is not eligible for contract-as-grant' : 'PR is not enrolled' };
 +  }
 +
 +  const commitRes = await gh(['api', `repos/${repo}/commits/${head}`]);
@@ -416,7 +431,7 @@ index 26852e2..7a79164 100644
 +  const anyOpted = approvedContractForTicket(
 +    ledgerComments,
 +    credential,
-+    { repo, ticket, requireMergeGrant: true },
++    { repo, ticket, requireMergeGrant: true, requireApprovePlans: false },
 +    nowMs,
 +  );
 +
@@ -441,7 +456,7 @@ index 26852e2..7a79164 100644
 +  const approval = approvedContractForTicket(
 +    ledgerComments,
 +    credential,
-+    { repo, ticket, hash: parsedOut.hash },
++    { repo, ticket, hash: parsedOut.hash, requireMergeGrant: true, requireApprovePlans: false },
 +    nowMs,
 +  );
 +  if (!approval || approval.mergeGrant !== true) {
@@ -494,13 +509,23 @@ index 26852e2..7a79164 100644
 +    readFileAtHead,
 +    now: nowMs,
 +  });
++  const postEvalNowMs = nowMs + Math.max(0, Date.now() - entryWallMs);
++  if (evalRes.valid && evalRes.grantExp && Date.parse(evalRes.grantExp) <= postEvalNowMs) {
++    return {
++      ok: false,
++      optedIn: true,
++      code: 'expired',
++      why: `Contract merge grant expired at ${evalRes.grantExp}. Approve again on the grant page.`,
++      grantExp: evalRes.grantExp,
++    };
++  }
 +  return evalRes.valid
 +    ? { ok: true, optedIn: true, ...evalRes }
 +    : { ok: false, optedIn: true, why: evalRes.reason, code: evalRes.code };
  }
  
  export async function main(argv, deps = {}) {
-@@ -268,8 +435,12 @@ export async function main(argv, deps = {}) {
+@@ -268,8 +447,12 @@ export async function main(argv, deps = {}) {
        const runsNow = await grantRuns(head);
        const competing = hasCompetingGrantRuns(runsNow, number, head);
        if (competing) return await blocked(cur, summarize(cur), [competing]);
@@ -515,7 +540,7 @@ index 26852e2..7a79164 100644
        const cg = await checkContractGateEnrolledForMerge({ gh, repo, pr: cur, head });
        if (!cg.ok) return await blocked(cur, summarize(cur), [`contract-gate: ${cg.why}`]);
        await logFreshness(head, runsNow);
-@@ -302,8 +473,12 @@ export async function main(argv, deps = {}) {
+@@ -302,8 +485,12 @@ export async function main(argv, deps = {}) {
      const names = new Set([...checks0.filter(c => c.required).map(c => c.name), ...await required()]);
      const others = [...names].filter(n => n !== CONTEXT && !checks0.some(c => c.name === n && c.green));
      if (pr.mergeStateStatus !== 'BLOCKED' || others.length) return await blocked(pr, checks0, others.map(n => `required context ${n} is not green on this head`));
@@ -579,10 +604,18 @@ index c87c203..b3b0dfb 100644
        if (!Number.isSafeInteger(result?.id) || result.id < 1) {
          return {
 diff --git a/relay/contract-page.js b/relay/contract-page.js
-index 496b041..ebf0ea5 100644
+index 496b041..dd854bd 100644
 --- a/relay/contract-page.js
 +++ b/relay/contract-page.js
-@@ -107,6 +107,7 @@ export async function signContractRequest(
+@@ -95,6 +95,7 @@ export async function parseContractRequest(fragment, config, now) {
+         hash,
+         contract,
+         exp: request.exp,
++        ...(request.mergeGrant === true ? { mergeGrant: true } : {}),
+     };
+ }
+ export async function signContractRequest(
+@@ -107,6 +108,7 @@ export async function signContractRequest(
          Date.parse(request.exp) - Date.parse(approvedAt) > 24 * 3600000
      )
          throw new Error("contract request expired");
@@ -590,7 +623,7 @@ index 496b041..ebf0ea5 100644
      const identity = {
          kind: "contract",
          repo: request.repo,
-@@ -114,6 +115,8 @@ export async function signContractRequest(
+@@ -114,6 +116,8 @@ export async function signContractRequest(
          hash: request.hash,
          approvedAt,
          exp: request.exp,
@@ -599,7 +632,107 @@ index 496b041..ebf0ea5 100644
      };
      const challenge = new Uint8Array(
          await hashBytes(contractGrantPayload(identity)),
-@@ -516,7 +519,7 @@ export function createContractApp({
+@@ -353,6 +357,9 @@ export function createContractApp({
+         lastSignedLine = null,
+         submittedBatchPermissions = null,
+         batchPermInputs = [],
++        singleMergeGrant = false,
++        singleMergeGrantInput = null,
++        singleSignedPre = null,
+         retryBtn = null,
+         errorBox = null,
+         batchSignedPre = null,
+@@ -413,6 +420,40 @@ export function createContractApp({
+         summary.append(dl);
+         list.append(summary);
+ 
++        // Explicit single-contract mergeGrant opt-in control (default disabled)
++        const mergeGrantCard = el("section", undefined, "card permissions-card");
++        mergeGrantCard.append(el("h2", "Merge grant opt-in"));
++        const mergeGrantLabel = el("label", undefined, "perm-option");
++        const mergeGrantInput = el("input");
++        mergeGrantInput.type = "checkbox";
++        mergeGrantInput.className = "perm-merge-grant";
++        mergeGrantInput.checked = false;
++        mergeGrantInput.addEventListener("change", () => {
++            if (lastSignedLine || busy) {
++                mergeGrantInput.checked = singleMergeGrant;
++                return;
++            }
++            singleMergeGrant = Boolean(mergeGrantInput.checked);
++            if (request) {
++                if (singleMergeGrant) {
++                    request.mergeGrant = true;
++                } else {
++                    delete request.mergeGrant;
++                }
++                updateSingleSignedText();
++            }
++        });
++        singleMergeGrantInput = mergeGrantInput;
++        mergeGrantLabel.append(mergeGrantInput);
++        mergeGrantLabel.append(
++            el(
++                "span",
++                "Allow this contract to merge when ready without a per-PR passkey (mergeGrant)",
++            ),
++        );
++        mergeGrantCard.append(mergeGrantLabel);
++        list.append(mergeGrantCard);
++
+         // Requirements: one card per requirement with ID, plain claim, and collapsed check argv
+         const reqSection = el("section", undefined, "requirements-section");
+         reqSection.append(
+@@ -466,24 +507,37 @@ export function createContractApp({
+                 "signed-text-note",
+             ),
+         );
+-        const payloadPreview = contractGrantPayload({
++        const payloadPreview = singlePayloadPreview(req, singleMergeGrant);
++        const canonical = canonicalContract(req.contract);
++        const signedPre = el("pre", undefined, "signed-text");
++        singleSignedPre = el(
++            "code",
++            `${payloadPreview}\n\nCanonical contract JSON:\n${canonical}`,
++        );
++        signedPre.append(singleSignedPre);
++        signedDetails.append(signedPre);
++        list.append(signedDetails);
++    }
++    function singlePayloadPreview(req, mergeGrant) {
++        const plannerTests = req.plannerTests ?? req.contract?.plannerTests;
++        return contractGrantPayload({
+             kind: "contract",
+             repo: req.repo,
+             ticket: req.ticket,
+             hash: req.hash,
+             approvedAt: "<approvedAt>",
+             exp: req.exp,
++            ...(mergeGrant === true ? { mergeGrant: true } : {}),
++            ...(Array.isArray(plannerTests) && plannerTests.length > 0
++                ? { plannerTests }
++                : {}),
+         });
+-        const canonical = canonicalContract(req.contract);
+-        const signedPre = el("pre", undefined, "signed-text");
+-        signedPre.append(
+-            el(
+-                "code",
+-                `${payloadPreview}\n\nCanonical contract JSON:\n${canonical}`,
+-            ),
+-        );
+-        signedDetails.append(signedPre);
+-        list.append(signedDetails);
++    }
++    function updateSingleSignedText() {
++        if (!singleSignedPre || !request) return;
++        const payloadPreview = singlePayloadPreview(request, singleMergeGrant);
++        const canonical = canonicalContract(request.contract);
++        singleSignedPre.textContent = `${payloadPreview}\n\nCanonical contract JSON:\n${canonical}`;
+     }
+     function batchPayloadPreview(req, perms) {
+         const canonicalEntries = [...req.entries]
+@@ -516,7 +570,7 @@ export function createContractApp({
          const active = [];
          if (perms.approvePlans) active.push("approve plans");
          if (perms.plannerAmendments) active.push("planner-signed amendments");
@@ -608,7 +741,7 @@ index 496b041..ebf0ea5 100644
          return active.join(", ");
      }
      function updateBatchPermissionsUI() {
-@@ -615,7 +618,7 @@ export function createContractApp({
+@@ -615,7 +669,7 @@ export function createContractApp({
          addPerm(
              "mergeWhenReady",
              "perm-merge-when-ready",
@@ -617,3 +750,29 @@ index 496b041..ebf0ea5 100644
              batchPermissions.mergeWhenReady,
          );
          batchModeLabel = el("p", "", "perm-mode-label");
+@@ -879,7 +933,14 @@ export function createContractApp({
+                 await submitBatchLine(line);
+                 return;
+             }
+-            const line = await signContractRequest(request, {
++            if (singleMergeGrantInput) singleMergeGrantInput.disabled = true;
++            const signRequest = { ...request };
++            if (singleMergeGrant) {
++                signRequest.mergeGrant = true;
++            } else {
++                delete signRequest.mergeGrant;
++            }
++            const line = await signContractRequest(signRequest, {
+                 credentials,
+                 config,
+                 now,
+@@ -906,6 +967,9 @@ export function createContractApp({
+             if (isBatch) {
+                 updateBatchPermissionsUI();
+             } else {
++                if (singleMergeGrantInput) {
++                    singleMergeGrantInput.disabled = lastSignedLine !== null;
++                }
+                 $("sign").disabled = false;
+             }
+         }

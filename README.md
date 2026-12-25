@@ -57,3 +57,5 @@ Workflow files go in the final commit. If GitHub refuses that push because James
 credential lacks workflow scope, the PR documents pending workflow text and CI is
 blocked until J0 (`gh auth refresh -h github.com -s workflow,read:packages`).
 No credential is copied into a container or committed here.
+
+negative demo: out of scope edit

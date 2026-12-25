@@ -9,7 +9,12 @@ as **waiting (`in_progress`, yellow)** instead of failing immediately.
 
 To prevent infinite re-polling after timeout or junk-comment runner DoS,
 `.github/workflows/grant-valid.yml` pre-checks `evaluatePasskeyGrant(...).valid`
-before calling `POST /actions/jobs/{id}/rerun`.
+before calling `POST /actions/jobs/{id}/rerun`. In production those helpers are
+imported from `/opt/agent-tools/bin/grant-valid.mjs`; if an inline-script test
+harness does not inject `loadCredential` / `evaluatePasskeyGrant` (e.g.
+`test/recheck-concurrency.test.js`), the pre-check is skipped safely and the
+script reruns matching failed/cancelled jobs as before. If `MAX_COMMENT_PAGES`
+is not injected alongside the helpers, it falls back to `20`.
 
 ## Contents
 

@@ -19,7 +19,7 @@ index 61da2b7..2213969 100644
          };
        }
 -      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt}; expires ${grant.exp}.\n\n${line}`;
-+      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt} (valid until contract hash changes; link expired ${grant.exp}).\n\n${line}`;
++      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt} (valid until contract hash changes; link expires ${grant.exp}).\n\n${line}`;
        const result = await store.post(grant.repo, ledger.issue, body);
        if (!Number.isSafeInteger(result?.id) || result.id < 1) {
          return {

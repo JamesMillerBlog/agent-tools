@@ -79,11 +79,14 @@ computer still needs the Mac transport for pairing connectivity.
 Pi gets a credential-free provider configuration:
 
 ```json
-{"providers":{"opencode":{"baseUrl":"https://opencode.ai/zen/v1","api":"openai-completions","apiKey":"!cat /run/sdlc/opencode-api-key","models":[{"id":"glm-5.3","reasoning":true,"input":["text"],"contextWindow":128000,"maxTokens":16384}]}}}
+{"providers":{"opencode":{"baseUrl":"https://opencode.ai/zen/go/v1","api":"openai-completions","apiKey":"!cat /run/sdlc/opencode-api-key","models":[{"id":"glm-5.3","reasoning":true,"input":["text"],"contextWindow":128000,"maxTokens":16384}]}}}
 ```
 
 Pi resolves this command at request time, including chat launches that do not
-inherit a login shell. The pinned Pi rejects an apiKey-only provider override
+inherit a login shell. Pi targets the OpenCode Go endpoint
+(`https://opencode.ai/zen/go/v1`) with no Zen pay-as-you-go fallback configured
+(OpenCode handles Go-to-balance fallback server-side). The pinned Pi rejects an
+apiKey-only provider override
 and its bundled catalog lacks glm-5.3, so both the base URL and model entry are
 explicit. Context/output values are conservative local caps, not claims about
 provider maximums or pricing; do not use unset Pi cost metadata as a billing

@@ -1,0 +1,69 @@
+diff --git a/bin/lib/computer-provider.mjs b/bin/lib/computer-provider.mjs
+index 0000000..0000000 100644
+--- a/bin/lib/computer-provider.mjs
++++ b/bin/lib/computer-provider.mjs
+@@ -3,10 +3,11 @@
+ import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
+ import { dirname, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
++export const OPENCODE_GO_BASE_URL = "https://opencode.ai/zen/go/v1";
+ export const providerConfig = {
+   providers: {
+     opencode: {
+-      baseUrl: "https://opencode.ai/zen/v1",
++      baseUrl: OPENCODE_GO_BASE_URL,
+       api: "openai-completions",
+       apiKey: "!cat /run/sdlc/opencode-api-key",
+       models: [
+@@ -24,6 +25,14 @@ export const providerConfig = {
+ const legacyConfig = {
+   providers: { opencode: { apiKey: "!cat /run/sdlc/opencode-api-key" } },
+ };
++const legacyZenConfig = {
++  providers: {
++    opencode: {
++      ...providerConfig.providers.opencode,
++      baseUrl: OPENCODE_GO_BASE_URL.replace("/zen/go/", "/zen/"),
++    },
++  },
++};
+ export async function configureProvider(path) {
+   let previous;
+   try {
+@@ -33,7 +42,12 @@ export async function configureProvider(path) {
+       throw new Error("Existing Pi model configuration is unreadable");
+   }
+   const same = (value) => JSON.stringify(value) === JSON.stringify(previous);
+-  if (previous && !same(legacyConfig) && !same(providerConfig))
++  if (
++    previous &&
++    !same(legacyConfig) &&
++    !same(legacyZenConfig) &&
++    !same(providerConfig)
++  )
+     throw new Error("Refusing unrelated Pi provider configuration");
+   if (same(providerConfig)) return;
+   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+diff --git a/test/computer.test.js b/test/computer.test.js
+index 0000000..0000000 100644
+--- a/test/computer.test.js
++++ b/test/computer.test.js
+@@ -27,6 +27,7 @@ import {
+ } from "../bin/lib/computer-startup.mjs";
+ import { PI_WRAPPER } from "../src/commands/worker.js";
+ import {
++  OPENCODE_GO_BASE_URL,
+   configureProvider,
+   providerConfig,
+   removeLegacyShellExport,
+@@ -306,8 +307,9 @@ describe("Pi provider bootstrap", () => {
+     await configureProvider(path);
+     const config = JSON.parse(await readFile(path, "utf8"));
+     expect(config).toEqual(providerConfig);
++    expect(config.providers.opencode.baseUrl).toBe(OPENCODE_GO_BASE_URL);
+     expect(config.providers.opencode.baseUrl).toBe(
+-      "https://opencode.ai/zen/v1",
++      "https://opencode.ai/zen/go/v1",
+     );
+     expect(config.providers.opencode.models[0].id).toBe("glm-5.3");
+     expect(config.providers.opencode.apiKey).toBe(

@@ -345,6 +345,10 @@ export function verifyContractGrant(
     for (const field of ["repo", "ticket", "hash"])
       if (grant[field] !== expected[field])
         throw new Error("contract identity mismatch");
+    const assertionOptions =
+      expected?.requireMergeGrant === true
+        ? { ...options, enforceExpiry: true }
+        : options;
     if (Object.prototype.hasOwnProperty.call(grant, "batchHash")) {
       const batch = {
         kind: "contract-batch",
@@ -385,7 +389,7 @@ export function verifyContractGrant(
         contractBatchChallenge(batch),
         credential,
         now,
-        options,
+        assertionOptions,
       );
     } else {
       if (expected?.requireMergeGrant === true && grant.mergeGrant !== true)
@@ -395,7 +399,7 @@ export function verifyContractGrant(
         contractChallenge(grant),
         credential,
         now,
-        options,
+        assertionOptions,
       );
     }
     return { valid: true, grant };

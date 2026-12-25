@@ -100,7 +100,14 @@ const isCanonicalIso = (value) =>
   typeof value === "string" &&
   /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
   new Date(value).toISOString() === value;
-function verifyPasskeyAssertion(grant, challengeStr, credential, now) {
+function verifyPasskeyAssertion(
+  grant,
+  challengeStr,
+  credential,
+  now,
+  options = {},
+) {
+  const enforceExpiry = options?.enforceExpiry === true;
   if (!Number.isFinite(now)) throw new Error("clock unavailable");
   for (const field of ["approvedAt", "exp"])
     if (!isCanonicalIso(grant[field]))
@@ -109,7 +116,7 @@ function verifyPasskeyAssertion(grant, challengeStr, credential, now) {
     exp = Date.parse(grant.exp);
   if (
     approved > now ||
-    exp <= now ||
+    (enforceExpiry && exp <= now) ||
     exp <= approved ||
     exp - approved > MAX_GRANT_LIFETIME_MS
   )
@@ -248,7 +255,9 @@ export function parseContractBatchGrant(line) {
 export function verifyContractBatchGrant(line, credential, now) {
   try {
     const batch = parseContractBatchGrant(line);
-    verifyPasskeyAssertion(batch, contractBatchChallenge(batch), credential, now);
+    verifyPasskeyAssertion(batch, contractBatchChallenge(batch), credential, now, {
+      enforceExpiry: true,
+    });
     for (const entry of batch.entries) {
       materializeBatchEntryGrant(batch, entry);
     }
@@ -323,7 +332,13 @@ export function materializeBatchEntryGrant(batch, entry) {
   }
   return { grant, line };
 }
-export function verifyContractGrant(line, credential, expected, now) {
+export function verifyContractGrant(
+  line,
+  credential,
+  expected,
+  now,
+  options = {},
+) {
   try {
     const grant = parseContractGrant(line);
     if (!Number.isFinite(now)) throw new Error("clock unavailable");
@@ -370,11 +385,18 @@ export function verifyContractGrant(line, credential, expected, now) {
         contractBatchChallenge(batch),
         credential,
         now,
+        options,
       );
     } else {
       if (expected?.requireMergeGrant === true && grant.mergeGrant !== true)
         throw new Error("mergeGrant not granted");
-      verifyPasskeyAssertion(grant, contractChallenge(grant), credential, now);
+      verifyPasskeyAssertion(
+        grant,
+        contractChallenge(grant),
+        credential,
+        now,
+        options,
+      );
     }
     return { valid: true, grant };
   } catch {
@@ -509,6 +531,7 @@ export function verifyScopedAmendment({
           requireApprovePlans: false,
         },
         now,
+        { enforceExpiry: true },
       );
       if (!verdict.valid) throw new Error(verdict.reason);
       scopeGrant = verdict.grant;
@@ -569,7 +592,13 @@ export function approvedContract(
             .filter((line) => line.startsWith(`${CONTRACT_GRANT_PREFIX} `))
         : [];
     if (lines.length !== 1) continue;
-    const verdict = verifyContractGrant(lines[0], credential, expected, now);
+    const verdict = verifyContractGrant(
+      lines[0],
+      credential,
+      expected,
+      now,
+      options,
+    );
     if (verdict.valid) valid.push(verdict.grant);
   }
   if (valid.length > 0) {

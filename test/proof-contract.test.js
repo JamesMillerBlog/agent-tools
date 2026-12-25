@@ -130,6 +130,11 @@ describe("passkey contract grant", () => {
       ).toBe(false);
     expect(
       verifyContractGrant(line, auth.credential, identity, NOW + 3600001).valid,
+    ).toBe(true);
+    expect(
+      verifyContractGrant(line, auth.credential, identity, NOW + 3600001, {
+        enforceExpiry: true,
+      }).valid,
     ).toBe(false);
   });
 });

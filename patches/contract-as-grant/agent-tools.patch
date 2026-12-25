@@ -1,16 +1,7 @@
 diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
-index 54db496..d7bb2d0 100644
+index 54db496..72eed30 100644
 --- a/.github/workflows/grant-valid.yml
 +++ b/.github/workflows/grant-valid.yml
-@@ -24,7 +24,7 @@ concurrency:
-   # workflow_run) share one slot: each sweep re-reads every open PR, so a superseded pending sweep
-   # loses nothing, and no comment run can ever occupy or starve it.
-   group: >-
--    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))
-+    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-contract-grant-v1 ') || (github.event.action == 'edited' && (contains(github.event.changes.body.from, 'sdlc-grant-v2 ') || contains(github.event.changes.body.from, 'sdlc-contract-grant-v1 ')))))
-     && format('pr-{0}', github.event.issue.number)
-     || (github.event_name == 'issue_comment' && format('skip-{0}', github.run_id))
-     || 'sweep' }}
 @@ -33,7 +33,7 @@ jobs:
    recheck:
      if: >-
@@ -21,7 +12,7 @@ index 54db496..d7bb2d0 100644
      runs-on: ubuntu-latest
      timeout-minutes: 10
 diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
-index 6c8739d..4e671e2 100644
+index 6c8739d..ed513d6 100644
 --- a/bin/grant-valid.mjs
 +++ b/bin/grant-valid.mjs
 @@ -1,7 +1,10 @@
@@ -36,7 +27,7 @@ index 6c8739d..4e671e2 100644
  
  export const CONTEXT = 'sdlc / grant-valid';
  export const HUMAN = 'JamesMillerBlog';
-@@ -326,9 +329,175 @@ function titleFor(result) {
+@@ -326,9 +329,176 @@ function titleFor(result) {
    if (result.code === 'revoked') return 'Grant revoked';
    if (result.code === 'competing_run') return 'Competing grant-valid check run';
    if (result.code === 'contract_gate_failed') return 'Contract gate required';
@@ -53,20 +44,9 @@ index 6c8739d..4e671e2 100644
 +  return Buffer.from(file.content.replace(/\s+/g, ''), 'base64');
 +}
 +
-+async function tryContractAsGrant(api, repo, root, pr, number, head, credentialLoader, nowMs) {
++async function tryContractAsGrant(api, repo, root, pr, number, head, getCredential, nowMs) {
 +  const enrollment = classifyEnrollment(pr);
-+  if (!enrollment.enrolled) return { optedIn: false };
-+  if (enrollment.isFork) {
-+    return {
-+      optedIn: true,
-+      valid: false,
-+      state: 'invalid',
-+      code: 'fork_refused',
-+      reason: 'Fork PR cannot use contract-as-grant',
-+    };
-+  }
-+  const loaded = await credentialLoader(api, repo);
-+  if (!loaded?.credential) return { optedIn: false };
++  if (!enrollment.enrolled || enrollment.isFork) return { optedIn: false };
 +
 +  let branch = 'main';
 +  try {
@@ -85,13 +65,6 @@ index 6c8739d..4e671e2 100644
 +    return { optedIn: false };
 +  }
 +
-+  let ledgerComments;
-+  try {
-+    ledgerComments = await paginated(api, `${root}/issues/${ledgerIssue}/comments`, MAX_COMMENT_PAGES);
-+  } catch {
-+    return { optedIn: false };
-+  }
-+
 +  let headCommitMessage = '';
 +  try {
 +    const commit = await api(`${root}/commits/${head}`);
@@ -102,6 +75,20 @@ index 6c8739d..4e671e2 100644
 +
 +  const ticketRes = resolveTrustedTicket(pr, { headCommitMessage });
 +  if (!ticketRes.ok) return { optedIn: false };
++
++  let ledgerComments;
++  try {
++    ledgerComments = await paginated(api, `${root}/issues/${ledgerIssue}/comments`, MAX_COMMENT_PAGES);
++  } catch {
++    return { optedIn: false };
++  }
++
++  if (!ledgerComments.some(c => typeof c?.body === 'string' && c.body.includes('sdlc-contract-grant-v1 '))) {
++    return { optedIn: false };
++  }
++
++  const loaded = await getCredential();
++  if (!loaded?.credential) return { optedIn: false };
 +
 +  const approval = approvedContractForTicket(
 +    ledgerComments,
@@ -147,12 +134,17 @@ index 6c8739d..4e671e2 100644
 +  });
 +}
 +
-+export async function evaluatePullRequestGrant(api, repo, number, { mode = 'either', now = () => Date.now(), credentialLoader = loadCredential, pr } = {}) {
++export async function evaluatePullRequestGrant(api, repo, number, { mode = 'either', now = () => Date.now(), credentialLoader = loadCredential, pr, initialRuns: suppliedRuns } = {}) {
 +  const root = `/repos/${repo}`;
 +  const currentPr = pr ?? await api(`${root}/pulls/${number}`);
 +  const head = currentPr.head?.sha;
 +  const externalId = `grant-valid:${number}:${head}`;
-+  const initialRuns = await listGrantRuns(api, root, head);
++  const initialRuns = suppliedRuns ?? await listGrantRuns(api, root, head);
++  let cachedCredential = null;
++  const getCredential = async () => {
++    if (!cachedCredential) cachedCredential = await credentialLoader(api, repo);
++    return cachedCredential;
++  };
 +
 +  let result;
 +  const competing = findCompetingRuns(initialRuns, externalId);
@@ -166,7 +158,7 @@ index 6c8739d..4e671e2 100644
 +        : `Competing ${CONTEXT} check run detected with unexpected external_id: ${competing[0].external_id ?? 'missing'}`,
 +    };
 +  } else {
-+    const cgRes = await tryContractAsGrant(api, repo, root, currentPr, number, head, credentialLoader, now());
++    const cgRes = await tryContractAsGrant(api, repo, root, currentPr, number, head, getCredential, now());
 +    if (cgRes.optedIn) {
 +      result = cgRes;
 +    } else {
@@ -176,7 +168,7 @@ index 6c8739d..4e671e2 100644
 +        result = evaluateGrant(currentPr, reviews);
 +      }
 +      if (!result.valid) {
-+        const loaded = await credentialLoader(api, repo);
++        const loaded = await getCredential();
 +        if (!loaded.credential) {
 +          result = { valid: false, state: 'invalid', code: 'credential_unavailable', reason: loaded.reason };
 +        } else {
@@ -212,7 +204,7 @@ index 6c8739d..4e671e2 100644
  export async function checkPullRequest(api, repo, number, { mode = 'either', now = () => Date.now(), credentialLoader = loadCredential, evalId = process.env.GITHUB_RUN_ID ?? 'local' } = {}) {
    if (!new RegExp('^JamesMillerBlog/(agent-tools|blog)$').test(repo) || !Number.isSafeInteger(number) || number < 1) {
      throw new Error('Unsupported repository or PR');
-@@ -458,56 +627,8 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
+@@ -458,56 +628,8 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
  
    let result;
    try {
@@ -266,13 +258,13 @@ index 6c8739d..4e671e2 100644
 -        result = { valid: false, state: 'invalid', code: 'pr_changed', reason: 'PR changed-file count changed during grant validation' };
 -      }
 -    }
-+    const evaluated = await evaluatePullRequestGrant(api, repo, number, { mode, now, credentialLoader, pr });
++    const evaluated = await evaluatePullRequestGrant(api, repo, number, { mode, now, credentialLoader, pr, initialRuns });
 +    result = evaluated.result;
    } catch (error) {
      try {
        await publish({ valid: false, state: 'invalid', code: 'api_error', reason: 'Review API unavailable or invalid response; retry required.' }, { recheck: false });
 diff --git a/bin/merge-pr.mjs b/bin/merge-pr.mjs
-index 26852e2..815def1 100644
+index 26852e2..651dd2e 100644
 --- a/bin/merge-pr.mjs
 +++ b/bin/merge-pr.mjs
 @@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url';
@@ -314,7 +306,7 @@ index 26852e2..815def1 100644
 +  const restPr = toFullEnrollmentPr(pr);
 +  const enrollment = classifyEnrollment(restPr);
 +  if (!enrollment.enrolled) return { ok: false, optedIn: false, why: 'not enrolled' };
-+  if (enrollment.isFork) return { ok: false, optedIn: true, code: 'fork_refused', why: 'fork PR cannot use contract-as-grant' };
++  if (enrollment.isFork) return { ok: false, optedIn: false, why: 'fork PR cannot use contract-as-grant' };
 +
 +  const cfgRes = await gh(['api', `repos/${repo}/contents/rules/contract-grants.json?ref=main`, '-H', 'Accept: application/vnd.github.raw+json']);
 +  if (cfgRes.code !== 0) return { ok: false, optedIn: false, why: 'cannot read rules/contract-grants.json' };

@@ -512,17 +512,17 @@ index 26852e2..b3a5f4e 100644
      const wfList = async () => {
        const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);
 diff --git a/patches/proofs-activation-v3/run-contract-gate.mjs.txt b/patches/proofs-activation-v3/run-contract-gate.mjs.txt
-index 0e1cd5a..c0b65e1 100644
+index 0e1cd5a..9fd8833 100644
 --- a/patches/proofs-activation-v3/run-contract-gate.mjs.txt
 +++ b/patches/proofs-activation-v3/run-contract-gate.mjs.txt
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,5 @@
  import { appendFile } from "node:fs/promises";
- import { runContractGate } from "../../src/lib/contract-gate.js";
-+import { formatContractGateAnnotation } from "../../src/lib/contract-as-grant.js";
+-import { runContractGate } from "../../src/lib/contract-gate.js";
++import { runContractGate, formatContractGateAnnotation } from "../../src/lib/contract-gate.js";
  
  // runContractGate fetches the LIVE PR body/head and HEAD commit trailer from the GitHub API
  // (never event.pull_request.body), reads trust root files at GITHUB_SHA, and wires
-@@ -64,6 +65,18 @@ if (summaryPath) {
+@@ -64,6 +64,18 @@ if (summaryPath) {
    );
  }
  for (const check of result.checks) {

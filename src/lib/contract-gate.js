@@ -14,6 +14,7 @@ import {
 } from "./contract-binding.js";
 import { contractAuthority, githubContractAPI, pages, readLinearContract } from "./contract-authority.js";
 import { verifyContractPlannerTests, verifyPlannerTestsUnchanged } from "./plan-record.js";
+export { formatContractGateAnnotation } from "./contract-as-grant.js";
 
 /** @param {{repo:string, ticket:string, prNumber:number, baseSha:string, headSha:string, files:any[], diffEntries?:any[], now?:number}} input
  * @param {{readLinear?:(ticket:string, token?:string)=>Promise<string>, authority?:(repo:string, opts?:any)=>Promise<any>, loadProofs?:(args:any)=>Promise<any[]>, verifyRecord?:(record:any, expected:any)=>Promise<{ok:boolean,message?:string}>, api?:(path:string)=>Promise<any>, planRecord?:any, verifyPlannerTestsUnchanged?:typeof verifyPlannerTestsUnchanged, testWorkflowText?:string}} [deps] */

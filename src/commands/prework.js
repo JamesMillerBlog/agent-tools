@@ -265,6 +265,19 @@ export function buildBatchApprovalUrls(
     };
   });
 }
+async function fetchAuthority(repo, token, dependencies) {
+  try {
+    return await (dependencies.authority || contractAuthority)(repo, { token });
+  } catch (error) {
+    // Honest failure when an authenticated metadata call was refused or failed
+    // (401 bad credentials, 403/429 rate limit, any other HTTP status, or a
+    // network failure); without a token today's error text stays exactly
+    // unchanged.
+    if (token && isMetadataFailure(error))
+      throw new Error(metadataFailureText(error));
+    throw error;
+  }
+}
 async function resolveRepo(repoArg, context) {
   let repo = repoArg;
   if (!repo) {
@@ -319,10 +332,12 @@ async function runBatch(rest, context, dependencies) {
     );
   try {
     const read = dependencies.readInput || input;
+    // Only SDLC_GH_TOKEN, loosely validated; malformed values behave as absent.
+    const token = ghTokenFromEnv(context.env);
     const authCache = new Map();
     const getAuthority = async (repo) => {
       if (!authCache.has(repo)) {
-        authCache.set(repo, await (dependencies.authority || contractAuthority)(repo));
+        authCache.set(repo, await fetchAuthority(repo, token, dependencies));
       }
       return authCache.get(repo);
     };
@@ -477,20 +492,7 @@ export async function run(args, context, dependencies = {}) {
     }
     // Only SDLC_GH_TOKEN, loosely validated; malformed values behave as absent.
     const token = ghTokenFromEnv(context.env);
-    let authority;
-    try {
-      authority = await (dependencies.authority || contractAuthority)(repo, {
-        token,
-      });
-    } catch (error) {
-      // Honest failure when an authenticated metadata call was refused or failed
-      // (401 bad credentials, 403/429 rate limit, any other HTTP status, or a
-      // network failure); without a token today's error text stays exactly
-      // unchanged.
-      if (token && isMetadataFailure(error))
-        throw new Error(metadataFailureText(error));
-      throw error;
-    }
+    const authority = await fetchAuthority(repo, token, dependencies);
     const { contract, hash } = parseContract(
       ticket,
       description,

@@ -1,8 +1,9 @@
 diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
 --- a/.sdlc/protected-paths
 +++ b/.sdlc/protected-paths
-@@ -19,3 +19,4 @@ grant-page/**
- rules/attest-ca.pub
- image.lock
- patches/cp5/**
+@@ -10,4 +10,5 @@ src/commands/ci.js
+ src/lib/protected.js
+ src/lib/attest.js
+ src/lib/plan-record.js
 +rules/planner-credential.json
+ bin/merge-pr.mjs

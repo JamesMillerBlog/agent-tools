@@ -99,8 +99,16 @@ export async function provisionContractProofContext(input) {
   const approval = approvedContract(
     authority.comments,
     authority.credential,
-    { repo: input.repo, ticket: input.ticket, hash: parsed.hash },
+    {
+      repo: input.repo,
+      ticket: input.ticket,
+      hash: parsed.hash,
+      ...(parsed.contract.plannerTests
+        ? { plannerTests: parsed.contract.plannerTests }
+        : {}),
+    },
     now,
+    { plannerCredential: authority.plannerCredential },
   );
   if (!approval) throw new Error(preworkMessage(input.ticket));
   const requirements = Object.fromEntries(

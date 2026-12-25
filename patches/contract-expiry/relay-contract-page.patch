@@ -1,0 +1,31 @@
+diff --git a/relay/contract-page.js b/relay/contract-page.js
+index 153459a..8a1cf8f 100644
+--- a/relay/contract-page.js
++++ b/relay/contract-page.js
+@@ -407,7 +407,7 @@ export function createContractApp({
+         addMeta("Repo", req.repo);
+         addMeta("Ticket", req.ticket);
+         addMeta("Linear title (unverified link metadata)", req.title || req.ticket);
+-        addMeta("Expires", req.exp);
++        addMeta("Link expires", req.exp);
+         addMeta("Contract SHA-256", req.hash, "hash-value");
+         summary.append(dl);
+         list.append(summary);
+@@ -771,7 +771,7 @@ export function createContractApp({
+             $("out").value = line;
+             $("output").hidden = false;
+             $("signed").textContent =
+-                `${request.ticket}: contract ${request.hash}; expires ${request.exp}`;
++                `${request.ticket}: contract ${request.hash}; valid until contract hash changes`;
+             status(
+                 "Signed. Posting approval to the designated contract ledger…",
+             );
+@@ -834,7 +834,7 @@ export function createContractApp({
+                 );
+                 renderContract(request);
+                 $("exp").textContent =
+-                    `Contract approval expires ${request.exp}. Editing the Linear block requires approval again.`;
++                    `Approval link expires ${request.exp}. Once signed, approval stays valid until the contract hash changes.`;
+             }
+             $("sign").hidden = false;
+             $("sign").addEventListener("click", sign);

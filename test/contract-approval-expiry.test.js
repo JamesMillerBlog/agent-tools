@@ -544,8 +544,9 @@ describe("REQ-EXPIRY-5: admin patch enforces signing-window expiry in relay/cont
       store,
       NEXT_DAY,
     );
-    expect(expiredRes).toEqual({
+    expect(expiredRes).toMatchObject({
       status: "refused",
+      approved: false,
       reason: "invalid_contract_approval",
     });
     expect(post).not.toHaveBeenCalled();
@@ -561,7 +562,10 @@ describe("REQ-EXPIRY-5: admin patch enforces signing-window expiry in relay/cont
     expect(post).toHaveBeenCalledTimes(1);
 
     // Duplicate unexpired grant line -> skipped idempotently
-    store.resolve.mockResolvedValue({ issue: 115, comments: [{ body: line }] });
+    store.resolve.mockResolvedValue({
+      issue: 115,
+      comments: [{ id: 901, body: line }],
+    });
     const dupRes = await mod.relayContractGrant(
       line,
       auth.credential,

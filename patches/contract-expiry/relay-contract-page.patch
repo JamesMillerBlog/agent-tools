@@ -1,8 +1,8 @@
 diff --git a/relay/contract-page.js b/relay/contract-page.js
-index 153459a..8a1cf8f 100644
+index 87c3285..496b041 100644
 --- a/relay/contract-page.js
 +++ b/relay/contract-page.js
-@@ -407,7 +407,7 @@ export function createContractApp({
+@@ -408,7 +408,7 @@ export function createContractApp({
          addMeta("Repo", req.repo);
          addMeta("Ticket", req.ticket);
          addMeta("Linear title (unverified link metadata)", req.title || req.ticket);
@@ -11,16 +11,16 @@ index 153459a..8a1cf8f 100644
          addMeta("Contract SHA-256", req.hash, "hash-value");
          summary.append(dl);
          list.append(summary);
-@@ -771,7 +771,7 @@ export function createContractApp({
+@@ -837,7 +837,7 @@ export function createContractApp({
+             clearErrorBox();
              $("out").value = line;
-             $("output").hidden = false;
              $("signed").textContent =
 -                `${request.ticket}: contract ${request.hash}; expires ${request.exp}`;
 +                `${request.ticket}: contract ${request.hash}; valid until contract hash changes`;
-             status(
-                 "Signed. Posting approval to the designated contract ledger…",
-             );
-@@ -834,7 +834,7 @@ export function createContractApp({
+             $("output").hidden = false;
+             $("status").className = "ok";
+             $("status").textContent =
+@@ -937,7 +937,7 @@ export function createContractApp({
                  );
                  renderContract(request);
                  $("exp").textContent =

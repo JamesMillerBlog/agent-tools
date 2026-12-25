@@ -103,13 +103,17 @@ describe.each([['tools'], ['blog']])('grant-valid completed-only (%s)', kind => 
     }
   });
 
-  it('internal error: one completed failure run, original error rethrown, never in_progress', async () => {
+  it(kind === 'tools' ? 'internal error: no writes, original error rethrown, never in_progress' : 'internal error: one completed failure run, original error rethrown, never in_progress', async () => {
     const m = await load(kind);
     const f = fakeApi({ failReviews: true });
     await expect(m.checkPullRequest(f.api, `JamesMillerBlog/${kind === 'tools' ? 'agent-tools' : 'blog'}`, 7, { mode: 'either', now: () => NOW })).rejects.toThrow('boom');
     const w = writes(f.calls);
-    expect(w).toHaveLength(1);
-    expect(w[0].body).toMatchObject({ status: 'completed', conclusion: 'failure' });
+    if (kind === 'tools') {
+      expect(w).toHaveLength(0);
+    } else {
+      expect(w).toHaveLength(1);
+      expect(w[0].body).toMatchObject({ status: 'completed', conclusion: 'failure' });
+    }
     expect(JSON.stringify(f.calls)).not.toMatch(/in_progress/);
   });
 });

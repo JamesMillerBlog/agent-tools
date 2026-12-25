@@ -24,7 +24,10 @@ export async function relayContractGrant(line, credential, store, now) {
       reason: "invalid_contract_approval",
     };
   }
-  if (!verifyContractGrant(line, credential, grant, now).valid) {
+  if (
+    !verifyContractGrant(line, credential, grant, now, { enforceExpiry: true })
+      .valid
+  ) {
     return {
       status: "refused",
       approved: false,
@@ -72,7 +75,7 @@ export async function relayContractGrant(line, credential, store, now) {
           reason: "comment_not_confirmed",
         };
       }
-      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt}; expires ${grant.exp}.\n\n${line}`;
+      const body = `Contract ${grant.ticket}: ${grant.hash}\nApproved by James at ${grant.approvedAt} (valid until contract hash changes; link expires ${grant.exp}).\n\n${line}`;
       const result = await store.post(grant.repo, ledger.issue, body);
       if (!Number.isSafeInteger(result?.id) || result.id < 1) {
         return {

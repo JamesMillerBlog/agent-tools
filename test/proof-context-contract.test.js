@@ -446,20 +446,19 @@ describe("contract proof-context provisioning and end-to-end binding", () => {
       return encodeContractGrant({ ...assertion, ...identity });
     };
 
-    // Expired grant
-    await expect(
-      provisionContractProofContext({
-        id: CONTAINER_ID,
-        repo: REPO,
-        base: BASE,
-        ticket: TICKET,
-        image: IMAGE,
-        now: () => Date.parse(EXP) + 1000,
-        readLinear: async () => fixture.description,
-        authority: baseAuth([{ body: makeGrant() }]),
-        execute: noExec,
-      }),
-    ).rejects.toThrow();
+    // Past-exp grant remains valid for unchanged hash (hash-bound approval)
+    const pastExpResult = await provisionContractProofContext({
+      id: CONTAINER_ID,
+      repo: REPO,
+      base: BASE,
+      ticket: TICKET,
+      image: IMAGE,
+      now: () => Date.parse(EXP) + 1000,
+      readLinear: async () => fixture.description,
+      authority: baseAuth([{ body: makeGrant() }]),
+      execute: async () => ({ stdout: "", stderr: "" }),
+    });
+    expect(pastExpResult).toBeDefined();
 
     // Future grant (approvedAt > now)
     await expect(

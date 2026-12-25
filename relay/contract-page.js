@@ -408,7 +408,7 @@ export function createContractApp({
         addMeta("Repo", req.repo);
         addMeta("Ticket", req.ticket);
         addMeta("Linear title (unverified link metadata)", req.title || req.ticket);
-        addMeta("Expires", req.exp);
+        addMeta("Link expires", req.exp);
         addMeta("Contract SHA-256", req.hash, "hash-value");
         summary.append(dl);
         list.append(summary);
@@ -837,7 +837,7 @@ export function createContractApp({
             clearErrorBox();
             $("out").value = line;
             $("signed").textContent =
-                `${request.ticket}: contract ${request.hash}; expires ${request.exp}`;
+                `${request.ticket}: contract ${request.hash}; valid until contract hash changes`;
             $("output").hidden = false;
             $("status").className = "ok";
             $("status").textContent =
@@ -937,7 +937,7 @@ export function createContractApp({
                 );
                 renderContract(request);
                 $("exp").textContent =
-                    `Contract approval expires ${request.exp}. Editing the Linear block requires approval again.`;
+                    `Approval link expires ${request.exp}. Once signed, approval stays valid until the contract hash changes.`;
             }
             $("sign").hidden = false;
             $("sign").addEventListener("click", sign);

@@ -11,7 +11,7 @@ ungranted PR that turned "waiting for grant" into a red required check (see PR
 ## Contents
 
 - `bin-grant-valid.patch` — admin patch against `bin/grant-valid.mjs` (locked path; apply on `main`, never edit in a worker PR).
-- `test-grant-valid.patch` — companion patch against `test/grant-valid.test.js`; updates the legacy `'API error publishes failure, never success'` assertion to the new behaviour (`expect(writes).toHaveLength(0)`).
+- `test-grant-valid.patch` — companion patch against `test/grant-valid.test.js`; updates the legacy `'API error publishes failure, never success'` assertion to the new behaviour (`expect(writes).toHaveLength(0)`). Note: after landing `bin-grant-valid.patch`, the `tools` case of `'internal error: one completed failure run, original error rethrown, never in_progress'` in `test/mergefix-grant-valid.test.js` also asserts the legacy `api_error` failure write and should be updated when landing on `main`.
 - `test/grant-api-error.test.js` (already in the repo via this PR, not a patch) — the planner-written suite (REQ-GVAPI-1..4, 17 tests). It tests the live file once the admin patch has landed, and until then applies `bin-grant-valid.patch` to a temp copy.
 
 ## What `bin-grant-valid.patch` changes
@@ -26,10 +26,17 @@ ungranted PR that turned "waiting for grant" into a red required check (see PR
    `in_progress` retirement), `main()`, and every real invalid-state failure path
    (expired, revoked, pr_changed, ambiguous_head, files_truncated,
    credential_unavailable, contract_gate_failed, ...).
-2. **No other behaviour change.** The fail-closed file-truncation check in
-   `checkPullRequest()` (`pr.changed_files > files.length ||
-   pr.changed_files >= MAX_PR_FILES`) is **intact**, asserted by the planner
-   suite (REQ-GVAPI-2) including a short-list-still-fails-closed test.
+2. **Preserves `tryContractAsGrant` and other `main` paths.** The opt-in
+   contract-as-grant evaluation (`if (!result.valid) { ... tryContractAsGrant(...) }`)
+   and all other `main` changes stay exact.
+3. **Minimal fail-closed `files_truncated` check.** Commit `28f1091` reverted
+   exception grants on `main` and also removed the `/pulls/${number}/files`
+   fetch and `files_truncated` guard (`pr.changed_files > files.length ||
+   pr.changed_files >= MAX_PR_FILES`) from `checkPullRequest()`. This patch
+   restores only that minimal fail-closed truncation guard (no exception grant
+   code is reintroduced) so `checkPullRequest()` remains fail-closed on
+   truncated file lists and the pinned planner suite (REQ-GVAPI-1/2) passes
+   unchanged.
 
 ## How Patricia lands it (order matters)
 

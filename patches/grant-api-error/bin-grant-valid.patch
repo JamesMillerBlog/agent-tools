@@ -1,8 +1,8 @@
 diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
-index 38f0c3d..60bd6af 100644
+index ca0e2e9..52513ea 100644
 --- a/bin/grant-valid.mjs
 +++ b/bin/grant-valid.mjs
-@@ -688,88 +688,84 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
+@@ -643,77 +643,87 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
    };
  
    let result;
@@ -33,7 +33,30 @@ index 38f0c3d..60bd6af 100644
 -          comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
 -          const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
 -          result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now(), { commentsTruncated });
+-          if (!result.valid) {
+-            const cgRes = await tryContractAsGrant(
+-              api,
+-              repo,
+-              root,
+-              pr,
+-              number,
+-              head,
+-              () => Promise.resolve(loaded),
+-              now(),
+-            );
+-            if (cgRes.optedIn) {
+-              result = cgRes;
+-            }
+-          }
 -        }
+-      }
+-      if (result.valid) {
+-        // Enrolled PR contract-gate enforcement (REQ-GVC-1) pinned to Actions app 15368.
+-        const enrollment = classifyEnrollment(pr);
+-        if (enrollment.enrolled) {
+-          const cg = await checkContractGateEnrolled(api, root, head);
+-          if (!cg.ok) {
+-            result = { valid: false, state: 'invalid', code: 'contract_gate_failed', reason: cg.reason };
 +  // Transient API errors must propagate without publishing a check run:
 +  // ungranted PRs stay pending, existing runs are untouched, and the sweep
 +  // exits non-zero so the job visibly fails and is retried.
@@ -63,33 +86,29 @@ index 38f0c3d..60bd6af 100644
 +        comments = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
 +        const commentsTruncated = comments.length >= MAX_COMMENT_PAGES * 100;
 +        result = evaluatePasskeyGrant(pr, comments, loaded.credential, repo, now(), { commentsTruncated });
++        if (!result.valid) {
++          const cgRes = await tryContractAsGrant(
++            api,
++            repo,
++            root,
++            pr,
++            number,
++            head,
++            () => Promise.resolve(loaded),
++            now(),
++          );
++          if (cgRes.optedIn) {
++            result = cgRes;
+           }
+         }
        }
--      if (result.valid) {
--        // Exception-set enforcement (REQ-GV-11 / REQ-GVX-1) with fail-closed 3000-file truncation check.
--        const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
--        const filesTruncated = files.length >= MAX_PR_FILES
--          || (Number.isInteger(pr.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES));
--        if (filesTruncated) {
--          result = {
--            valid: false,
--            state: 'invalid',
--            code: 'files_truncated',
--            reason: 'PR changed-file list truncated or exceeds 3000-file API cap; failing closed',
--          };
--        } else {
--          const excPaths = touchedExceptionPaths(files);
--          if (excPaths.length > 0) {
--            loaded ??= await credentialLoader(api, repo);
--            if (!loaded.credential) {
--              result = { valid: false, state: 'invalid', code: 'exception_grant_missing', reason: loaded.reason };
--            } else {
--              comments ??= await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
--              const excVerdict = evaluateExceptionGrant(pr, comments, loaded.credential, repo, excPaths, now());
--              if (!excVerdict.valid) result = excVerdict;
--            }
+-      // Check runs attach to a SHA, not a PR: fail closed if multiple open PRs share this head.
+-      const open = await paginated(api, `${root}/pulls?state=open`);
+-      if (open.filter(item => item.head?.sha === head).length > 1) {
+-        result = { valid: false, state: 'invalid', code: 'ambiguous_head', reason: 'Multiple open PRs share this head SHA; grant is ambiguous' };
 +    }
 +    if (result.valid) {
-+      // Exception-set enforcement (REQ-GV-11 / REQ-GVX-1) with fail-closed 3000-file truncation check.
++      // Fail-closed 3000-file truncation check.
 +      const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
 +      const filesTruncated = files.length >= MAX_PR_FILES
 +        || (Number.isInteger(pr.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES));
@@ -100,27 +119,12 @@ index 38f0c3d..60bd6af 100644
 +          code: 'files_truncated',
 +          reason: 'PR changed-file list truncated or exceeds 3000-file API cap; failing closed',
 +        };
-+      } else {
-+        const excPaths = touchedExceptionPaths(files);
-+        if (excPaths.length > 0) {
-+          loaded ??= await credentialLoader(api, repo);
-+          if (!loaded.credential) {
-+            result = { valid: false, state: 'invalid', code: 'exception_grant_missing', reason: loaded.reason };
-+          } else {
-+            comments ??= await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
-+            const excVerdict = evaluateExceptionGrant(pr, comments, loaded.credential, repo, excPaths, now());
-+            if (!excVerdict.valid) result = excVerdict;
-           }
-         }
        }
--      if (result.valid) {
--        // Enrolled PR contract-gate enforcement (REQ-GVC-1) pinned to Actions app 15368.
--        const enrollment = classifyEnrollment(pr);
--        if (enrollment.enrolled) {
--          const cg = await checkContractGateEnrolled(api, root, head);
--          if (!cg.ok) {
--            result = { valid: false, state: 'invalid', code: 'contract_gate_failed', reason: cg.reason };
--          }
+-      const current = await api(`${root}/pulls/${number}`);
+-      if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
+-        result = { valid: false, state: 'invalid', code: 'pr_changed', reason: 'PR changed during grant validation' };
+-      } else if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
+-        result = { valid: false, state: 'invalid', code: 'pr_changed', reason: 'PR changed-file count changed during grant validation' };
 +    }
 +    if (result.valid) {
 +      // Enrolled PR contract-gate enforcement (REQ-GVC-1) pinned to Actions app 15368.
@@ -129,19 +133,8 @@ index 38f0c3d..60bd6af 100644
 +        const cg = await checkContractGateEnrolled(api, root, head);
 +        if (!cg.ok) {
 +          result = { valid: false, state: 'invalid', code: 'contract_gate_failed', reason: cg.reason };
-         }
++        }
        }
--      // Check runs attach to a SHA, not a PR: fail closed if multiple open PRs share this head.
--      const open = await paginated(api, `${root}/pulls?state=open`);
--      if (open.filter(item => item.head?.sha === head).length > 1) {
--        result = { valid: false, state: 'invalid', code: 'ambiguous_head', reason: 'Multiple open PRs share this head SHA; grant is ambiguous' };
--      }
--      const current = await api(`${root}/pulls/${number}`);
--      if (current.head?.sha !== head || current.state !== 'open' || current.base?.ref !== 'main') {
--        result = { valid: false, state: 'invalid', code: 'pr_changed', reason: 'PR changed during grant validation' };
--      } else if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
--        result = { valid: false, state: 'invalid', code: 'pr_changed', reason: 'PR changed-file count changed during grant validation' };
--      }
      }
 -  } catch (error) {
 -    try {

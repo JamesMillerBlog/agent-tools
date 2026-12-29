@@ -4,10 +4,12 @@
 // Merges ONLY when GraphQL says mergeStateStatus CLEAN, pinned to the head sha seen, AND live grant and contract-gate checks pass.
 // Never admin/bypass/force. Exit 0 merged, 1 blocked or failed (reasons on stderr), 2 usage.
 import { execFile } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { verifyGrant } from '../src/lib/grant.js';
+import { createContainerMergeTransport, mergePullRequestViaGraphQL } from '../src/lib/container-merge.js';
+import { readAppToken } from '../src/lib/github.js';
 import { extractGrantLines } from '../src/lib/grant-comment.js';
 import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../src/lib/contract-binding.js';
 import { approvedContractForTicket } from '../src/lib/contract-grant.js';
@@ -30,7 +32,7 @@ const GREEN = new Set(['SUCCESS', 'SKIPPED', 'NEUTRAL']);
 const FORBIDDEN = /(^|[\s=_-])(admin|bypass|force)/i;
 
 const QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
-number state isDraft body mergeable mergeStateStatus changedFiles headRefOid headRefName baseRefName baseRefOid mergeCommit{oid}
+id number state isDraft body mergeable mergeStateStatus changedFiles headRefOid headRefName baseRefName baseRefOid mergeCommit{oid}
 author{login __typename} headRepository{nameWithOwner} baseRepository{nameWithOwner}
 commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){nodes{
 __typename
@@ -383,11 +385,15 @@ export async function main(argv, deps = {}) {
   const out = deps.out ?? (s => process.stdout.write(`${s}\n`));
   const err = deps.err ?? (s => process.stderr.write(`${s}\n`));
   const log = s => err(`merge-pr: ${s}`);
-  const args = parseArgs(argv, deps.env ?? process.env);
+  const env = deps.env ?? process.env;
+  const args = parseArgs(argv, env);
   if (args.error) { err(`merge-pr: ${args.error}\n${USAGE}`); return 2; }
   const { repo, pr: number, timeout, interval } = args;
   const [owner, name] = repo.split('/');
-  const gh = guarded(deps.gh ?? realGh(deps.env ?? process.env));
+  const containerMode = Boolean(deps.containerMode ?? (!deps.gh && existsSync('/run/sdlc/token')));
+  const readToken = deps.readToken ?? readAppToken;
+  const fetchImpl = deps.fetchImpl;
+  const gh = guarded(deps.gh ?? (containerMode ? createContainerMergeTransport({ readToken, fetchImpl }) : realGh(env)));
   const now = deps.now ?? (() => Date.now());
   const sleep = deps.sleep ?? (s => sleepMs(s * 1000));
 
@@ -417,14 +423,33 @@ export async function main(argv, deps = {}) {
     try { moved = String(JSON.parse(c.stdout).length); } catch { /* best effort */ }
     log(`freshness: last grant-valid success ${t} (${age}s ago); main commits since then: ${moved}`);
   }
-  async function ruleSuiteNote() {
-    const r = await gh(['api', `repos/${repo}/rulesets/rule-suites?ref=refs%2Fheads%2Fmain&per_page=5`]);
-    try {
-      const s = JSON.parse(r.stdout)[0]; if (!s) return null;
-      const d = await gh(['api', `repos/${repo}/rulesets/rule-suites/${s.id}`]);
-      const detail = JSON.parse(d.stdout);
-      return { result: detail.result, text: (detail.rule_evaluations ?? []).filter(e => e.result !== 'pass').map(e => `${e.rule_type}: ${e.result}${e.details ? ` - ${e.details}` : ''}`).join('; ') };
-    } catch { return null; }
+  async function ruleSuiteNote(expectedMergeSha = null) {
+    if (!expectedMergeSha) {
+      const r = await gh(['api', `repos/${repo}/rulesets/rule-suites?ref=refs%2Fheads%2Fmain&per_page=5`]);
+      try {
+        const s = JSON.parse(r.stdout)[0]; if (!s) return null;
+        const d = await gh(['api', `repos/${repo}/rulesets/rule-suites/${s.id}`]);
+        const detail = JSON.parse(d.stdout);
+        return { result: detail.result, text: (detail.rule_evaluations ?? []).filter(e => e.result !== 'pass').map(e => `${e.rule_type}: ${e.result}${e.details ? ` - ${e.details}` : ''}`).join('; ') };
+      } catch { return null; }
+    }
+    const maxAttempts = 5;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const r = await gh(['api', `repos/${repo}/rulesets/rule-suites?ref=refs%2Fheads%2Fmain&per_page=10`]);
+        const list = JSON.parse(r.stdout);
+        const match = Array.isArray(list) ? list.find(s => s?.after_sha === expectedMergeSha) : null;
+        if (match?.id) {
+          const d = await gh(['api', `repos/${repo}/rulesets/rule-suites/${match.id}`]);
+          const detail = JSON.parse(d.stdout);
+          if (detail?.after_sha === expectedMergeSha) {
+            return { result: detail.result, text: (detail.rule_evaluations ?? []).filter(e => e.result !== 'pass').map(e => `${e.rule_type}: ${e.result}${e.details ? ` - ${e.details}` : ''}`).join('; ') };
+          }
+        }
+      } catch { /* retry until bounded attempts exhausted */ }
+      if (attempt < maxAttempts - 1) await sleep(1);
+    }
+    return null;
   }
   async function blocked(pr, checks, extra = []) {
     for (const l of [...extra, ...blockingReasons(pr, checks, await required())]) err(`merge-pr: BLOCKED: ${l}`);
@@ -441,6 +466,15 @@ export async function main(argv, deps = {}) {
     if (pr.isDraft) { err('merge-pr: BLOCKED: PR is a draft'); return 1; }
     const problems = bodyProblems(pr.body);
     if (problems.length) { for (const p of problems) err(`merge-pr: BLOCKED: ${p}`); return 1; }
+    if (containerMode && pr.headRepository?.nameWithOwner !== pr.baseRepository?.nameWithOwner) {
+      err('merge-pr: BLOCKED: fork PR is not eligible for container merge');
+      return 1;
+    }
+    const sessionBranch = env.SDLC_SESSION_PR_BRANCH;
+    if (sessionBranch && pr.headRefName === sessionBranch) {
+      err(`merge-pr: BLOCKED: refusing to self-merge session branch ${sessionBranch}`);
+      return 1;
+    }
 
     const doMerge = async cur => {
       if (cur.headRefOid !== head) { err('merge-pr: BLOCKED: head changed, aborting'); return 1; }
@@ -457,13 +491,54 @@ export async function main(argv, deps = {}) {
       if (!cg.ok) return await blocked(cur, summarize(cur), [`contract-gate: ${cg.why}`]);
       await logFreshness(head, runsNow);
       log(`base at merge ${String(cur.baseRefOid).slice(0, 7)} (read at start ${String(pr.baseRefOid).slice(0, 7)})`);
-      const m = await gh(['pr', 'merge', String(number), '-R', repo, '--squash', '--match-head-commit', head]);
-      if (m.code !== 0) { err(`merge-pr: merge refused by GitHub: ${m.stderr.trim().split('\n')[0] || `gh exit ${m.code}`}`); return 1; }
+      let mergeCommitOid = null;
+      if (containerMode) {
+        if (cur.headRepository?.nameWithOwner !== cur.baseRepository?.nameWithOwner) {
+          err('merge-pr: BLOCKED: fork PR is not eligible for container merge');
+          return 1;
+        }
+        if (!cur.id) {
+          err('merge-pr: BLOCKED: PR node id missing for GraphQL mergePullRequest');
+          return 1;
+        }
+        try {
+          const mergeResult = await mergePullRequestViaGraphQL({
+            pullRequestId: cur.id,
+            expectedHeadOid: head,
+            mergeMethod: 'SQUASH',
+            readToken,
+            fetchImpl,
+          });
+          mergeCommitOid = mergeResult?.mergeCommitOid ?? null;
+        } catch (mergeErr) {
+          err(`merge-pr: merge refused by GitHub: ${mergeErr instanceof Error ? mergeErr.message : String(mergeErr)}`);
+          return 1;
+        }
+      } else {
+        const m = await gh(['pr', 'merge', String(number), '-R', repo, '--squash', '--match-head-commit', head]);
+        if (m.code !== 0) { err(`merge-pr: merge refused by GitHub: ${m.stderr.trim().split('\n')[0] || `gh exit ${m.code}`}`); return 1; }
+      }
       const after = await read();
       if (after.state !== 'MERGED') { err(`merge-pr: merge call returned but PR is ${after.state}`); return 1; }
-      out(`merged ${repo}#${number} @ ${head.slice(0, 7)} -> ${after.mergeCommit?.oid ?? 'unknown'}`);
-      const note = await ruleSuiteNote();
-      if (note?.result === 'bypass') err(`merge-pr: WARNING: GitHub recorded a rule bypass for the newest evaluation on main (${note.text})`);
+      const expectedMergeSha = mergeCommitOid ?? after.mergeCommit?.oid ?? null;
+      out(`merged ${repo}#${number} @ ${head.slice(0, 7)} -> ${expectedMergeSha ?? 'unknown'}`);
+      const note = containerMode
+        ? (expectedMergeSha ? await ruleSuiteNote(expectedMergeSha) : null)
+        : await ruleSuiteNote();
+      if (note) {
+        out(`rule-suite: ${note.result}`);
+        if (note.result === 'bypass') {
+          err(`merge-pr: ERROR: GitHub recorded a rule bypass for the newest evaluation on main (${note.text})`);
+          return 1;
+        }
+        if (containerMode && note.result !== 'pass') {
+          err(`merge-pr: ERROR: post-merge rule-suite result is ${note.result} (expected pass)`);
+          return 1;
+        }
+      } else if (containerMode) {
+        err(`merge-pr: ERROR: no matching rule-suite evaluation found for merge commit ${expectedMergeSha ?? 'unknown'}`);
+        return 1;
+      }
       return 0;
     };
 
@@ -484,6 +559,7 @@ export async function main(argv, deps = {}) {
     const checks0 = summarize(pr);
     const names = new Set([...checks0.filter(c => c.required).map(c => c.name), ...await required()]);
     const others = [...names].filter(n => n !== CONTEXT && !checks0.some(c => c.name === n && c.green));
+    if (containerMode) return await blocked(pr, checks0, others.map(n => `required context ${n} is not green on this head`));
     if (pr.mergeStateStatus !== 'BLOCKED' || others.length) return await blocked(pr, checks0, others.map(n => `required context ${n} is not green on this head`));
     let g = await verifiedGrantExists({ gh, repo, pr: number, head, now: new Date(now()) });
     if (!g.ok) {

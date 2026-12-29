@@ -20,6 +20,42 @@ case "${1-} ${2-}" in
   'run list'|'run view'|'run watch'|'run download'|\
   'release list'|'release view'|'release download'|\
   'auth status'|'search repos'|'search issues'|'search prs'|'search code'|'search commits') ;;
+  'api graphql')
+    # Allow pure read-only GraphQL query documents only; refuse mutations,
+    # subscriptions, --input, and method overrides.
+    shift
+    shift
+    query_val=''
+    prev=''
+    for arg do
+      if [ "$prev" = '-f' ] || [ "$prev" = '--raw-field' ] || [ "$prev" = '-F' ] || [ "$prev" = '--field' ]; then
+        case "$arg" in
+          query=*) query_val="${arg#query=}" ;;
+        esac
+        prev=''
+        continue
+      fi
+      case "$arg" in
+        --input*|-X*|--method*) refuse ;;
+        -f|--raw-field|-F|--field) prev="$arg" ;;
+        -fquery=*) query_val="${arg#-fquery=}" ;;
+        -Fquery=*) query_val="${arg#-Fquery=}" ;;
+        -f*|-F*) ;;
+      esac
+    done
+    [ -n "$prev" ] && refuse
+    [ -n "$query_val" ] || refuse
+    # Strip leading whitespace and check query keyword; refuse mutation/subscription.
+    stripped=$(printf '%s' "$query_val" | sed 's/^[[:space:]]*//')
+    case "$stripped" in
+      query\ *|query\(*|query\{*|query) ;;
+      *) refuse ;;
+    esac
+    if printf '%s' "$stripped" | grep -Eiq '(^|[^A-Za-z0-9_])(mutation|subscription)([^A-Za-z0-9_]|$)'; then
+      refuse
+    fi
+    exec /usr/local/lib/gh/gh api graphql "$@"
+    ;;
   'api '*)
     # gh api defaults to POST when fields are present; disallow fields/input
     # and accept only an explicit GET method. Do not accept GraphQL mutations.

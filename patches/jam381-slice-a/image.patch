@@ -1,0 +1,67 @@
+diff --git a/image/Dockerfile b/image/Dockerfile
+index db91bde..78b2fed 100644
+--- a/image/Dockerfile
++++ b/image/Dockerfile
+@@ -23,6 +23,10 @@ WORKDIR /opt/agent-tools
+ COPY package.json package-lock.json image.lock ./
+ COPY bin/ ./bin/
+ COPY src/ ./src/
++
++# Pinned, checksum-verified Antigravity CLI (agy 1.6.4) + fail-closed tmpfs wrapper.
++COPY image/install-antigravity.mjs /tmp/install-antigravity.mjs
++RUN node /tmp/install-antigravity.mjs && rm -f /tmp/install-antigravity.mjs
+ COPY templates/ ./templates/
+ COPY rules/ ./rules/
+ RUN npm link --ignore-scripts --omit=dev \
+@@ -33,6 +37,7 @@ ENV PATH="/opt/agent-tools/node_modules/.bin:${PATH}"
+ 
+ COPY --chmod=755 image/gh-shim /usr/local/bin/gh
+ COPY image/egress-allow /etc/sdlc/egress-allow
++COPY image/egress-allow-antigravity /etc/sdlc/egress-allow-antigravity
+ COPY --chmod=755 recipes/mac-docker/entrypoint.sh /usr/local/bin/sdlc-entrypoint
+ RUN useradd --create-home --shell /bin/bash agent \
+   && passwd -d agent \
+diff --git a/image/egress-allow-antigravity b/image/egress-allow-antigravity
+new file mode 100644
+index 0000000..ef536db
+--- /dev/null
++++ b/image/egress-allow-antigravity
+@@ -0,0 +1,6 @@
++# Hosts the Antigravity worker may reach on TCP 443 (resolved at container start).
++# Archive download happens at image build time on the host only.
++github.com
++api.github.com
++cloudcode-pa.googleapis.com
++oauth2.googleapis.com
+diff --git a/image/install-antigravity.mjs b/image/install-antigravity.mjs
+new file mode 100644
+index 0000000..f767b7e
+--- /dev/null
++++ b/image/install-antigravity.mjs
+@@ -0,0 +1,12 @@
++// @ts-check
++// Installs the pinned Antigravity CLI binary into /usr/local/libexec/agy
++// and writes the fail-closed tmpfs credential wrapper to /usr/local/bin/agy.
++import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
++import { installAntigravity } from "/opt/agent-tools/src/lib/antigravity-install.js";
++import { renderAntigravityWrapper } from "/opt/agent-tools/src/lib/antigravity-provider.js";
++
++await installAntigravity({ destDir: "/usr/local/libexec", arch: process.arch });
++mkdirSync("/usr/local/bin", { recursive: true });
++writeFileSync("/usr/local/bin/agy", renderAntigravityWrapper("/usr/local/libexec/agy"), { mode: 0o600 });
++chmodSync("/usr/local/bin/agy", 0o755);
++console.log(`installed antigravity (${process.arch}) wrapper to /usr/local/bin/agy`);
+diff --git a/image/test-image.sh b/image/test-image.sh
+index e755b9c..15116df 100755
+--- a/image/test-image.sh
++++ b/image/test-image.sh
+@@ -89,3 +89,9 @@ docker exec "$container" /usr/sbin/sshd -T | grep -E '^(passwordauthentication|p
+ docker inspect "$container" --format '{{json .Mounts}}'
+ test "$(docker inspect "$container" --format '{{len .Mounts}}')" -eq 0
+ printf '%s\n' 'PASS: key-only SSH runs as agent; /work writable; mounts=[]'
++
++docker run --rm --network=none --user agent "$image" sh -ec '
++  test -x /usr/local/bin/agy
++  /usr/local/libexec/agy --version 2>&1 | grep -q "1.6.4"
++'
++printf '%s\n' 'PASS: agy --version reported 1.6.4 offline'

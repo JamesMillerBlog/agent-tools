@@ -24,7 +24,16 @@ EGRESS_MARKER=/run/sdlc-egress-enforced
 EGRESS_IPS=/run/sdlc-egress-ips
 # Allowlisted hosts -> IPv4 addresses, one per line. Unresolvable hosts skipped.
 egress_ips() {
-  hosts=$(sed -e 's/#.*//' /etc/sdlc/egress-allow | tr -s ' \t\n,' ' ')
+  case "${SDLC_EGRESS_BASE:-/etc/sdlc/egress-allow}" in
+    /etc/sdlc/egress-allow|/etc/sdlc/egress-allow-antigravity)
+      egress_base="${SDLC_EGRESS_BASE:-/etc/sdlc/egress-allow}"
+      ;;
+    *)
+      printf '%s\n' "unsupported SDLC_EGRESS_BASE: ${SDLC_EGRESS_BASE:-}" >&2
+      return 1
+      ;;
+  esac
+  hosts=$(sed -e 's/#.*//' "$egress_base" | tr -s ' \t\n,' ' ')
   for host in $hosts ${SDLC_EGRESS_ALLOW_HOSTS:-}; do
     case "$host" in *[!A-Za-z0-9.-]*) continue ;; esac
     getent ahostsv4 "$host" | awk '{print $1}'

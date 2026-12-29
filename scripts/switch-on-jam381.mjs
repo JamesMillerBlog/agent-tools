@@ -89,8 +89,19 @@ export async function runSwitchOn({
     };
   }
 
+  let repoRoot = cwd;
   try {
-    execFileSync("git", ["apply", "--check", resolvedPatch], { cwd, encoding: "utf8" });
+    repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
+  } catch (err) {
+    return {
+      ok: false,
+      code: "GIT_ROOT_FAILED",
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  try {
+    execFileSync("git", ["apply", "--check", resolvedPatch], { cwd: repoRoot, encoding: "utf8" });
   } catch (err) {
     return {
       ok: false,
@@ -100,7 +111,7 @@ export async function runSwitchOn({
   }
 
   try {
-    execFileSync("git", ["apply", resolvedPatch], { cwd, encoding: "utf8" });
+    execFileSync("git", ["apply", resolvedPatch], { cwd: repoRoot, encoding: "utf8" });
   } catch (err) {
     return {
       ok: false,

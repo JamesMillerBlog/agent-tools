@@ -164,9 +164,39 @@ export async function installAntigravity({ destDir, arch, targets = TARGETS, fet
     throw new Error(`Unsupported archive format for arch ${arch}: ${String(target.format)}`);
   }
 
-  const res = await fetchImpl(target.url, { redirect: "follow" });
-  if (!res || !res.ok) {
-    throw new Error(`HTTP download failed with status ${res ? res.status : "unknown"}`);
+  const maxRedirects = 5;
+  let currentUrl = target.url;
+  let res;
+  for (let redirects = 0; ; redirects++) {
+    res = await fetchImpl(currentUrl, { redirect: "manual" });
+    if (!res) {
+      throw new Error("HTTP download failed with status unknown");
+    }
+    if (res.status >= 300 && res.status < 400) {
+      if (redirects >= maxRedirects) {
+        throw new Error(`Too many redirects (max ${maxRedirects})`);
+      }
+      const location =
+        res.headers && typeof res.headers.get === "function" ? res.headers.get("location") : undefined;
+      if (!location) {
+        throw new Error(`HTTP redirect ${res.status} missing Location header`);
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        throw new Error(`Invalid redirect Location URL: ${location}`);
+      }
+      if (nextUrl.protocol !== "https:") {
+        throw new Error(`Refusing non-HTTPS redirect URL: ${nextUrl.toString()}`);
+      }
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+    break;
+  }
+  if (!res.ok) {
+    throw new Error(`HTTP download failed with status ${res.status}`);
   }
   const archive = Buffer.from(await res.arrayBuffer());
 

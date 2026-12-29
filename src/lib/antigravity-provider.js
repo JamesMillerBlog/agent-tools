@@ -6,7 +6,7 @@ export const ANTIGRAVITY_TMPFS_MOUNT =
 export const ANTIGRAVITY_BOOTSTRAP_WRITE = [
   "set -eu",
   "mountpoint=/run/sdlc/antigravity",
-  'fstype=$(awk -v p="$mountpoint" \'$5 == p { print $9 }\' /proc/self/mountinfo 2>/dev/null || true)',
+  'fstype=$(awk -v p="$mountpoint" \'{ idx = index($0, " - "); if (idx == 0) next; split(substr($0, 1, idx - 1), pre, " "); split(substr($0, idx + 3), post, " "); mp = pre[5]; fs = post[1]; if (mp == p || (mp == "/" && substr(p, 1, 1) == "/") || (length(mp) < length(p) && substr(p, 1, length(mp) + 1) == mp "/")) { if (length(mp) >= best_len) { best_len = length(mp); best_fs = fs } } } END { print best_fs }\' /proc/self/mountinfo 2>/dev/null || true)',
   'if [ "$fstype" != "tmpfs" ]; then',
   '  printf \'%s\\n\' "antigravity credential dir must be a tmpfs mount" >&2',
   "  exit 1",

@@ -55,13 +55,14 @@ diff --git a/image/test-image.sh b/image/test-image.sh
 index e755b9c..15116df 100755
 --- a/image/test-image.sh
 +++ b/image/test-image.sh
-@@ -89,3 +89,9 @@ docker exec "$container" /usr/sbin/sshd -T | grep -E '^(passwordauthentication|p
+@@ -89,3 +89,10 @@ docker exec "$container" /usr/sbin/sshd -T | grep -E '^(passwordauthentication|p
  docker inspect "$container" --format '{{json .Mounts}}'
  test "$(docker inspect "$container" --format '{{len .Mounts}}')" -eq 0
  printf '%s\n' 'PASS: key-only SSH runs as agent; /work writable; mounts=[]'
 +
 +docker run --rm --network=none --user agent "$image" sh -ec '
 +  test -x /usr/local/bin/agy
-+  /usr/local/libexec/agy --version 2>&1 | grep -q "1.6.4"
++  out=$(/usr/local/libexec/agy --version 2>&1)
++  printf "%s\n" "$out" | grep -q "1.6.4"
 +'
 +printf '%s\n' 'PASS: agy --version reported 1.6.4 offline'

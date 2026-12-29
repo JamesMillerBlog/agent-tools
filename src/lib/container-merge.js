@@ -28,14 +28,67 @@ const ALLOWED_REST_PATTERNS = [
 ];
 
 /**
- * Strip GraphQL comments and string literals before checking operation keywords.
+ * Strip GraphQL comments and string literals using a state-aware scanner so
+ * quotes inside comments cannot swallow later operations and comments end at
+ * both CR and LF. Returns null if a string or block string is unterminated.
  * @param {string} doc
+ * @returns {string | null}
  */
 function stripGraphQLCommentsAndStrings(doc) {
-  return doc
-    .replace(/"""[\s\S]*?"""/g, '""')
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/#[^\n]*/g, '');
+  let out = '';
+  let i = 0;
+  const len = doc.length;
+
+  while (i < len) {
+    const ch = doc[i];
+    if (ch === '#') {
+      // GraphQL comment runs until CR or LF.
+      while (i < len && doc[i] !== '\n' && doc[i] !== '\r') i++;
+      out += ' ';
+    } else if (ch === '"' && doc[i + 1] === '"' && doc[i + 2] === '"') {
+      // GraphQL block string literal.
+      i += 3;
+      let closed = false;
+      while (i < len) {
+        if (doc[i] === '\\' && doc[i + 1] === '"' && doc[i + 2] === '"' && doc[i + 3] === '"') {
+          i += 4;
+        } else if (doc[i] === '"' && doc[i + 1] === '"' && doc[i + 2] === '"') {
+          i += 3;
+          closed = true;
+          break;
+        } else {
+          i++;
+        }
+      }
+      if (!closed) return null;
+      out += '""';
+    } else if (ch === '"') {
+      // GraphQL single-line string literal.
+      i++;
+      let closed = false;
+      while (i < len) {
+        const sc = doc[i];
+        if (sc === '\\') {
+          i += 2;
+        } else if (sc === '"') {
+          i++;
+          closed = true;
+          break;
+        } else if (sc === '\n' || sc === '\r') {
+          break;
+        } else {
+          i++;
+        }
+      }
+      if (!closed) return null;
+      out += '""';
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+
+  return out;
 }
 
 /**
@@ -46,6 +99,7 @@ function stripGraphQLCommentsAndStrings(doc) {
 export function isPureGraphQLQuery(doc) {
   if (typeof doc !== 'string' || !doc.trim()) return false;
   const stripped = stripGraphQLCommentsAndStrings(doc);
+  if (stripped === null) return false;
   if (!/^\s*query\b/.test(stripped)) return false;
   if (/\b(mutation|subscription)\b/i.test(stripped)) return false;
   return true;

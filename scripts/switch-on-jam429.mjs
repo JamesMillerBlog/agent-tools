@@ -6,10 +6,162 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_PATCH_REL = 'patches/jam429-container-merge/container-merge.patch';
+const SHA256_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * Decode a Git C-style quoted path (e.g. "docs/foo bar.md" or "docs/\303\251.md").
+ * @param {string} token
+ */
+function unquoteGitPath(token) {
+  if (!token.startsWith('"') || !token.endsWith('"') || token.length < 2) {
+    return token;
+  }
+  const inner = token.slice(1, -1);
+  /** @type {number[]} */
+  const bytes = [];
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch !== '\\') {
+      bytes.push(...Buffer.from(ch, 'utf8'));
+      continue;
+    }
+    const next = inner[++i];
+    if (next === undefined) break;
+    if (next >= '0' && next <= '7') {
+      let oct = next;
+      while (oct.length < 3 && i + 1 < inner.length && inner[i + 1] >= '0' && inner[i + 1] <= '7') {
+        oct += inner[++i];
+      }
+      bytes.push(parseInt(oct, 8) & 0xff);
+    } else if (next === 'n') bytes.push(0x0a);
+    else if (next === 'r') bytes.push(0x0d);
+    else if (next === 't') bytes.push(0x09);
+    else if (next === 'b') bytes.push(0x08);
+    else if (next === 'f') bytes.push(0x0c);
+    else if (next === 'a') bytes.push(0x07);
+    else if (next === 'v') bytes.push(0x0b);
+    else if (next === '\\') bytes.push(0x5c);
+    else if (next === '"') bytes.push(0x22);
+    else bytes.push(...Buffer.from(next, 'utf8'));
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/**
+ * Read a single Git path token starting at startIdx, respecting C-style quotes.
+ * @param {string} str
+ * @param {number} startIdx
+ * @returns {{ value: string, nextIdx: number } | null}
+ */
+function readGitPathToken(str, startIdx) {
+  let i = startIdx;
+  while (i < str.length && (str[i] === ' ' || str[i] === '\t')) i++;
+  if (i >= str.length) return null;
+  if (str[i] === '"') {
+    const begin = i++;
+    while (i < str.length) {
+      if (str[i] === '\\') {
+        i += 2;
+      } else if (str[i] === '"') {
+        i++;
+        return { value: unquoteGitPath(str.slice(begin, i)), nextIdx: i };
+      } else {
+        i++;
+      }
+    }
+    return { value: unquoteGitPath(str.slice(begin)), nextIdx: str.length };
+  }
+  const begin = i;
+  while (i < str.length && str[i] !== ' ' && str[i] !== '\t') i++;
+  return { value: str.slice(begin, i), nextIdx: i };
+}
+
+/**
+ * Normalize a patch path by stripping leading a/ or b/ prefixes and normalizing segments.
+ * Returns null for /dev/null or empty paths.
+ * @param {string} raw
+ */
+function normalizePatchPath(raw) {
+  const unquoted = unquoteGitPath(raw.trim());
+  if (!unquoted || unquoted === '/dev/null') return null;
+  let p = unquoted;
+  if (p.startsWith('a/') || p.startsWith('b/')) {
+    p = p.slice(2);
+  }
+  p = posix.normalize(p.replace(/^\/+/, ''));
+  return p || null;
+}
+
+/**
+ * Returns true if a normalized path targets docs/.
+ * @param {string | null} p
+ */
+function isDocsPath(p) {
+  if (!p) return false;
+  return p === 'docs' || p.startsWith('docs/');
+}
+
+/**
+ * Extract source and destination paths from a git/unified patch.
+ * Handles diff --git, quoted headers, rename/copy from/to, and ---/+++ lines.
+ * @param {string} patchText
+ * @returns {string[]}
+ */
+function extractPatchPaths(patchText) {
+  /** @type {string[]} */
+  const paths = [];
+  const lines = patchText.split(/\r?\n/);
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      const rest = line.slice('diff --git '.length);
+      const first = readGitPathToken(rest, 0);
+      if (first) {
+        paths.push(first.value);
+        const second = readGitPathToken(rest, first.nextIdx);
+        if (second) paths.push(second.value);
+      }
+      // Also handle unquoted paths containing spaces (e.g. a/dir name/f b/docs/g).
+      if (!rest.startsWith('"')) {
+        const sepIdx = rest.indexOf(' b/');
+        if (sepIdx !== -1) {
+          paths.push(rest.slice(0, sepIdx));
+          paths.push(rest.slice(sepIdx + 1));
+        }
+      }
+    } else if (
+      line.startsWith('rename from ') ||
+      line.startsWith('rename to ') ||
+      line.startsWith('copy from ') ||
+      line.startsWith('copy to ')
+    ) {
+      const value = line.slice(line.indexOf(' ', line.indexOf(' ') + 1) + 1).trim();
+      if (value) paths.push(unquoteGitPath(value));
+    } else if (line.startsWith('--- ') || line.startsWith('+++ ')) {
+      const rest = line.slice(4);
+      if (rest.startsWith('"')) {
+        const tok = readGitPathToken(rest, 0);
+        if (tok) paths.push(tok.value);
+      } else {
+        const tabIdx = rest.indexOf('\t');
+        const value = (tabIdx === -1 ? rest : rest.slice(0, tabIdx)).trim();
+        if (value) paths.push(value);
+      }
+    }
+  }
+  return paths;
+}
+
+/**
+ * Returns true if any source or destination path in the patch touches docs/.
+ * @param {string} patchText
+ */
+function patchTouchesDocs(patchText) {
+  return extractPatchPaths(patchText).some((raw) => isDocsPath(normalizePatchPath(raw)));
+}
 
 function detectContainer() {
   return (
@@ -82,7 +234,7 @@ export async function runSwitchOn({
   }
 
   const patchText = patchBytes.toString('utf8');
-  if (/^diff --git a\/docs\//m.test(patchText)) {
+  if (patchTouchesDocs(patchText)) {
     return {
       ok: false,
       code: 'DOCS_NOT_ALLOWED',
@@ -107,10 +259,11 @@ export async function runSwitchOn({
   }
 
   try {
-    execFileSync('git', ['apply', '--check', targetPatch], {
+    execFileSync('git', ['apply', '--check', '-'], {
       cwd: repoRoot,
+      input: patchBytes,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
   } catch (err) {
     return {
@@ -131,10 +284,11 @@ export async function runSwitchOn({
     };
   }
 
-  execFileSync('git', ['apply', targetPatch], {
+  execFileSync('git', ['apply', '-'], {
     cwd: repoRoot,
+    input: patchBytes,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
 
   return {
@@ -152,10 +306,26 @@ function parseCliArgs(argv) {
   let patchPath;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--apply') apply = true;
-    else if (a === '--expected-sha256') expectedSha256 = argv[++i] ?? null;
-    else if (a === '--patch') patchPath = argv[++i];
-    else return { error: `Unknown option: ${a}` };
+    if (a === '--apply') {
+      apply = true;
+    } else if (a === '--expected-sha256') {
+      const val = argv[++i];
+      if (val === undefined || val.trim() === '' || val.startsWith('-')) {
+        return { error: '--expected-sha256 requires a non-empty SHA-256 hex value' };
+      }
+      if (!SHA256_RE.test(val)) {
+        return { error: '--expected-sha256 must match /^[0-9a-f]{64}$/' };
+      }
+      expectedSha256 = val;
+    } else if (a === '--patch') {
+      const val = argv[++i];
+      if (val === undefined || val.trim() === '' || val.startsWith('-')) {
+        return { error: '--patch requires a non-empty file path' };
+      }
+      patchPath = val;
+    } else {
+      return { error: `Unknown option: ${a}` };
+    }
   }
   return { apply, expectedSha256, patchPath };
 }

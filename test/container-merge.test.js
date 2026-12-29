@@ -1,10 +1,10 @@
 // @ts-check
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   cpSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -25,7 +25,8 @@ const PATCH_PATH = join(
 const SWITCH_SCRIPT = join(REPO_ROOT, "scripts/switch-on-jam429.mjs");
 const REPO = "JamesMillerBlog/agent-tools";
 const H1 = "a".repeat(40);
-const H2 = "b".repeat(40);
+const MERGE_SHA = "d".repeat(40);
+const OTHER_SHA = "e".repeat(40);
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const BODY =
   "## Summary\nAdds container merge path.\n\n## Verification\nAll tests pass.\n\n## Risks\nFail-closed guards active.\n";
@@ -94,7 +95,7 @@ function makeFakePr({
           headRefName,
           baseRefName: "main",
           baseRefOid: "c".repeat(40),
-          mergeCommit: prState === "MERGED" ? { oid: "d".repeat(40) } : null,
+          mergeCommit: prState === "MERGED" ? { oid: MERGE_SHA } : null,
           author: { login: "agent-sdlc-tools", __typename: "Bot" },
           headRepository: { nameWithOwner: headRepo },
           baseRepository: { nameWithOwner: baseRepo },
@@ -141,11 +142,15 @@ function makeFakeFetch({
   prs,
   comments = [],
   ruleSuiteResult = "pass",
+  ruleSuiteAfterSha = MERGE_SHA,
+  ruleSuitePolls = null,
   mergeMerged = true,
 } = {}) {
   const calls = [];
   let gqlReadIdx = 0;
   let mergeCalls = 0;
+  let suitePollIdx = 0;
+  const suitesById = new Map();
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || "GET";
     const body = init.body ? JSON.parse(String(init.body)) : null;
@@ -166,7 +171,7 @@ function makeFakeFetch({
               pullRequest: {
                 merged: mergeMerged,
                 state: mergeMerged ? "MERGED" : "OPEN",
-                mergeCommit: mergeMerged ? { oid: "d".repeat(40) } : null,
+                mergeCommit: mergeMerged ? { oid: MERGE_SHA } : null,
               },
             },
           },
@@ -225,20 +230,32 @@ function makeFakeFetch({
     if (url.includes("/commits?sha=main")) {
       return ok([]);
     }
-    if (url.endsWith("/rulesets/rule-suites?ref=refs%2Fheads%2Fmain&per_page=5")) {
-      return ok([{ id: 9001 }]);
+    if (url.includes("/rulesets/rule-suites?")) {
+      const list = ruleSuitePolls
+        ? ruleSuitePolls[Math.min(suitePollIdx++, ruleSuitePolls.length - 1)]
+        : [{ id: 9001, after_sha: ruleSuiteAfterSha, result: ruleSuiteResult }];
+      for (const item of list) suitesById.set(item.id, item);
+      return ok(list.map(({ id, after_sha }) => ({ id, after_sha })));
     }
-    if (url.endsWith("/rulesets/rule-suites/9001")) {
-      return ok({
-        id: 9001,
+    const detailMatch = /\/rulesets\/rule-suites\/(\d+)$/.exec(url);
+    if (detailMatch) {
+      const id = Number(detailMatch[1]);
+      const item = suitesById.get(id) ?? {
+        id,
+        after_sha: ruleSuiteAfterSha,
         result: ruleSuiteResult,
+      };
+      return ok({
+        id: item.id,
+        after_sha: item.after_sha,
+        result: item.result,
         rule_evaluations:
-          ruleSuiteResult === "pass"
+          item.result === "pass"
             ? [{ rule_type: "required_status_checks", result: "pass" }]
             : [
                 {
                   rule_type: "required_status_checks",
-                  result: ruleSuiteResult,
+                  result: item.result,
                   details: "rule bypassed",
                 },
               ],
@@ -261,7 +278,6 @@ describe("REQ-MRG-1: gh-shim read-only allowlist and no real-binary bypass", () 
     const shimSrc = readFileSync(shimPath, "utf8");
     expect(spawnSync("sh", ["-n", shimPath], { encoding: "utf8" }).status).toBe(0);
 
-    // Replace real gh path with a harmless stub in a temp copy to test shim allow/refuse behavior offline.
     const tmp = mkdtempSync(join(tmpdir(), "jam429-shim-"));
     cleanups.push(tmp);
     const fakeRealGh = join(tmp, "fake-gh");
@@ -272,13 +288,11 @@ describe("REQ-MRG-1: gh-shim read-only allowlist and no real-binary bypass", () 
 
     const runShim = (args) => spawnSync(testShim, args, { encoding: "utf8" });
 
-    // Allowed: pure read-only GraphQL query and GET REST
     expect(
       runShim(["api", "graphql", "-f", "query=query($o:String!){viewer{login}}", "-f", "o=x"]).status,
     ).toBe(0);
     expect(runShim(["api", "repos/JamesMillerBlog/agent-tools/rules/branches/main"]).status).toBe(0);
 
-    // Refused: mutations, subscriptions, pr merge, workflow run, REST PUT/POST, --input
     expect(
       runShim(["api", "graphql", "-f", "query=mutation{mergePullRequest(input:{}){clientMutationId}}"]).status,
     ).toBe(2);
@@ -287,14 +301,13 @@ describe("REQ-MRG-1: gh-shim read-only allowlist and no real-binary bypass", () 
     expect(runShim(["api", "-X", "PUT", "repos/JamesMillerBlog/agent-tools/pulls/183/merge"]).status).toBe(2);
     expect(runShim(["api", "graphql", "--input", "/tmp/x"]).status).toBe(2);
 
-    // merge-pr must never call /usr/local/lib/gh/gh
     const mergeSrc = readFileSync(join(dir, "bin/merge-pr.mjs"), "utf8");
     expect(mergeSrc).not.toContain("/usr/local/lib/gh/gh");
   });
 });
 
 describe("REQ-MRG-2: container-merge read transport enforces closed allowlist and fresh /run/sdlc/token", () => {
-  it("REQ-MRG-2 reads token fresh per call, permits only pure GraphQL query and allowlisted GET REST, and refuses writes/mutations/bypass", async () => {
+  it("REQ-MRG-2 reads token fresh per call, permits only pure GraphQL query and allowlisted GET REST, and handles comment/CR/string edge cases", async () => {
     const mod = await import("../src/lib/container-merge.js");
     let tokenCalls = 0;
     const seenAuth = [];
@@ -310,20 +323,33 @@ describe("REQ-MRG-2: container-merge read transport enforces closed allowlist an
       "api",
       "graphql",
       "-f",
-      "query=query($owner:String!){repository(owner:$owner,name:\"a\"){id}}",
+      'query=query($owner:String!){repository(owner:$owner,name:"a"){id}}',
       "-f",
       "owner=JamesMillerBlog",
     ]);
     expect(qRes.code).toBe(0);
 
-    const restRes = await transport([
-      "api",
-      `repos/${REPO}/rules/branches/main`,
-    ]);
+    const restRes = await transport(["api", `repos/${REPO}/rules/branches/main`]);
     expect(restRes.code).toBe(0);
     expect(seenAuth).toEqual(["Bearer tok-1", "Bearer tok-2"]);
 
-    // Must refuse mutations, REST merge, non-allowlisted paths, and bypass args
+    // GraphQL lexer edge cases: quote in # comment hiding mutation, CR-terminated comment, and benign string/comment
+    expect(
+      mod.isPureGraphQLQuery(
+        'query { viewer { login } }\n# "unclosed quote in comment\nmutation { mergePullRequest(input: {}) { clientMutationId } }\n# "',
+      ),
+    ).toBe(false);
+    expect(
+      mod.isPureGraphQLQuery(
+        "query { viewer { login } }\r# CR comment\rmutation { mergePullRequest(input: {}) { clientMutationId } }",
+      ),
+    ).toBe(false);
+    expect(
+      mod.isPureGraphQLQuery(
+        'query { # mention mutation in comment\n  search(query: "mutation", type: ISSUE, first: 1) { issueCount } }',
+      ),
+    ).toBe(true);
+
     await expect(
       transport(["api", "graphql", "-f", "query=mutation{mergePullRequest(input:{}){clientMutationId}}"]),
     ).rejects.toThrow(/mutation|read-only|refused/i);
@@ -340,7 +366,7 @@ describe("REQ-MRG-2: container-merge read transport enforces closed allowlist an
 });
 
 describe("REQ-MRG-3: single GraphQL mergePullRequest mutation with expectedHeadOid", () => {
-  it("REQ-MRG-3 issues exactly one GraphQL mergePullRequest mutation pinned to expectedHeadOid and fails closed on bad OID or unmerged result", async () => {
+  it("REQ-MRG-3 issues exactly one GraphQL mergePullRequest mutation pinned to expectedHeadOid and fails closed on bad OID or merged=false", async () => {
     const mod = await import("../src/lib/container-merge.js");
     const fake = makeFakeFetch({ prs: [] });
     const res = await mod.mergePullRequestViaGraphQL({
@@ -351,7 +377,7 @@ describe("REQ-MRG-3: single GraphQL mergePullRequest mutation with expectedHeadO
       fetchImpl: fake.fetchImpl,
     });
     expect(res.ok).toBe(true);
-    expect(res.mergeCommitOid).toBe("d".repeat(40));
+    expect(res.mergeCommitOid).toBe(MERGE_SHA);
     expect(fake.getMergeCalls()).toBe(1);
     expect(fake.calls[0].body.variables).toEqual({
       pullRequestId: "PR_kwDO_jam429",
@@ -368,6 +394,17 @@ describe("REQ-MRG-3: single GraphQL mergePullRequest mutation with expectedHeadO
         fetchImpl: fake.fetchImpl,
       }),
     ).rejects.toThrow(/expectedHeadOid|sha/i);
+
+    const unmergedFake = makeFakeFetch({ prs: [], mergeMerged: false });
+    await expect(
+      mod.mergePullRequestViaGraphQL({
+        pullRequestId: "PR_kwDO_jam429",
+        expectedHeadOid: H1,
+        mergeMethod: "SQUASH",
+        readToken: async () => "tok-merge",
+        fetchImpl: unmergedFake.fetchImpl,
+      }),
+    ).rejects.toThrow(/merged=false/);
   });
 });
 
@@ -376,84 +413,92 @@ describe("REQ-MRG-4: merge-pr refuses unsafe states in container mode with zero 
     const dir = getPatchedDir();
     const { main } = await import(pathToFileURL(join(dir, "bin/merge-pr.mjs")).href);
 
-    // 1. Not CLEAN (DIRTY)
     const dirtyFake = makeFakeFetch({
       prs: [makeFakePr({ state: "DIRTY" })],
       comments: [{ id: 1, body: makeGrant(H1, 183), user: { login: "relay" } }],
     });
-    const out1 = [];
-    const err1 = [];
-    const rc1 = await main([REPO, "183", "--timeout", "0"], {
-      containerMode: true,
-      readToken: async () => "tok-1",
-      fetchImpl: dirtyFake.fetchImpl,
-      now: () => NOW,
-      out: (s) => out1.push(s),
-      err: (s) => err1.push(s),
-    });
-    expect(rc1).toBe(1);
+    expect(
+      await main([REPO, "183", "--timeout", "0"], {
+        containerMode: true,
+        readToken: async () => "tok-1",
+        fetchImpl: dirtyFake.fetchImpl,
+        now: () => NOW,
+        sleep: async () => {},
+        out: () => {},
+        err: () => {},
+      }),
+    ).toBe(1);
     expect(dirtyFake.getMergeCalls()).toBe(0);
 
-    // 2. Fork PR
     const forkFake = makeFakeFetch({
       prs: [makeFakePr({ state: "CLEAN", headRepo: "evil/agent-tools" })],
       comments: [{ id: 1, body: makeGrant(H1, 183), user: { login: "relay" } }],
     });
-    const rc2 = await main([REPO, "183", "--timeout", "0"], {
-      containerMode: true,
-      readToken: async () => "tok-1",
-      fetchImpl: forkFake.fetchImpl,
-      now: () => NOW,
-      out: () => {},
-      err: () => {},
-    });
-    expect(rc2).toBe(1);
+    expect(
+      await main([REPO, "183", "--timeout", "0"], {
+        containerMode: true,
+        readToken: async () => "tok-1",
+        fetchImpl: forkFake.fetchImpl,
+        now: () => NOW,
+        sleep: async () => {},
+        out: () => {},
+        err: () => {},
+      }),
+    ).toBe(1);
     expect(forkFake.getMergeCalls()).toBe(0);
 
-    // 3. Expired grant
     const expFake = makeFakeFetch({
       prs: [makeFakePr({ state: "CLEAN" })],
       comments: [{ id: 1, body: makeGrant(H1, 183, "2026-12-28T11:00:00Z"), user: { login: "relay" } }],
     });
-    const rc3 = await main([REPO, "183", "--timeout", "0"], {
-      containerMode: true,
-      readToken: async () => "tok-1",
-      fetchImpl: expFake.fetchImpl,
-      now: () => NOW,
-      out: () => {},
-      err: () => {},
-    });
-    expect(rc3).toBe(1);
+    expect(
+      await main([REPO, "183", "--timeout", "0"], {
+        containerMode: true,
+        readToken: async () => "tok-1",
+        fetchImpl: expFake.fetchImpl,
+        now: () => NOW,
+        sleep: async () => {},
+        out: () => {},
+        err: () => {},
+      }),
+    ).toBe(1);
     expect(expFake.getMergeCalls()).toBe(0);
 
-    // 4. Self-authored session branch refused
     const selfFake = makeFakeFetch({
       prs: [makeFakePr({ state: "CLEAN", headRefName: "feat/jam-429" })],
       comments: [{ id: 1, body: makeGrant(H1, 183), user: { login: "relay" } }],
     });
-    const rc4 = await main([REPO, "183", "--timeout", "0"], {
-      containerMode: true,
-      env: { SDLC_SESSION_PR_BRANCH: "feat/jam-429" },
-      readToken: async () => "tok-1",
-      fetchImpl: selfFake.fetchImpl,
-      now: () => NOW,
-      out: () => {},
-      err: () => {},
-    });
-    expect(rc4).toBe(1);
+    expect(
+      await main([REPO, "183", "--timeout", "0"], {
+        containerMode: true,
+        env: { SDLC_SESSION_PR_BRANCH: "feat/jam-429" },
+        readToken: async () => "tok-1",
+        fetchImpl: selfFake.fetchImpl,
+        now: () => NOW,
+        sleep: async () => {},
+        out: () => {},
+        err: () => {},
+      }),
+    ).toBe(1);
     expect(selfFake.getMergeCalls()).toBe(0);
   });
 });
 
-describe("REQ-MRG-5: merge-pr merges once via GraphQL in container mode and prints rule-suite pass", () => {
-  it("REQ-MRG-5 merges via single GraphQL mergePullRequest with expectedHeadOid, prints rule-suite pass, and exits 0", async () => {
+describe("REQ-MRG-5: merge-pr merges once via GraphQL and verifies matching-SHA rule-suite pass", () => {
+  it("REQ-MRG-5 merges via single GraphQL mergePullRequest with expectedHeadOid, retries until matching after_sha rule-suite passes, prints rule-suite: pass, and exits 0", async () => {
     const dir = getPatchedDir();
     const { main } = await import(pathToFileURL(join(dir, "bin/merge-pr.mjs")).href);
 
     const fake = makeFakeFetch({
       prs: [makeFakePr({ state: "CLEAN", prState: "OPEN" }), makeFakePr({ state: "CLEAN", prState: "MERGED" })],
       comments: [{ id: 1, body: makeGrant(H1, 183), user: { login: "relay" } }],
-      ruleSuiteResult: "pass",
+      ruleSuitePolls: [
+        [{ id: 9000, after_sha: OTHER_SHA, result: "pass" }],
+        [
+          { id: 9001, after_sha: MERGE_SHA, result: "pass" },
+          { id: 9000, after_sha: OTHER_SHA, result: "pass" },
+        ],
+      ],
     });
     const out = [];
     const err = [];
@@ -462,6 +507,7 @@ describe("REQ-MRG-5: merge-pr merges once via GraphQL in container mode and prin
       readToken: async () => "tok-live",
       fetchImpl: fake.fetchImpl,
       now: () => NOW,
+      sleep: async () => {},
       out: (s) => out.push(s),
       err: (s) => err.push(s),
     });
@@ -469,39 +515,65 @@ describe("REQ-MRG-5: merge-pr merges once via GraphQL in container mode and prin
     expect(fake.getMergeCalls()).toBe(1);
     expect(out.join("\n")).toContain("merged JamesMillerBlog/agent-tools#183");
     expect(out.join("\n")).toMatch(/rule-suite:\s*pass/i);
-    // Zero REST merge calls
+    expect(fake.calls.some((c) => c.url.endsWith("/rulesets/rule-suites/9001"))).toBe(true);
     expect(fake.calls.some((c) => c.url.includes("/pulls/") && c.url.includes("/merge"))).toBe(false);
   });
 });
 
-describe("REQ-MRG-6: post-merge rule-suite check fails closed on bypass", () => {
-  it("REQ-MRG-6 exits 1 and logs error when post-merge rule-suite evaluation reports bypass", async () => {
+describe("REQ-MRG-6: post-merge rule-suite check requires matching after_sha and fails closed on mismatch or bypass", () => {
+  it("REQ-MRG-6 exits 1 without printing rule-suite: pass when only another sha matches, and exits 1 on matching-sha bypass", async () => {
     const dir = getPatchedDir();
     const { main } = await import(pathToFileURL(join(dir, "bin/merge-pr.mjs")).href);
 
-    const fake = makeFakeFetch({
+    // 1. Mismatched after_sha (other commit's pass suite must never satisfy this merge)
+    const mismatchFake = makeFakeFetch({
       prs: [makeFakePr({ state: "CLEAN", prState: "OPEN" }), makeFakePr({ state: "CLEAN", prState: "MERGED" })],
       comments: [{ id: 1, body: makeGrant(H1, 183), user: { login: "relay" } }],
-      ruleSuiteResult: "bypass",
+      ruleSuiteAfterSha: OTHER_SHA,
+      ruleSuiteResult: "pass",
     });
-    const out = [];
-    const err = [];
-    const rc = await main([REPO, "183", "--timeout", "0"], {
+    const outM = [];
+    const errM = [];
+    const rcM = await main([REPO, "183", "--timeout", "0"], {
       containerMode: true,
       readToken: async () => "tok-live",
-      fetchImpl: fake.fetchImpl,
+      fetchImpl: mismatchFake.fetchImpl,
       now: () => NOW,
-      out: (s) => out.push(s),
-      err: (s) => err.push(s),
+      sleep: async () => {},
+      out: (s) => outM.push(s),
+      err: (s) => errM.push(s),
     });
-    expect(rc).toBe(1);
-    expect(fake.getMergeCalls()).toBe(1);
-    expect(err.join("\n")).toMatch(/bypass/i);
+    expect(rcM).toBe(1);
+    expect(mismatchFake.getMergeCalls()).toBe(1);
+    expect(outM.join("\n")).not.toMatch(/rule-suite:\s*pass/i);
+    expect(errM.join("\n")).toMatch(/no matching rule-suite/i);
+
+    // 2. Matching after_sha with bypass
+    const bypassFake = makeFakeFetch({
+      prs: [makeFakePr({ state: "CLEAN", prState: "OPEN" }), makeFakePr({ state: "CLEAN", prState: "MERGED" })],
+      comments: [{ id: 1, body: makeGrant(H1, 183), user: { login: "relay" } }],
+      ruleSuiteAfterSha: MERGE_SHA,
+      ruleSuiteResult: "bypass",
+    });
+    const outB = [];
+    const errB = [];
+    const rcB = await main([REPO, "183", "--timeout", "0"], {
+      containerMode: true,
+      readToken: async () => "tok-live",
+      fetchImpl: bypassFake.fetchImpl,
+      now: () => NOW,
+      sleep: async () => {},
+      out: (s) => outB.push(s),
+      err: (s) => errB.push(s),
+    });
+    expect(rcB).toBe(1);
+    expect(bypassFake.getMergeCalls()).toBe(1);
+    expect(errB.join("\n")).toMatch(/bypass/i);
   });
 });
 
 describe("REQ-MRG-7: prepared patch and safe switch-on script for JAM-429", () => {
-  it("REQ-MRG-7 ships clean prepared patch without docs/ and switch-on script refusing inside container and never pushing", async () => {
+  it("REQ-MRG-7 enforces docs-rename/quoted-header refusal, CLI arg errors, malformed sha256 rejection, and applying captured patch bytes", async () => {
     expect(existsSync(PATCH_PATH)).toBe(true);
     const patchText = readFileSync(PATCH_PATH, "utf8");
     expect(patchText).not.toMatch(/^diff --git a\/docs\//m);
@@ -509,6 +581,7 @@ describe("REQ-MRG-7: prepared patch and safe switch-on script for JAM-429", () =
     expect(existsSync(SWITCH_SCRIPT)).toBe(true);
     const swSrc = readFileSync(SWITCH_SCRIPT, "utf8");
     expect(swSrc).not.toMatch(/git\s+push|--admin|--bypass|--force/);
+
     const sw = await import(pathToFileURL(SWITCH_SCRIPT).href);
     const inCont = await sw.runSwitchOn({
       cwd: REPO_ROOT,
@@ -518,5 +591,70 @@ describe("REQ-MRG-7: prepared patch and safe switch-on script for JAM-429", () =
     });
     expect(inCont.ok).toBe(false);
     expect(inCont.code).toBe("CONTAINER_REFUSED");
+
+    // CLI argument errors before any patch check
+    for (const badArgs of [
+      ["--patch"],
+      ["--patch", "--apply"],
+      ["--expected-sha256"],
+      ["--expected-sha256", "--apply"],
+    ]) {
+      const cli = spawnSync(process.execPath, [SWITCH_SCRIPT, ...badArgs], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+      expect(cli.status, badArgs.join(" ")).toBe(2);
+    }
+
+    // Temp git repo for docs-rename, quoted header, malformed sha256, and captured-bytes checks
+    const tmpRepo = mkdtempSync(join(tmpdir(), "jam429-sw-"));
+    cleanups.push(tmpRepo);
+    execFileSync("git", ["init", "-q"], { cwd: tmpRepo });
+    writeFileSync(join(tmpRepo, "README.md"), "hello\n");
+
+    const renamePatch = join(tmpRepo, "rename-docs.patch");
+    writeFileSync(
+      renamePatch,
+      "diff --git a/README.md b/docs/x.md\nsimilarity index 100%\nrename from README.md\nrename to docs/x.md\n",
+    );
+    const rRename = await sw.runSwitchOn({
+      cwd: tmpRepo,
+      patchPath: renamePatch,
+      apply: false,
+      insideContainer: false,
+    });
+    expect(rRename.ok).toBe(false);
+    expect(rRename.code).toBe("DOCS_NOT_ALLOWED");
+
+    const quotedPatch = join(tmpRepo, "quoted-docs.patch");
+    writeFileSync(
+      quotedPatch,
+      'diff --git "a/docs/quoted.md" "b/docs/quoted.md"\nnew file mode 100644\n--- /dev/null\n+++ "b/docs/quoted.md"\n@@ -0,0 +1 @@\n+hi\n',
+    );
+    const rQuoted = await sw.runSwitchOn({
+      cwd: tmpRepo,
+      patchPath: quotedPatch,
+      apply: false,
+      insideContainer: false,
+    });
+    expect(rQuoted.ok).toBe(false);
+    expect(rQuoted.code).toBe("DOCS_NOT_ALLOWED");
+
+    const okPatch = join(tmpRepo, "ok.patch");
+    const okBytes =
+      "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hello\n+world\n";
+    writeFileSync(okPatch, okBytes);
+    const badSha = await sw.runSwitchOn({
+      cwd: tmpRepo,
+      patchPath: okPatch,
+      expectedSha256: "not-a-valid-sha256",
+      apply: false,
+      insideContainer: false,
+    });
+    expect(badSha.ok).toBe(false);
+    expect(badSha.code).toMatch(/SHA256|INVALID/i);
+
+    // Must apply from captured patchBytes (stdin), not re-reading the file path
+    expect(swSrc).toMatch(/input:\s*patchBytes/);
   });
 });

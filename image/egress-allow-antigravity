@@ -1,0 +1,6 @@
+# Hosts the Antigravity worker may reach on TCP 443 (resolved at container start).
+# Archive download happens at image build time on the host only.
+github.com
+api.github.com
+cloudcode-pa.googleapis.com
+oauth2.googleapis.com

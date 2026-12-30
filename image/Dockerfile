@@ -23,6 +23,10 @@ WORKDIR /opt/agent-tools
 COPY package.json package-lock.json image.lock ./
 COPY bin/ ./bin/
 COPY src/ ./src/
+
+# Pinned, checksum-verified Antigravity CLI (agy 1.6.4) + fail-closed tmpfs wrapper.
+COPY image/install-antigravity.mjs /tmp/install-antigravity.mjs
+RUN node /tmp/install-antigravity.mjs && rm -f /tmp/install-antigravity.mjs
 COPY templates/ ./templates/
 COPY rules/ ./rules/
 RUN npm link --ignore-scripts --omit=dev \
@@ -33,6 +37,7 @@ ENV PATH="/opt/agent-tools/node_modules/.bin:${PATH}"
 
 COPY --chmod=755 image/gh-shim /usr/local/bin/gh
 COPY image/egress-allow /etc/sdlc/egress-allow
+COPY image/egress-allow-antigravity /etc/sdlc/egress-allow-antigravity
 COPY --chmod=755 recipes/mac-docker/entrypoint.sh /usr/local/bin/sdlc-entrypoint
 RUN useradd --create-home --shell /bin/bash agent \
   && passwd -d agent \

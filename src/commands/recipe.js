@@ -171,7 +171,19 @@ export function keithMounts(env) {
 /** What credentials an instance receives, matched by exact instance name. keith-computer gets no
  * provider key; authtest-computer (disposable, JAM-349) gets neither a provider key nor the git
  * credential helper. It still receives the app token that create needs to clone. */
-export function credentialPlan(instance) {
+export function credentialPlan(instance, { harness } = {}) {
+  if (harness === "antigravity") {
+    if (PERSISTENT_INSTANCES.includes(instance))
+      throw new RecipeError(
+        "Antigravity credentials are refused on persistent computer profiles",
+        2,
+      );
+    return {
+      providerKey: false,
+      antigravityKey: true,
+      gitHelper: true,
+    };
+  }
   return {
     providerKey: instance !== KEITH_INSTANCE && instance !== "authtest-computer",
     gitHelper: instance !== "authtest-computer",
@@ -189,6 +201,7 @@ export function dockerRunArgs({
   kind,
   ticket,
   createdAt,
+  harness,
 }) {
   return [
     "run",
@@ -223,6 +236,12 @@ export function dockerRunArgs({
     "127.0.0.1::22",
     "--tmpfs",
     "/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700",
+    ...(harness === "antigravity" && !PERSISTENT_INSTANCES.includes(instance)
+      ? [
+          "--tmpfs",
+          "/run/sdlc/antigravity:rw,noexec,nosuid,nodev,size=64m,mode=0700",
+        ]
+      : []),
     ...mounts.flatMap((m) => [
       "--mount",
       `type=bind,source=${m.source},target=${m.target}${m.readonly ? ",readonly,bind-recursive=readonly,bind-propagation=rprivate" : ""}`,
@@ -240,6 +259,10 @@ export function dockerRunArgs({
 /** Atomically replace a secret using stdin, never argv or env. */
 export const SECRET_WRITE =
   'set -eu; umask 077; test "$(stat -f -c %T /run/sdlc)" = tmpfs; chown agent:agent /run/sdlc; chmod 700 /run/sdlc; t=$(mktemp /run/sdlc/.secret.XXXXXX); trap \'rm -f "$t"\' EXIT; cat >"$t"; test -s "$t"; chmod 600 "$t"; chown agent:agent "$t"; mv -f "$t" "/run/sdlc/$1"';
+
+/** Atomically write the Antigravity credential on its dedicated tmpfs via stdin only. */
+export const ANTIGRAVITY_WRITE =
+  'set -eu; umask 077; mountpoint -q /run/sdlc/antigravity; test "$(stat -f -c %T /run/sdlc/antigravity)" = tmpfs; install -d -o 1001 -g 1001 -m 0700 /run/sdlc/antigravity; t=$(mktemp /run/sdlc/antigravity/.credential.XXXXXX); trap \'rm -f "$t"\' EXIT; cat >"$t"; test -s "$t"; chown 1001:1001 "$t"; chmod 0400 "$t"; mv -f "$t" /run/sdlc/antigravity/credential';
 
 // No token literals: temporary askpass and permanent helper read the tmpfs file.
 const ASKPASS =
@@ -1110,7 +1133,9 @@ export async function restoreRuntimeSecrets(
     denylistPath(env),
     "utf8",
   );
-  const restorePlan = credentialPlan(config.instance);
+  const harness =
+    info?.Config?.Labels?.["dev.sdlc.harness"] || env?.SDLC_AGENT_HARNESS;
+  const restorePlan = credentialPlan(config.instance, { harness });
   const noProviderKey = !restorePlan.providerKey;
   const key = noProviderKey
     ? undefined
@@ -1123,6 +1148,19 @@ export async function restoreRuntimeSecrets(
         ])
       ).trim();
   if (!noProviderKey && !key) throw new RecipeError("OpenCode key missing from Keychain");
+  let antigravityCredential;
+  if (restorePlan.antigravityKey) {
+    antigravityCredential = (
+      await execute("/usr/bin/security", [
+        "find-generic-password",
+        "-s",
+        "sdlc-antigravity-credential",
+        "-w",
+      ])
+    ).trim();
+    if (!antigravityCredential)
+      throw new RecipeError("Antigravity credential missing from Keychain");
+  }
   for (const [name, value] of [
     ["private-terms", terms],
     ...(noProviderKey ? [] : [["opencode-api-key", key]]),
@@ -1133,6 +1171,13 @@ export async function restoreRuntimeSecrets(
       "docker",
       ["exec", "-i", state.id, "sh", "-c", SECRET_WRITE, "write-secret", name],
       value,
+    );
+  }
+  if (restorePlan.antigravityKey) {
+    await execute(
+      "docker",
+      ["exec", "-i", "-u", "root", state.id, "sh", "-c", ANTIGRAVITY_WRITE],
+      antigravityCredential,
     );
   }
 }

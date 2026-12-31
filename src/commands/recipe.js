@@ -1,6 +1,7 @@
 // @ts-check
 import { provisionAttestation, renewAttestation } from "../lib/attest-host.js";
 import { provisionContractProofContext } from "../../bin/provision-proof-context.mjs";
+import { readAntigravityCredential } from "../../bin/lib/antigravity-provider.mjs";
 import { TICKET } from "../lib/proof-contract.js";
 import { watchToken } from "../lib/refresh-watch.js";
 import { spawn } from "node:child_process";
@@ -232,6 +233,9 @@ export function dockerRunArgs({
     ...(kind ? ["--label", `dev.sdlc.kind=${kind}`] : []),
     ...(ticket ? ["--label", `dev.sdlc.ticket=${ticket}`] : []),
     ...(createdAt ? ["--label", `dev.sdlc.created-at=${createdAt}`] : []),
+    ...(harness && !PERSISTENT_INSTANCES.includes(instance)
+      ? ["--label", `dev.sdlc.harness=${harness}`]
+      : []),
     "-p",
     "127.0.0.1::22",
     "--tmpfs",
@@ -499,8 +503,10 @@ async function create(env, dependencies, stderr) {
     throw new RecipeError("Image must use sdlc-entrypoint");
   let token;
   let opencode;
+  let antigravityCredential;
   let privateTerms;
-  const plan = credentialPlan(config.instance);
+  const harness = env.SDLC_AGENT_HARNESS?.trim() || undefined;
+  const plan = credentialPlan(config.instance, { harness });
   const noProviderKey = !plan.providerKey;
   if (!publicOnly) {
     // Validate permissions/content before minting credentials. Never log contents.
@@ -518,6 +524,11 @@ async function create(env, dependencies, stderr) {
         ])
       ).trim();
       if (!opencode) throw new RecipeError("OpenCode key missing from Keychain");
+    }
+    if (plan.antigravityKey) {
+      antigravityCredential = await readAntigravityCredential(env, {
+        processRunner: execute,
+      });
     }
   }
   await mkdir(config.sshDir, { recursive: true, mode: 0o700 });
@@ -558,6 +569,7 @@ async function create(env, dependencies, stderr) {
           image,
           publicKey,
           mounts,
+          ...(harness ? { harness } : {}),
           // Workspace-only hardening: CPU share, kind, ticket and created-at labels.
           ...(workspaceContainer
             ? {
@@ -689,6 +701,12 @@ async function create(env, dependencies, stderr) {
             "opencode-api-key",
           ],
           opencode,
+        );
+      if (plan.antigravityKey)
+        await execute(
+          "docker",
+          ["exec", "-i", "-u", "root", id, "sh", "-c", ANTIGRAVITY_WRITE],
+          antigravityCredential,
         );
       await execute(
         "docker",
@@ -1133,8 +1151,7 @@ export async function restoreRuntimeSecrets(
     denylistPath(env),
     "utf8",
   );
-  const harness =
-    info?.Config?.Labels?.["dev.sdlc.harness"] || env?.SDLC_AGENT_HARNESS;
+  const harness = info?.Config?.Labels?.["dev.sdlc.harness"] || undefined;
   const restorePlan = credentialPlan(config.instance, { harness });
   const noProviderKey = !restorePlan.providerKey;
   const key = noProviderKey
@@ -1150,16 +1167,9 @@ export async function restoreRuntimeSecrets(
   if (!noProviderKey && !key) throw new RecipeError("OpenCode key missing from Keychain");
   let antigravityCredential;
   if (restorePlan.antigravityKey) {
-    antigravityCredential = (
-      await execute("/usr/bin/security", [
-        "find-generic-password",
-        "-s",
-        "sdlc-antigravity-credential",
-        "-w",
-      ])
-    ).trim();
-    if (!antigravityCredential)
-      throw new RecipeError("Antigravity credential missing from Keychain");
+    antigravityCredential = await readAntigravityCredential(env, {
+      processRunner: execute,
+    });
   }
   for (const [name, value] of [
     ["private-terms", terms],

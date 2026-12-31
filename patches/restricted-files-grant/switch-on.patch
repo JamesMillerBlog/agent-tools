@@ -184,6 +184,18 @@ index 3fb2003..549fc86 100644
                if (result.grantExp && Date.parse(result.grantExp) <= Date.now()) fail(`passkey grant expired at ${result.grantExp}`);
                writeSummary(`### sdlc / grant-valid: passed\n\nPR #${number}: Passkey grant verified for head ${head.slice(0, 7)}.`);
                console.log(`PR ${number}: Current-head passkey grant valid`);
+diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
+index e614c03..c481b6e 100644
+--- a/.sdlc/protected-paths
++++ b/.sdlc/protected-paths
+@@ -8,6 +8,7 @@ patches/cp2/**
+ patches/cp2b/**
+ src/commands/ci.js
+ src/lib/protected.js
++src/lib/restricted-grant.js
+ src/lib/attest.js
+ src/lib/plan-record.js
+ rules/planner-credential.json
 diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
 index 52513ea..8bd3d94 100644
 --- a/bin/grant-valid.mjs
@@ -482,7 +494,7 @@ index b025007..6359ff4 100644
      const wfList = async () => {
        const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);
 diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
-index aa431eb..aeeb604 100644
+index aa431eb..67ae153 100644
 --- a/grant-page-src/grant.js
 +++ b/grant-page-src/grant.js
 @@ -74,6 +74,73 @@ export function encodeGrantLine(grant) {
@@ -689,7 +701,7 @@ index aa431eb..aeeb604 100644
        // Re-fetch heads right before signing. Any change aborts: nothing is signed.
        let changed = false;
        for (const it of grantable) {
-@@ -263,12 +422,48 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -263,12 +422,51 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          clientDataJSON,
          signature: toBase64Url(new Uint8Array(r.signature)),
        });
@@ -729,37 +741,35 @@ index aa431eb..aeeb604 100644
        status('Signed. Copy the grant line below.');
        // Relay first and awaited: navigating to the local receiver would abort an in-flight fetch.
 -      await submitToRelay(line, entries, exp);
-+      // Every submission result is retained; one terminal status at the end reports the
-+      // combined outcome instead of leaving the last "Sending..." line on screen.
-+      const relayResults = [await submitToRelay(line, entries, exp)];
-+      for (const r of restrictedLines) relayResults.push(await submitRestrictedToRelay(r));
-+      const posted = relayResults.filter(Boolean);
-+      const relayFailed = posted.filter(r => r.ok === false);
-+      if (relayFailed.length === 1) status(`The relay did not accept ${relayFailed[0].what}. Copy the grant line below instead.`, 'error');
-+      else if (relayFailed.length > 1) status(`The relay did not accept ${relayFailed.length} grant submission(s). Copy the grant line below instead.`, 'error');
-+      else if (posted.length) status(`Granted: ${entries.length} pull request(s)${restrictedLines.length ? ` plus ${restrictedLines.length} restricted-file grant(s)` : ''} posted by the relay.`);
++      // Every restricted submission result is retained and one terminal status is set
++      // after they all finish - never overwriting a merge-grant failure the first
++      // call already reported.
++      const mergeRelay = await submitToRelay(line, entries, exp);
++      const restrictedResults = [];
++      for (const r of restrictedLines) restrictedResults.push(await submitRestrictedToRelay(r));
++      const restrictedFailed = restrictedResults.filter(r => r && r.ok === false);
++      if (mergeRelay?.ok !== false && restrictedResults.length) {
++        if (restrictedFailed.length === 1) status(`The relay did not accept ${restrictedFailed[0].what}. Copy the grant line below instead.`, 'error');
++        else if (restrictedFailed.length > 1) status(`The relay did not accept ${restrictedFailed.length} restricted-file grant(s). Copy the grant line below instead.`, 'error');
++        else status(`Granted: ${entries.length} pull request(s) plus ${restrictedLines.length} restricted-file grant(s) posted by the relay.`);
++      }
        if (state.request?.returnUrl) {
          try {
            status('Signed. Sending it to the local receiver…');
-@@ -307,16 +502,37 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
-       });
+@@ -308,7 +506,7 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        try { body = await res.json(); } catch { body = null; }
      } catch {
--      status('Signed, but the relay could not be reached. Copy the grant line below instead.', 'error');
+       status('Signed, but the relay could not be reached. Copy the grant line below instead.', 'error');
 -      return;
-+      // No terminal status here: the caller reports the combined outcome.
-+      return { ok: false, what: 'the merge grant (relay unreachable)' };
++      return { ok: false, what: 'the merge grant' };
      }
      const allOk = res.ok && body?.ok === true && Array.isArray(body.results)
        && body.results.length === entries.length
-       && body.results.every(r => r?.status === 'posted' || r?.status === 'skipped');
-     if (Array.isArray(body?.results)) show(body.results);
--    if (allOk) status(`Granted: ${entries.length} pull request(s) posted by the relay.`);
--    else if (Array.isArray(body?.results)) status('The relay did not grant every pull request. See the marks above; copy the grant line below to retry by hand.', 'error');
--    else status(`The relay refused (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)}). Copy the grant line below instead.`, 'error');
-+    if (allOk) return { ok: true, what: 'the merge grant' };
-+    if (Array.isArray(body?.results)) return { ok: false, what: 'every merge grant entry' };
-+    return { ok: false, what: `the merge grant (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)})` };
+@@ -317,6 +515,28 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+     if (allOk) status(`Granted: ${entries.length} pull request(s) posted by the relay.`);
+     else if (Array.isArray(body?.results)) status('The relay did not grant every pull request. See the marks above; copy the grant line below to retry by hand.', 'error');
+     else status(`The relay refused (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)}). Copy the grant line below instead.`, 'error');
++    return { ok: allOk, what: 'the merge grant' };
 +  }
 +
 +  // One-tap relay (JAM-428) for a restricted-files grant line: POST {line} to
@@ -910,10 +920,10 @@ index ee4c89e..90e6b8f 100644
  }
  
 diff --git a/relay/worker.js b/relay/worker.js
-index d8f36b3..5372738 100644
+index d8f36b3..c59ef08 100644
 --- a/relay/worker.js
 +++ b/relay/worker.js
-@@ -15,12 +15,88 @@ import {
+@@ -15,12 +15,89 @@ import {
    parseGrantLine,
    GRANT_PREFIX,
  } from '../src/lib/grant.js';
@@ -973,8 +983,9 @@ index d8f36b3..5372738 100644
 +  try { pr = await prRes.res.json(); } catch { return { ok: false, status: 'refused', reason: 'github_unavailable:invalid' }; }
 +  if (pr?.state !== 'open') return { ok: false, status: 'refused', reason: 'closed_pr' };
 +  if (pr?.head?.sha !== g.head) return { ok: false, status: 'refused', reason: 'stale_head' };
-+  // A deleted fork reports head.repo: null; that must fail closed, not open.
-+  if (pr?.head?.repo?.full_name !== pr?.base?.repo?.full_name) {
++  // Both repositories must be the grant's own repository: a deleted fork
++  // reports head.repo (or base.repo) as null, and two nulls must not compare equal.
++  if (pr?.head?.repo?.full_name !== g.repo || pr?.base?.repo?.full_name !== g.repo) {
 +    return { ok: false, status: 'refused', reason: 'fork_pr' };
 +  }
 +
@@ -1003,7 +1014,7 @@ index d8f36b3..5372738 100644
  export const ALLOWED_PATH = '/grant';
  export const MAX_BODY_BYTES = 16 * 1024;
  // Idempotency scan: newest-first pages of issue comments (bounded; a flood cannot
-@@ -221,7 +297,9 @@ async function checkEntry(gh, token, entry) {
+@@ -221,7 +298,9 @@ async function checkEntry(gh, token, entry) {
  }
  
  // Idempotent by the hidden signed line, whatever the surrounding text or format.
@@ -1014,7 +1025,7 @@ index d8f36b3..5372738 100644
    for (let page = 1; page <= MAX_IDEMPOTENCY_PAGES; page++) {
      const r = await gh(
        `https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments?per_page=100&page=${page}`,
-@@ -231,7 +309,7 @@ async function commentAlreadyPosted(gh, token, entry, line) {
+@@ -231,7 +310,7 @@ async function commentAlreadyPosted(gh, token, entry, line) {
      let comments;
      try { comments = await r.res.json(); } catch { return { error: 'comment_scan_failed:invalid' }; }
      if (!Array.isArray(comments)) return { error: 'comment_scan_failed' };
@@ -1023,7 +1034,7 @@ index d8f36b3..5372738 100644
      if (comments.length < 100) return { exists: false };
    }
    return { error: 'comment_scan_failed' };
-@@ -306,7 +384,7 @@ export async function handleRequest(request, env, deps = {}) {
+@@ -306,7 +385,7 @@ export async function handleRequest(request, env, deps = {}) {
    const line = payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.line === 'string'
      ? payload.line
      : null;
@@ -1032,7 +1043,7 @@ index d8f36b3..5372738 100644
      return jsonResponse(400, { ok: false, error: 'expected_grant_line' }, cors);
    }
  
-@@ -445,6 +523,18 @@ export async function handleRequest(request, env, deps = {}) {
+@@ -445,6 +524,18 @@ export async function handleRequest(request, env, deps = {}) {
      );
    }
  
@@ -1052,7 +1063,7 @@ index d8f36b3..5372738 100644
    // probe; a valid batch assertion proves the signature covers the WHOLE entry list
    // (challenge = all entries + exp), the credential, exp window, origin, rpId and flags.
 diff --git a/src/commands/ci.js b/src/commands/ci.js
-index bf9a821..e27c29b 100644
+index bf9a821..d3646a6 100644
 --- a/src/commands/ci.js
 +++ b/src/commands/ci.js
 @@ -1,11 +1,12 @@
@@ -1096,27 +1107,7 @@ index bf9a821..e27c29b 100644
   * @param {import('../cli.js').CommandContext} context
   * @returns {Promise<{name: string, status: string, message: string}[]>}
   */
-@@ -154,12 +161,19 @@ async function protectedPathChecks(context) {
-   const changes = 'protected-changes'
-   let base
-   let head
-+  let repo
-+  let headRepo
-+  let number
-   try {
-     const pr = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request
-     const hex = /^[0-9a-f]{40,64}$/
-     if (!hex.test(pr?.base?.sha ?? '') || !hex.test(pr?.head?.sha ?? '')) throw new Error()
-     base = pr.base.sha
-     head = pr.head.sha
-+    repo = pr.base?.repo?.full_name
-+    headRepo = pr.head?.repo?.full_name
-+    number = pr.number
-+    if (typeof repo !== 'string' || !repo.includes('/') || !Number.isSafeInteger(number)) throw new Error()
-   } catch {
-     return [{ name: syntax, status: 'fail', message: 'PR event lacks base/head SHAs; cannot read trusted protected-paths' }]
-   }
-@@ -174,15 +188,160 @@ async function protectedPathChecks(context) {
+@@ -174,15 +181,189 @@ async function protectedPathChecks(context) {
    const results = [{ name: syntax, status: 'pass', message: `${paths.length} valid paths (read from base ${base.slice(0, 12)})` }]
    try {
      const hits = matchProtected(await changedPaths(context.cwd, context.env, base, head), paths)
@@ -1124,7 +1115,7 @@ index bf9a821..e27c29b 100644
 -      ? { name: changes, status: 'fail', message: `PR changes ${hits.length} protected path(s); admin-only: ${hits.slice(0, 10).map(hit => `${hit.file} (${hit.entry})`).join(', ')}` }
 -      : { name: changes, status: 'pass', message: 'no protected paths changed' })
 +    results.push(...(hits.length
-+      ? await restrictedGrantChecks(context, { base, head, repo, headRepo, number, hits, paths })
++      ? await restrictedGrantChecks(context, { base, head, hits, paths })
 +      : [{ name: changes, status: 'pass', message: 'no protected paths changed' }]))
    } catch {
      results.push({ name: changes, status: 'fail', message: 'cannot list changed paths; checkout needs fetch-depth: 0' })
@@ -1179,23 +1170,35 @@ index bf9a821..e27c29b 100644
 +  const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'sdlc-gate' }
 +  // The workflow hands the token over through a short-lived file written by a
 +  // process that already exited; this process's environment never holds it, so the
-+  // PR's test command cannot recover it from an ancestor's /proc environ.
++  // PR's test command cannot recover it from an ancestor's /proc environ. The
++  // file is removed in a finally block and a failed removal fails closed: the
++  // token file must never survive into the PR's test command.
 +  let token = ''
++  let tokenFile = ''
 +  if (typeof env.SDLC_GH_TOKEN_FILE === 'string' && env.SDLC_GH_TOKEN_FILE) {
-+    try { token = (await readFile(env.SDLC_GH_TOKEN_FILE, 'utf8')).trim() } catch { /* fall through to the environment */ }
++    tokenFile = env.SDLC_GH_TOKEN_FILE
++    try { token = (await readFile(tokenFile, 'utf8')).trim() } catch { tokenFile = '' }
 +  }
 +  if (!token) token = env.GITHUB_TOKEN || env.GH_TOKEN
 +  if (token) headers.Authorization = `Bearer ${token}`
 +  const comments = []
-+  for (let page = 1; page <= RESTRICTED_GRANT_COMMENT_PAGES; page++) {
-+    const res = await fetch(`https://api.github.com/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`, { headers })
-+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-+    const items = await res.json()
-+    if (!Array.isArray(items)) throw new Error('comments response is not a list')
-+    comments.push(...items)
-+    if (items.length < 100) return { comments, truncated: false }
++  let removed = !tokenFile
++  try {
++    for (let page = 1; page <= RESTRICTED_GRANT_COMMENT_PAGES; page++) {
++      const res = await fetch(`https://api.github.com/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`, { headers })
++      if (!res.ok) throw new Error(`HTTP ${res.status}`)
++      const items = await res.json()
++      if (!Array.isArray(items)) throw new Error('comments response is not a list')
++      comments.push(...items)
++      if (items.length < 100) break
++    }
++  } finally {
++    if (tokenFile) {
++      try { await rm(tokenFile, { force: true }); removed = true } catch { removed = false }
++    }
 +  }
-+  return { comments, truncated: true }
++  if (!removed) throw new Error('cannot remove the gate token file before the PR test command runs')
++  return { comments, truncated: comments.length >= RESTRICTED_GRANT_COMMENT_PAGES * 100 }
 +}
 +
 +/**
@@ -1207,12 +1210,9 @@ index bf9a821..e27c29b 100644
 + * @param {{base: string, head: string, repo: string, number: number, hits: {file: string, entry: string}[], paths: string[]}} args
 + * @returns {Promise<{name: string, status: string, message: string}[]>}
 + */
-+async function restrictedGrantChecks(context, { base, head, repo, headRepo, number, hits, paths }) {
++async function restrictedGrantChecks(context, { base, head, hits, paths }) {
 +  const name = 'protected-changes'
 +  const failClosed = message => [{ name, status: 'fail', message }]
-+  // Fork PRs (including deleted forks, whose head repository is null) are never
-+  // eligible for a restricted-files grant.
-+  if (headRepo !== repo) return failClosed('PR head repository is not the base repository; failing closed')
 +  let entries
 +  try {
 +    entries = await headFileEntries(context.cwd, context.env, base, head, hits.map(hit => hit.file))
@@ -1222,11 +1222,31 @@ index bf9a821..e27c29b 100644
 +  const restricted = findChangedRestrictedFiles(entries, paths)
 +  if (!restricted.length) return failClosed('protected paths changed but no restricted file entries could be built; failing closed')
 +  const summary = `${restricted.length} locked file(s): ${restricted.slice(0, 10).map(f => `${f.path}@${f.sha.slice(0, 7)}`).join(', ')}`
++  // Repo, PR number and the head repository are needed only for the restricted
++  // comment scan, never for ordinary PRs; a missing or forked identity fails
++  // closed on the same message that names the changed locked files.
++  let repo = ''
++  let headRepo
++  let number
++  try {
++    const pr = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request
++    repo = pr?.base?.repo?.full_name
++    headRepo = pr?.head?.repo?.full_name
++    number = pr?.number
++  } catch { /* identity is validated below */ }
++  if (typeof repo !== 'string' || !repo.includes('/') || !Number.isSafeInteger(number)) {
++    return failClosed(`PR changes ${restricted.length} protected path(s) and needs a verified sdlc-restricted-grant-v1 (PR event lacks repo or PR number): ${summary}`)
++  }
++  // Fork PRs (including deleted forks, whose head repository is null) are never
++  // eligible for a restricted-files grant.
++  if (headRepo !== repo) {
++    return failClosed(`PR changes ${restricted.length} protected path(s) and needs a verified sdlc-restricted-grant-v1 (PR head repository is not the base repository): ${summary}`)
++  }
 +  let credential
 +  try {
 +    credential = JSON.parse(await readAtCommit(context.cwd, context.env, base, 'rules/grant-credential.json'))
 +  } catch {
-+    return failClosed('cannot read the grant credential at the PR base commit; failing closed')
++    return failClosed(`cannot read the grant credential at the PR base commit (${summary}); failing closed`)
 +  }
 +  if (!credential || typeof credential !== 'object' || Array.isArray(credential)) {
 +    return failClosed('grant credential at the PR base commit is not an object; failing closed')
@@ -1280,16 +1300,32 @@ index bf9a821..e27c29b 100644
  /**
   * Attestation: PR authored by the App and carrying a container attestation for the current head.
   * Host-made PRs have neither. Reads only the event and the anchor baked into this image.
-@@ -246,6 +405,12 @@ export async function run(args, context) {
+@@ -246,6 +427,16 @@ export async function run(args, context) {
  
    checks.push(...await protectedPathChecks(context))
  
 +  // The short-lived token file is removed as soon as the authenticated scan is done
-+  // and always before the PR's test command starts.
++  // and always before the PR's test command starts; a failed removal fails closed.
 +  if (typeof context.env.SDLC_GH_TOKEN_FILE === 'string' && context.env.SDLC_GH_TOKEN_FILE) {
-+    try { await rm(context.env.SDLC_GH_TOKEN_FILE, { force: true }) } catch { /* the scan above already failed closed without it */ }
++    try {
++      await rm(context.env.SDLC_GH_TOKEN_FILE, { force: true })
++    } catch {
++      checks.push({ name: 'protected-changes', status: 'fail', message: 'cannot remove the gate token file before the PR test command runs' })
++    }
 +  }
 +
    checks.push(await attestationCheck(context))
    checks.push(await secretsCheck(context))
    checks.push(await bodyCheck(context))
+diff --git a/src/lib/contract-format.js b/src/lib/contract-format.js
+index 44fad18..ff05f29 100644
+--- a/src/lib/contract-format.js
++++ b/src/lib/contract-format.js
+@@ -32,6 +32,7 @@ export const LOCKED = [
+   "src/lib/protected.js",
+   "src/lib/attest.js",
+   "src/lib/plan-record.js",
++  "src/lib/restricted-grant.js",
+   "bin/merge-pr.mjs",
+   "bin/merge-pr.sh",
+   "image/**",

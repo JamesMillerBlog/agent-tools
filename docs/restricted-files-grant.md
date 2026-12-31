@@ -139,7 +139,10 @@ from its git subprocesses, feeds git exactly the hashed patch bytes through
 stdin, and never publishes, merges or touches credentials.
 
 The prepared patch carries the five enforcement files, the three locked
-workflows and the private-page proxy routes. Complete the switch-on in this
+workflows, the private-page proxy routes, and the lock entries that protect
+the verifier itself: `.sdlc/protected-paths` and `LOCKED` both gain
+`src/lib/restricted-grant.js`, so later PRs can weaken the verifier only
+through their own restricted-files grant. Complete the switch-on in this
 order: apply the patch, commit and push, then rebuild the container image and
 repin `image.lock` (the workflow image references follow the lock), then
 deploy the relay worker and page assets. The workflows' guarded dynamic import
@@ -149,8 +152,11 @@ through the old image's ci gate and the contract gate until the rebuilt image
 turns the full restricted enforcement on.
 
 After the switch-on lands and the image is repinned, later tickets edit
-locked files directly in their PRs with no admin patches; a follow-up change
-then aligns the repository tests that pin the pre-switch-on behavior (the same
-alignment pattern main used after the JAM-355/JAM-358 switch-ons), and locks
-`src/lib/restricted-grant.js` itself once the pinned planner test is amended
-to expect it.
+locked files directly in their PRs with no admin patches. An immediate
+post-switch-on follow-up change then aligns the repository tests that pin the
+pre-switch-on behavior (grant-page and merge-pr fixtures; the same alignment
+pattern main used after the JAM-355/JAM-358 switch-ons), carries the
+restricted-files metadata through the contract-gate annotations
+(`src/lib/contract-as-grant.js`), and removes the
+`!restrictedVerified` carve-out from `checkPullRequest` together with a
+planner-test amendment.

@@ -254,6 +254,9 @@ export function dockerRunArgs({
     `ORCA_SSH_PUBLIC_KEY=${publicKey}`,
     "-e",
     "SDLC_EGRESS=enforce",
+    ...(harness === "antigravity" && !PERSISTENT_INSTANCES.includes(instance)
+      ? ["-e", "SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity"]
+      : []),
     "-e",
     "SDLC_PRIVATE_TERMS=/run/sdlc/private-terms",
     image,

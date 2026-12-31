@@ -1,5 +1,5 @@
 diff --git a/.github/workflows/gate.yml b/.github/workflows/gate.yml
-index e7da3c9..3737cff 100644
+index dd511af..1ef1c45 100644
 --- a/.github/workflows/gate.yml
 +++ b/.github/workflows/gate.yml
 @@ -71,4 +71,8 @@ jobs:
@@ -12,7 +12,7 @@ index e7da3c9..3737cff 100644
 +          GITHUB_TOKEN: ${{ github.token }}
          run: GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" sdlc ci gate
 diff --git a/.github/workflows/grant-valid.yml b/.github/workflows/grant-valid.yml
-index 9f0438d..79ce3a8 100644
+index a875697..3fc423b 100644
 --- a/.github/workflows/grant-valid.yml
 +++ b/.github/workflows/grant-valid.yml
 @@ -2,6 +2,8 @@ name: SDLC grant job recheck
@@ -105,7 +105,7 @@ index 9f0438d..79ce3a8 100644
                console.error(`PR ${pr.number}: ${error.message}`);
                failure ??= error;
 diff --git a/.github/workflows/self-gate.yml b/.github/workflows/self-gate.yml
-index 8dd4058..9ced1e7 100644
+index 3fb2003..2dd155f 100644
 --- a/.github/workflows/self-gate.yml
 +++ b/.github/workflows/self-gate.yml
 @@ -52,6 +52,7 @@ jobs:
@@ -116,14 +116,15 @@ index 8dd4058..9ced1e7 100644
              MAX_COMMENT_PAGES,
              MAX_FILE_PAGES,
              MAX_PR_FILES,
-@@ -132,6 +133,19 @@ jobs:
+@@ -131,6 +132,19 @@ jobs:
+                       if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
                          fail('live PR changed mid-validation (changed_files count)');
                        }
-                       if (cgRes.grantExp && Date.parse(cgRes.grantExp) <= Date.now()) fail(`contract merge grant expired at ${cgRes.grantExp}`);
 +                      // JAM-428: locked files changed on this head require BOTH the normal merge
 +                      // grant (verified above) AND a verified sdlc-restricted-grant-v1 bound to
 +                      // the exact changed locked files and their head blob SHAs. Wait while the
-+                      // restricted grant is missing; fail closed on any other error.
++                      // restricted grant is missing; fail closed on any other error. The grant's
++                      // own expiry is re-checked AFTER these API reads, never before them.
 +                      const cgRestricted = await enforceRestrictedGrant(api, repo, root, pr, number, head, null, comments, () => Promise.resolve(loaded), Date.now());
 +                      if (!cgRestricted.ok) {
 +                        if (cgRestricted.code === 'restricted_grant_missing') {
@@ -132,14 +133,14 @@ index 8dd4058..9ced1e7 100644
 +                        }
 +                        fail(cgRestricted.reason ?? 'restricted-files grant verification failed');
 +                      }
-+
+                       if (cgRes.grantExp && Date.parse(cgRes.grantExp) <= Date.now()) fail(`contract merge grant expired at ${cgRes.grantExp}`);
                        writeSummary(`### sdlc / grant-valid: passed\n\nPR #${number}: Contract-as-grant verified for head ${head.slice(0, 7)}.`);
                        console.log(`PR ${number}: Current-head contract-as-grant valid`);
-                       process.exit(0);
-@@ -182,6 +196,19 @@ jobs:
+@@ -180,7 +194,20 @@ jobs:
+               if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
+                 fail('live PR changed mid-validation (changed_files count)');
                }
-               // Expiry re-check immediately before reporting success (closes the mid-run expiry race).
-               if (result.grantExp && Date.parse(result.grantExp) <= Date.now()) fail(`passkey grant expired at ${result.grantExp}`);
+-              // Expiry re-check immediately before reporting success (closes the mid-run expiry race).
 +              // JAM-428: locked files changed on this head require BOTH the normal merge
 +              // grant (verified above) AND a verified sdlc-restricted-grant-v1 bound to
 +              // the exact changed locked files and their head blob SHAs. Wait while the
@@ -152,10 +153,11 @@ index 8dd4058..9ced1e7 100644
 +                }
 +                fail(pkRestricted.reason ?? 'restricted-files grant verification failed');
 +              }
-+
++              // Expiry re-check immediately before reporting success (closes the mid-run
++              // expiry race the restricted API reads above can reopen).
+               if (result.grantExp && Date.parse(result.grantExp) <= Date.now()) fail(`passkey grant expired at ${result.grantExp}`);
                writeSummary(`### sdlc / grant-valid: passed\n\nPR #${number}: Passkey grant verified for head ${head.slice(0, 7)}.`);
                console.log(`PR ${number}: Current-head passkey grant valid`);
-               process.exit(0);
 diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
 index 52513ea..365ba27 100644
 --- a/bin/grant-valid.mjs
@@ -446,7 +448,7 @@ index b025007..819baed 100644
      const wfList = async () => {
        const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);
 diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
-index aa431eb..74cb208 100644
+index aa431eb..aeeb604 100644
 --- a/grant-page-src/grant.js
 +++ b/grant-page-src/grant.js
 @@ -74,6 +74,73 @@ export function encodeGrantLine(grant) {
@@ -554,7 +556,7 @@ index aa431eb..74cb208 100644
      if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
      let pull;
      try { pull = await fetchHead(ref); } catch { item.refused = 'Could not load this pull request.'; return item; }
-@@ -157,6 +245,46 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -157,6 +245,50 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          item.checks = latestCheckRuns(runs?.check_runs);
        } catch { item.checksError = true; }
      }
@@ -585,11 +587,15 @@ index aa431eb..74cb208 100644
 +            if (item.restricted.length > 64) {
 +              item.refused = 'Too many restricted files for one grant (at most 64).';
 +            } else {
++              // Byte-accurate: the payload is UTF-8 JSON, then base64url-encoded (4/3
++              // expansion); 768 bytes cover the proof fields, and the verifier's
++              // 16-KiB input cap also bounds the relay's JSON wrapper.
++              const payloadBytes = new TextEncoder().encode(JSON.stringify({
++                kind: 'restricted-files', repo: ref.repo, pr: ref.pr, head: item.sha, exp: '',
++                files: item.restricted.map(f => ({ path: f.path, sha: f.sha, status: f.status })),
++              })).length;
 +              const estimate = RESTRICTED_GRANT_PREFIX.length + 1 + 768
-+                + JSON.stringify({
-+                  kind: 'restricted-files', repo: ref.repo, pr: ref.pr, head: item.sha, exp: '',
-+                  files: item.restricted.map(f => ({ path: f.path, sha: f.sha, status: f.status })),
-+                }).length;
++                + Math.ceil(payloadBytes * 4 / 3);
 +              if (estimate > 15 * 1024) item.refused = 'Restricted-file list too large for one grant line.';
 +            }
 +          }
@@ -601,7 +607,7 @@ index aa431eb..74cb208 100644
      return item;
    }
  
-@@ -186,12 +314,33 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -186,12 +318,33 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          ul.append(el('li', `${c.name}: ${c.result}`, checkClass));
        }
        card.append(ul);
@@ -636,7 +642,7 @@ index aa431eb..74cb208 100644
      if (state.request) $('exp').textContent = grantable.length ? `Grant expires ${state.request.exp} (at most 24 hours from now).${state.request.returnIgnored ? ' The return address was not a local receiver and is ignored; you will copy the grant line instead.' : ''}` : '';
      else $('exp').textContent = grantable.length ? `Grant expires ${isoSeconds(now() + EXP_MS)} (23 hours from now, at most 24 hours).` : '';
    }
-@@ -230,6 +379,12 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -230,6 +383,12 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      try {
        const grantable = state.items.filter(i => !i.refused);
        if (!grantable.length) return;
@@ -649,7 +655,7 @@ index aa431eb..74cb208 100644
        // Re-fetch heads right before signing. Any change aborts: nothing is signed.
        let changed = false;
        for (const it of grantable) {
-@@ -263,12 +418,41 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -263,12 +422,48 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          clientDataJSON,
          signature: toBase64Url(new Uint8Array(r.signature)),
        });
@@ -688,21 +694,46 @@ index aa431eb..74cb208 100644
 +      $('signed').textContent = entries.map(e => `${e.repo}#${e.pr} @ ${e.sha.slice(0, 7)}`).join('\n') + `\nexpires ${exp}` + restrictedLines.map(r => `\nrestricted files granted for #${r.pr}`).join('');
        status('Signed. Copy the grant line below.');
        // Relay first and awaited: navigating to the local receiver would abort an in-flight fetch.
-       await submitToRelay(line, entries, exp);
-+      for (const r of restrictedLines) await submitRestrictedToRelay(r);
+-      await submitToRelay(line, entries, exp);
++      // Every submission result is retained; one terminal status at the end reports the
++      // combined outcome instead of leaving the last "Sending..." line on screen.
++      const relayResults = [await submitToRelay(line, entries, exp)];
++      for (const r of restrictedLines) relayResults.push(await submitRestrictedToRelay(r));
++      const posted = relayResults.filter(Boolean);
++      const relayFailed = posted.filter(r => r.ok === false);
++      if (relayFailed.length === 1) status(`The relay did not accept ${relayFailed[0].what}. Copy the grant line below instead.`, 'error');
++      else if (relayFailed.length > 1) status(`The relay did not accept ${relayFailed.length} grant submission(s). Copy the grant line below instead.`, 'error');
++      else if (posted.length) status(`Granted: ${entries.length} pull request(s)${restrictedLines.length ? ` plus ${restrictedLines.length} restricted-file grant(s)` : ''} posted by the relay.`);
        if (state.request?.returnUrl) {
          try {
            status('Signed. Sending it to the local receiver…');
-@@ -319,6 +503,29 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
-     else status(`The relay refused (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)}). Copy the grant line below instead.`, 'error');
-   }
- 
+@@ -307,16 +502,37 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+       });
+       try { body = await res.json(); } catch { body = null; }
+     } catch {
+-      status('Signed, but the relay could not be reached. Copy the grant line below instead.', 'error');
+-      return;
++      // No terminal status here: the caller reports the combined outcome.
++      return { ok: false, what: 'the merge grant (relay unreachable)' };
+     }
+     const allOk = res.ok && body?.ok === true && Array.isArray(body.results)
+       && body.results.length === entries.length
+       && body.results.every(r => r?.status === 'posted' || r?.status === 'skipped');
+     if (Array.isArray(body?.results)) show(body.results);
+-    if (allOk) status(`Granted: ${entries.length} pull request(s) posted by the relay.`);
+-    else if (Array.isArray(body?.results)) status('The relay did not grant every pull request. See the marks above; copy the grant line below to retry by hand.', 'error');
+-    else status(`The relay refused (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)}). Copy the grant line below instead.`, 'error');
++    if (allOk) return { ok: true, what: 'the merge grant' };
++    if (Array.isArray(body?.results)) return { ok: false, what: 'every merge grant entry' };
++    return { ok: false, what: `the merge grant (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)})` };
++  }
++
 +  // One-tap relay (JAM-428) for a restricted-files grant line: POST {line} to
 +  // relayUrl/grant. `credentials: 'same-origin'` matches what build-assets.mjs
 +  // rewrites the v2 relay call to: the private page needs its Access cookie, and a
 +  // cross-origin public relay gets no credentials either way.
 +  async function submitRestrictedToRelay({ pr, line }) {
-+    if (!cfg.relayUrl) return;
++    if (!cfg.relayUrl) return null;
 +    status(`Sending the restricted-files grant for #${pr} to the relay…`);
 +    let res; let body = null;
 +    try {
@@ -712,22 +743,50 @@ index aa431eb..74cb208 100644
 +      });
 +      try { body = await res.json(); } catch { body = null; }
 +    } catch {
-+      status(`Signed the restricted-files grant for #${pr}, but the relay could not be reached. Copy the grant line below.`, 'error');
-+      return;
++      return { ok: false, what: `the restricted-files grant for #${pr} (relay unreachable)` };
 +    }
-+    if (!(res.ok && body?.ok === true)) {
-+      status(`The relay refused the restricted-files grant for #${pr} (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)}). Copy the grant line below.`, 'error');
-+    }
-+  }
-+
++    if (res.ok && body?.ok === true) return { ok: true, what: `the restricted-files grant for #${pr}` };
++    return { ok: false, what: `the restricted-files grant for #${pr} (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)})` };
+   }
+ 
    async function copy() {
-     const text = $('out').value;
-     try { await win.navigator.clipboard.writeText(text); status('Copied.'); }
 diff --git a/relay/private-page.mjs b/relay/private-page.mjs
-index ee4c89e..481badd 100644
+index ee4c89e..90e6b8f 100644
 --- a/relay/private-page.mjs
 +++ b/relay/private-page.mjs
-@@ -58,8 +58,11 @@ async function boundedJson(upstream) {
+@@ -5,6 +5,11 @@ export const CSP =
+   "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+ const API_PREFIX = "/api/github";
+ export const API_MAX_BYTES = 256 * 1024;
++// JAM-428: the changed-file pages carry upstream diff bodies ("patch" fields) that
++// the projection strips only after reading. 100 files with a few KB of diff each
++// exceed the generic 256-KiB cap, so the files route reads with its own bound;
++// anything beyond it still fails closed (502), never silently truncates.
++export const API_FILES_MAX_BYTES = 4 * 1024 * 1024;
+ export const API_PER_IP = 90;
+ export const API_GLOBAL = 300;
+ const hits = new Map();
+@@ -30,8 +35,8 @@ function apiLimited(request, now) {
+   return hit.count > API_PER_IP;
+ }
+ 
+-async function boundedJson(upstream) {
+-  if (Number(upstream.headers.get("Content-Length")) > API_MAX_BYTES) {
++async function boundedJson(upstream, maxBytes = API_MAX_BYTES) {
++  if (Number(upstream.headers.get("Content-Length")) > maxBytes) {
+     await upstream.body?.cancel();
+     throw new Error("upstream too large");
+   }
+@@ -44,7 +49,7 @@ async function boundedJson(upstream) {
+       const { value, done } = await reader.read();
+       if (done) break;
+       bytes += value.byteLength;
+-      if (bytes > API_MAX_BYTES) throw new Error("upstream too large");
++      if (bytes > maxBytes) throw new Error("upstream too large");
+       chunks.push(value);
+     }
+     const joined = new Uint8Array(bytes);
+@@ -58,8 +63,11 @@ async function boundedJson(upstream) {
      await reader.cancel();
    }
  }
@@ -740,7 +799,7 @@ index ee4c89e..481badd 100644
  
  function response(body, status = 200) {
    return new Response(body, {
-@@ -84,9 +87,12 @@ function secured(result) {
+@@ -84,9 +92,12 @@ function secured(result) {
  
  async function publicGithub(request, url, fetchFn, now, githubToken) {
    const path = url.pathname.slice(API_PREFIX.length);
@@ -754,7 +813,13 @@ index ee4c89e..481badd 100644
    if (!PUBLIC_READ.test(path) || !validQuery)
      return response('{"error":"not_found"}', 404);
    if (request.method !== "GET")
-@@ -129,6 +135,12 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
+@@ -124,11 +135,17 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
+       upstream.status === 404 ? 404 : 502,
+     );
+   }
+-  const data = await boundedJson(upstream);
++  const data = await boundedJson(upstream, path.endsWith("/files") ? API_FILES_MAX_BYTES : API_MAX_BYTES);
+   // Project only fields the page reads. Never forward response headers, arbitrary
    // JSON fields, pagination links, upstream error bodies or credential material.
    const text = (value) =>
      typeof value === "string" ? value.slice(0, 512) : "";
@@ -767,7 +832,7 @@ index ee4c89e..481badd 100644
    const projected = path.endsWith("/check-runs")
      ? {
          check_runs: (Array.isArray(data?.check_runs) ? data.check_runs : [])
-@@ -145,13 +157,35 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
+@@ -145,13 +162,35 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
              completed_at: text(run?.completed_at),
            })),
        }

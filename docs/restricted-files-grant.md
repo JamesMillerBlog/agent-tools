@@ -1,0 +1,115 @@
+# Restricted-files grant (`sdlc-restricted-grant-v1`)
+
+[JAM-428](https://linear.app/james-miller-home-lab/issue/JAM-428) replaces
+admin-patch landings with a content-hash-bound restricted-files grant, so
+contained workspace builders can edit locked files directly in their PRs while
+requiring BOTH the normal merge grant AND a passkey-signed grant bound to the
+exact changed locked files.
+
+## Format
+
+A `sdlc-restricted-grant-v1` line is `sdlc-restricted-grant-v1 <base64url JSON>`
+with a canonical signed payload:
+
+```json
+{
+  "exp": "2026-12-29T10:00:00.000Z",
+  "files": [
+    {
+      "path": "bin/grant-valid.mjs",
+      "sha": "<40-hex git blob sha or 'deleted'>",
+      "status": "modified"
+    }
+  ],
+  "head": "<40-hex head_sha>",
+  "kind": "restricted-files",
+  "pr": 188,
+  "repo": "JamesMillerBlog/agent-tools"
+}
+```
+
+Invariants (all enforced in `src/lib/restricted-grant.js`):
+
+- `files` is non-empty (`1..64`), strictly sorted by `path` in UTF-16 order, no
+  duplicates, valid `status` in `added|modified|removed|renamed|copied`, and
+  `sha` is the exact 40-hex Git blob SHA at `head_sha` — or exactly `"deleted"`
+  when the status is `removed`.
+- Lifetime capped at 24 hours: `exp > now` and `exp - now <= 24h`.
+- ES256 WebAuthn signature verified against `rules/grant-credential.json` read
+  from the trusted base commit / default branch, enforcing `webauthn.get`,
+  `crossOrigin !== true`, `origin`, `rpId`, and UP+UV flags.
+- The challenge is
+  `base64url(SHA-256("sdlc-restricted-grant-v1\n" + canonical JSON))`, so the
+  signature covers the exact `{ repo, pr, head, files, exp }` tuple.
+
+The grant is stored as a PR issue comment (`<!-- sdlc-restricted-grant-v1 … -->`)
+posted by the relay, exactly like `sdlc-grant-v2`. Comment author is never
+authority: the signature is.
+
+## Single source of truth for locked files
+
+The locked-file list is never duplicated. Runtime matching reuses
+`matchProtected` from `src/lib/protected.js` (`.sdlc/protected-paths` semantics),
+and `.sdlc/protected-paths` itself is always read from the trusted base commit
+(`readAtCommit`) or the default branch through the API — never from the PR
+checkout. Offline contract validation uses `LOCKED` in
+`src/lib/contract-format.js`, kept aligned with `.sdlc/protected-paths`.
+
+## Enforcement
+
+Whenever `findChangedRestrictedFiles(files, protectedGlobs)` is non-empty:
+
+- `sdlc ci gate` (`protected-changes`): fails closed unless a verified
+  `sdlc-restricted-grant-v1` matches the exact changed locked files and their
+  head blob SHAs (blob SHAs read from trusted git history).
+- `sdlc / grant-valid` (`verifyRestrictedGrantForPr` in `bin/grant-valid.mjs`)
+  and the host merge path (`verifiedRestrictedGrantExists` in
+  `bin/merge-pr.mjs`): require BOTH the normal merge grant
+  (`sdlc-grant-v2` or an opted-in contract grant) AND a valid
+  `sdlc-restricted-grant-v1`.
+- Any post-signing edit, added/removed locked file, expiry, wrong
+  repo/PR/head, fork PR, 3000-file truncation, or unreadable
+  `.sdlc/protected-paths` voids the grant and blocks the merge.
+
+## Contract schema
+
+Future proof contracts list the exact literal locked paths in BOTH
+`allowed-files` and `restricted-files`. `validateContract` accepts an explicit
+literal locked path only when it is listed in `restricted-files`; globs over
+locked trees (`bin/**`, `.github/**`, …) are still unconditionally refused, and
+`plannerTests` overlap is still refused regardless. Rule 1 (contained-only
+push/attestation) and Rule 4 (planner-test immutability, `main`-version
+gate/grant checks) remain strictly enforced even when a restricted-files grant
+is present.
+
+## Batch-approval page
+
+`grant-page-src/grant.js` renders every changed locked file (path, status,
+additions/deletions, short blob SHA) with ONE unchecked-by-default checkbox:
+`Approve restricted-file changes for this PR (exact files and hashes above)`.
+Signing stays disabled until every PR with restricted files has its checkbox
+ticked; the passkey tap then emits `sdlc-grant-v2` AND one
+`sdlc-restricted-grant-v1` per such PR, both posted through the relay
+(`relay/worker.js` verifies and routes both).
+
+## One-time switch-on
+
+Because JAM-428 itself edits gate and merge rules, the first landing cannot use
+the grant yet. The bootstrap PR ships the enforcement as
+`patches/restricted-files-grant/switch-on.patch` plus a prepared host-only
+script. After it merges, James runs on his Mac (never inside a container):
+
+```sh
+# Step 1: read-only preview — lists the exact locked files, verifies the patch
+# SHA-256, requires a clean tree and a clean git apply --check.
+node scripts/switch-on-restricted-grant.mjs --patch patches/restricted-files-grant/switch-on.patch --expected-sha256 <SHA256>
+
+# Step 2: apply to the working tree (James inspects the diff and commits himself).
+node scripts/switch-on-restricted-grant.mjs --patch patches/restricted-files-grant/switch-on.patch --expected-sha256 <SHA256> --apply
+```
+
+The script refuses inside any container, on patch SHA-256 drift
+(`HASH_MISMATCH`), on a dirty tree (`DIRTY_TREE`) or when the patch no longer
+applies (`PATCH_DRIFT`), and never publishes, merges or touches credentials.
+After the switch-on lands and the container image is rebuilt, later tickets
+edit locked files directly in their PRs with no admin patches.

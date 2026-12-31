@@ -1,3 +1,15 @@
+diff --git a/.sdlc/protected-paths b/.sdlc/protected-paths
+index e614c03..c481b6e 100644
+--- a/.sdlc/protected-paths
++++ b/.sdlc/protected-paths
+@@ -8,6 +8,7 @@ patches/cp2/**
+ patches/cp2b/**
+ src/commands/ci.js
+ src/lib/protected.js
++src/lib/restricted-grant.js
+ src/lib/attest.js
+ src/lib/plan-record.js
+ rules/planner-credential.json
 diff --git a/bin/grant-valid.mjs b/bin/grant-valid.mjs
 index 52513ea..f31487a 100644
 --- a/bin/grant-valid.mjs
@@ -245,14 +257,17 @@ index b025007..2f1f7c0 100644
      const wfList = async () => {
        const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);
 diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
-index aa431eb..cf609b7 100644
+index aa431eb..8720a60 100644
 --- a/grant-page-src/grant.js
 +++ b/grant-page-src/grant.js
-@@ -74,6 +74,61 @@ export function encodeGrantLine(grant) {
+@@ -74,6 +74,68 @@ export function encodeGrantLine(grant) {
    return `sdlc-grant-v2 ${toBase64Url(new TextEncoder().encode(JSON.stringify(obj)))}`;
  }
  
 +export const RESTRICTED_GRANT_PREFIX = 'sdlc-restricted-grant-v1';
++// Bounded changed-file pagination, mirroring the 3000-file cap of the gate and
++// grant-valid enforcement (30 pages of 100).
++export const MAX_PR_FILE_PAGES = 30;
 +const RESTRICTED_KIND = 'restricted-files';
 +
 +// Canonical JSON with recursively sorted keys, vendored byte-for-byte from
@@ -293,15 +308,19 @@ index aa431eb..cf609b7 100644
 +  const out = [];
 +  for (const f of Array.isArray(files) ? files : []) {
 +    if (!f || typeof f.filename !== 'string') continue;
-+    const status = ['added', 'modified', 'removed', 'renamed', 'copied'].includes(f.status) ? f.status : null;
-+    if (!status) continue;
++    // Fail closed on unexpected statuses (e.g. "changed"): a locked path always
++    // counts as changed, whatever GitHub calls it. Renames and copies contribute
++    // an "added" entry for the new path and, for renames, a "removed" entry for
++    // the old path - the same canonical D/A pair every producer and verifier uses.
++    const status = ['added', 'modified', 'removed', 'renamed', 'copied'].includes(f.status) ? f.status : 'modified';
++    const ownStatus = status === 'renamed' || status === 'copied' ? 'added' : status;
 +    const names = [f.filename];
 +    if (status === 'renamed' && typeof f.previous_filename === 'string' && f.previous_filename !== f.filename) names.push(f.previous_filename);
 +    for (const name of names) {
 +      if (!patterns.some(p => p.test(name))) continue;
 +      const own = name === f.filename;
-+      const sha = !own || status === 'removed' || typeof f.sha !== 'string' || !SHA40.test(f.sha) ? 'deleted' : f.sha;
-+      out.push({ path: name, sha, status: own ? status : 'removed', additions: f.additions, deletions: f.deletions });
++      const sha = !own || ownStatus === 'removed' || typeof f.sha !== 'string' || !SHA40.test(f.sha) ? 'deleted' : f.sha;
++      out.push({ path: name, sha, status: own ? ownStatus : 'removed', additions: f.additions, deletions: f.deletions });
 +    }
 +  }
 +  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -310,7 +329,7 @@ index aa431eb..cf609b7 100644
  export const isoSeconds = ms => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
  
  function safePrUrl(repo, pr, htmlUrl) {
-@@ -138,8 +193,27 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -138,8 +200,27 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      return pull;
    }
  
@@ -339,7 +358,7 @@ index aa431eb..cf609b7 100644
      if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
      let pull;
      try { pull = await fetchHead(ref); } catch { item.refused = 'Could not load this pull request.'; return item; }
-@@ -157,6 +231,22 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -157,6 +238,31 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          item.checks = latestCheckRuns(runs?.check_runs);
        } catch { item.checksError = true; }
      }
@@ -347,10 +366,19 @@ index aa431eb..cf609b7 100644
 +      // Restricted files (JAM-428): every changed locked file with its exact blob SHA.
 +      // Fail closed: an unreadable file list or protected-paths list refuses the PR.
 +      try {
-+        const files = await getJson(`${cfg.apiBase}/repos/${ref.repo}/pulls/${ref.pr}/files?per_page=100`);
-+        if (!Array.isArray(files) || files.length >= 100) {
-+          item.refused = 'Could not read every changed file of this pull request.';
-+        } else {
++        // Bounded pagination, mirroring the enforcement helpers' 3000-file cap:
++        // only a list that cannot be completed within the cap refuses the PR.
++        const files = [];
++        for (let page = 1; page <= MAX_PR_FILE_PAGES; page++) {
++          const part = await getJson(`${cfg.apiBase}/repos/${ref.repo}/pulls/${ref.pr}/files?per_page=100&page=${page}`);
++          if (!Array.isArray(part)) throw new Error('files response is not a list');
++          files.push(...part);
++          if (part.length < 100) break;
++          if (page === MAX_PR_FILE_PAGES) {
++            item.refused = 'Could not read every changed file of this pull request (file list too large).';
++          }
++        }
++        if (!item.refused) {
 +          const globs = await loadProtectedGlobs(ref.repo);
 +          if (globs === null) item.refused = 'Could not read the protected-paths list of this repository.';
 +          else item.restricted = changedRestrictedFiles(files, globs);
@@ -362,7 +390,7 @@ index aa431eb..cf609b7 100644
      return item;
    }
  
-@@ -186,12 +276,33 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -186,12 +292,33 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          ul.append(el('li', `${c.name}: ${c.result}`, checkClass));
        }
        card.append(ul);
@@ -397,7 +425,7 @@ index aa431eb..cf609b7 100644
      if (state.request) $('exp').textContent = grantable.length ? `Grant expires ${state.request.exp} (at most 24 hours from now).${state.request.returnIgnored ? ' The return address was not a local receiver and is ignored; you will copy the grant line instead.' : ''}` : '';
      else $('exp').textContent = grantable.length ? `Grant expires ${isoSeconds(now() + EXP_MS)} (23 hours from now, at most 24 hours).` : '';
    }
-@@ -263,12 +374,41 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -263,12 +390,41 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          clientDataJSON,
          signature: toBase64Url(new Uint8Array(r.signature)),
        });
@@ -441,7 +469,7 @@ index aa431eb..cf609b7 100644
        if (state.request?.returnUrl) {
          try {
            status('Signed. Sending it to the local receiver…');
-@@ -319,6 +459,29 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -319,6 +475,29 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      else status(`The relay refused (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)}). Copy the grant line below instead.`, 'error');
    }
  
@@ -472,10 +500,10 @@ index aa431eb..cf609b7 100644
      const text = $('out').value;
      try { await win.navigator.clipboard.writeText(text); status('Copied.'); }
 diff --git a/relay/worker.js b/relay/worker.js
-index d8f36b3..455f7bd 100644
+index d8f36b3..cc5c602 100644
 --- a/relay/worker.js
 +++ b/relay/worker.js
-@@ -15,12 +15,84 @@ import {
+@@ -15,12 +15,86 @@ import {
    parseGrantLine,
    GRANT_PREFIX,
  } from '../src/lib/grant.js';
@@ -540,7 +568,9 @@ index d8f36b3..455f7bd 100644
 +  }
 +
 +  const entry = { repo: g.repo, pr: g.pr };
-+  const existing = await commentAlreadyPosted(gh, t.token, entry, line);
++  // Idempotency for the restricted format: retries of the same signed line are
++  // skipped instead of posting a duplicate comment.
++  const existing = await commentAlreadyPosted(gh, t.token, entry, line, body => extractRestrictedGrantLines(body, 1)[0] ?? null);
 +  if (existing.error) return { ok: false, status: 'failed', reason: existing.error };
 +  if (existing.exists) {
 +    logEvent('restricted_relayed', { entries: [`${g.repo}#${g.pr}`], results: [`${g.repo}#${g.pr}:skipped`] });
@@ -561,7 +591,27 @@ index d8f36b3..455f7bd 100644
  export const ALLOWED_PATH = '/grant';
  export const MAX_BODY_BYTES = 16 * 1024;
  // Idempotency scan: newest-first pages of issue comments (bounded; a flood cannot
-@@ -306,7 +378,7 @@ export async function handleRequest(request, env, deps = {}) {
+@@ -221,7 +295,9 @@ async function checkEntry(gh, token, entry) {
+ }
+ 
+ // Idempotent by the hidden signed line, whatever the surrounding text or format.
+-async function commentAlreadyPosted(gh, token, entry, line) {
++// The extractLine argument picks the grant line of the submitted format out of a
++// comment body: v2 merge grants and restricted-files grants use different prefixes.
++async function commentAlreadyPosted(gh, token, entry, line, extractLine = extractGrantLine) {
+   for (let page = 1; page <= MAX_IDEMPOTENCY_PAGES; page++) {
+     const r = await gh(
+       `https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments?per_page=100&page=${page}`,
+@@ -231,7 +307,7 @@ async function commentAlreadyPosted(gh, token, entry, line) {
+     let comments;
+     try { comments = await r.res.json(); } catch { return { error: 'comment_scan_failed:invalid' }; }
+     if (!Array.isArray(comments)) return { error: 'comment_scan_failed' };
+-    if (comments.some(c => extractGrantLine(c?.body) === line)) return { exists: true };
++    if (comments.some(c => extractLine(c?.body) === line)) return { exists: true };
+     if (comments.length < 100) return { exists: false };
+   }
+   return { error: 'comment_scan_failed' };
+@@ -306,7 +382,7 @@ export async function handleRequest(request, env, deps = {}) {
    const line = payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.line === 'string'
      ? payload.line
      : null;
@@ -570,7 +620,7 @@ index d8f36b3..455f7bd 100644
      return jsonResponse(400, { ok: false, error: 'expected_grant_line' }, cors);
    }
  
-@@ -445,6 +517,18 @@ export async function handleRequest(request, env, deps = {}) {
+@@ -445,6 +521,18 @@ export async function handleRequest(request, env, deps = {}) {
      );
    }
  
@@ -590,7 +640,7 @@ index d8f36b3..455f7bd 100644
    // probe; a valid batch assertion proves the signature covers the WHOLE entry list
    // (challenge = all entries + exp), the credential, exp window, origin, rpId and flags.
 diff --git a/src/commands/ci.js b/src/commands/ci.js
-index bf9a821..62dcef0 100644
+index bf9a821..40343b6 100644
 --- a/src/commands/ci.js
 +++ b/src/commands/ci.js
 @@ -6,6 +6,7 @@ import { promisify } from 'node:util'
@@ -601,7 +651,22 @@ index bf9a821..62dcef0 100644
  import { matchesContractGlob } from '../lib/contract-format.js'
  import { checkBody } from '../lib/pr-body.js'
  import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
-@@ -144,8 +145,9 @@ async function secretsCheck(context) {
+@@ -95,8 +96,13 @@ export function renderSummary(checks) {
+  */
+ function runTests(command, context) {
+   return new Promise(resolve => {
++    // The PR's test command must never see a workflow token: strip it from the
++    // child environment (the restricted-grant comment scan above still uses it).
++    const childEnv = { ...context.env }
++    delete childEnv.GITHUB_TOKEN
++    delete childEnv.GH_TOKEN
+     const child = spawn('/bin/sh', ['-c', command], {
+-      cwd: context.cwd, env: context.env, stdio: ['ignore', 'pipe', 'pipe'],
++      cwd: context.cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'],
+     })
+     child.stdout.on('data', chunk => context.stderr(chunk.toString()))
+     child.stderr.on('data', chunk => context.stderr(chunk.toString()))
+@@ -144,8 +150,9 @@ async function secretsCheck(context) {
  /**
   * Trusted-base enforcement: the protected list is read from the PR base commit, never
   * the PR checkout, so a PR cannot edit its own list. Any path changed between
@@ -613,7 +678,7 @@ index bf9a821..62dcef0 100644
   * @param {import('../cli.js').CommandContext} context
   * @returns {Promise<{name: string, status: string, message: string}[]>}
   */
-@@ -154,12 +156,17 @@ async function protectedPathChecks(context) {
+@@ -154,12 +161,17 @@ async function protectedPathChecks(context) {
    const changes = 'protected-changes'
    let base
    let head
@@ -631,7 +696,7 @@ index bf9a821..62dcef0 100644
    } catch {
      return [{ name: syntax, status: 'fail', message: 'PR event lacks base/head SHAs; cannot read trusted protected-paths' }]
    }
-@@ -174,15 +181,124 @@ async function protectedPathChecks(context) {
+@@ -174,15 +186,124 @@ async function protectedPathChecks(context) {
    const results = [{ name: syntax, status: 'pass', message: `${paths.length} valid paths (read from base ${base.slice(0, 12)})` }]
    try {
      const hits = matchProtected(await changedPaths(context.cwd, context.env, base, head), paths)
@@ -759,3 +824,15 @@ index bf9a821..62dcef0 100644
  /**
   * Attestation: PR authored by the App and carrying a container attestation for the current head.
   * Host-made PRs have neither. Reads only the event and the anchor baked into this image.
+diff --git a/src/lib/contract-format.js b/src/lib/contract-format.js
+index 44fad18..ff05f29 100644
+--- a/src/lib/contract-format.js
++++ b/src/lib/contract-format.js
+@@ -32,6 +32,7 @@ export const LOCKED = [
+   "src/lib/protected.js",
+   "src/lib/attest.js",
+   "src/lib/plan-record.js",
++  "src/lib/restricted-grant.js",
+   "bin/merge-pr.mjs",
+   "bin/merge-pr.sh",
+   "image/**",

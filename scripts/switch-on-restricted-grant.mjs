@@ -141,6 +141,23 @@ function detectContainer() {
   );
 }
 
+// Git subprocesses must target the given cwd only: inherited repository-location
+// variables (GIT_DIR, GIT_WORK_TREE, ...) would silently redirect them to another
+// repository, so every git call runs with a scrubbed environment.
+function gitEnv() {
+  const env = { ...process.env };
+  for (const key of [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_COMMON_DIR',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  ])
+    delete env[key];
+  return env;
+}
+
 /**
  * Preview (default) or apply the prepared JAM-428 switch-on patch on the host.
  * Preview never modifies the working tree. Both modes require a clean tree, an
@@ -175,6 +192,7 @@ export async function runSwitchOn({
     repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], {
       cwd,
       encoding: 'utf8',
+      env: gitEnv(),
     }).trim();
   } catch (err) {
     return {
@@ -219,6 +237,7 @@ export async function runSwitchOn({
   const status = execFileSync('git', ['status', '--porcelain'], {
     cwd: repoRoot,
     encoding: 'utf8',
+    env: gitEnv(),
   }).trim();
   if (status) {
     return {
@@ -234,6 +253,7 @@ export async function runSwitchOn({
     execFileSync('git', ['apply', '--check', targetPatch], {
       cwd: repoRoot,
       encoding: 'utf8',
+      env: gitEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (err) {
@@ -261,6 +281,7 @@ export async function runSwitchOn({
   execFileSync('git', ['apply', targetPatch], {
     cwd: repoRoot,
     encoding: 'utf8',
+    env: gitEnv(),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 

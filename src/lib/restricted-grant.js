@@ -373,10 +373,21 @@ export function findChangedRestrictedFiles(files, protectedGlobs) {
   const entries = [];
   for (const f of files) {
     if (!f || typeof f.filename !== 'string') continue;
-    if (!FILE_STATUSES.includes(f.status)) continue;
-    entries.push(f);
+    // Fail closed on unexpected statuses (e.g. "changed"): a locked path always
+    // counts as a changed restricted file, whatever GitHub calls the change.
+    const status = FILE_STATUSES.includes(f.status) ? f.status : 'modified';
+    // Canonical rename/copy representation shared by every producer and consumer
+    // (page, gate, grant-valid, merge-pr): the new path is an addition and, for a
+    // rename, the old path a removal - exactly the D/A pair that
+    // git diff --no-renames yields in the gate, so a grant signed by the page can
+    // verify there. A copied file's source keeps existing and is not listed.
+    entries.push({
+      filename: f.filename,
+      status: status === 'renamed' || status === 'copied' ? 'added' : status,
+      sha: f.sha,
+    });
     if (
-      f.status === 'renamed' &&
+      status === 'renamed' &&
       typeof f.previous_filename === 'string' &&
       f.previous_filename !== f.filename
     ) {

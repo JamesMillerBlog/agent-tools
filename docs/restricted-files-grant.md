@@ -34,6 +34,11 @@ Invariants (all enforced in `src/lib/restricted-grant.js`):
   duplicates, valid `status` in `added|modified|removed|renamed|copied`, and
   `sha` is the exact 40-hex Git blob SHA at `head_sha` — or exactly `"deleted"`
   when the status is `removed`.
+- Producers use one canonical representation: a rename or copy contributes an
+  `added` entry for the new path and, for a rename, a `removed` entry for the old
+  path (the same D/A pair `git diff --no-renames` yields), and any unexpected
+  GitHub status (e.g. `changed`) counts as `modified` — a locked path is never
+  dropped from the restricted list, whatever GitHub calls the change.
 - Lifetime capped at 24 hours: `exp > now` and `exp - now <= 24h`.
 - ES256 WebAuthn signature verified against `rules/grant-credential.json` read
   from the trusted base commit / default branch, enforcing `webauthn.get`,
@@ -87,10 +92,13 @@ is present.
 `grant-page-src/grant.js` renders every changed locked file (path, status,
 additions/deletions, short blob SHA) with ONE unchecked-by-default checkbox:
 `Approve restricted-file changes for this PR (exact files and hashes above)`.
+The changed-file list is paginated up to the same 3000-file cap as the
+gate; only a list that cannot be completed within the cap refuses the PR.
 Signing stays disabled until every PR with restricted files has its checkbox
 ticked; the passkey tap then emits `sdlc-grant-v2` AND one
 `sdlc-restricted-grant-v1` per such PR, both posted through the relay
-(`relay/worker.js` verifies and routes both).
+(`relay/worker.js` verifies and routes both; retries of an already-posted
+restricted line are skipped).
 
 ## One-time switch-on
 
@@ -111,5 +119,8 @@ node scripts/switch-on-restricted-grant.mjs --patch patches/restricted-files-gra
 The script refuses inside any container, on patch SHA-256 drift
 (`HASH_MISMATCH`), on a dirty tree (`DIRTY_TREE`) or when the patch no longer
 applies (`PATCH_DRIFT`), and never publishes, merges or touches credentials.
-After the switch-on lands and the container image is rebuilt, later tickets
-edit locked files directly in their PRs with no admin patches.
+The prepared patch also locks `src/lib/restricted-grant.js` itself
+(`.sdlc/protected-paths` plus `LOCKED`), so later PRs can weaken the verifier
+only through their own restricted-files grant. After the switch-on lands and
+the container image is rebuilt, later tickets edit locked files directly in
+their PRs with no admin patches.

@@ -153,10 +153,21 @@ export function validateForbiddenGlob(glob) {
 }
 // Deliberately bounded glob language: fixed directory prefix; wildcards only in
 // final filename or a final /**. No brace/extglob/character classes/negation.
-export function validateContractGlob(glob, locked = LOCKED, plannerTests = []) {
+// A literal locked path is accepted ONLY when it is explicitly listed in the
+// contract's restricted-files (backed by a verified sdlc-restricted-grant-v1);
+// globs over locked trees are always refused.
+export function validateContractGlob(
+  glob,
+  locked = LOCKED,
+  plannerTests = [],
+  restrictedFiles = [],
+) {
   const parts = checkBoundedGlob(glob);
   const prefix = parts.length > 1 ? `${parts.slice(0, -1).join("/")}/` : "";
+  const literalRestricted =
+    !/[*?]/.test(glob) && restrictedFiles.includes(glob);
   for (const lock of locked) {
+    if (literalRestricted) break;
     const staticLock = lock.split(/[*?]/)[0];
     if (
       matchesContractGlob(glob, lock) ||
@@ -187,6 +198,7 @@ export function validateContract(ticket, value, locked = LOCKED, options = {}) {
     "requirements",
     "allowed-files",
     "forbidden-files",
+    "restricted-files",
     "plannerTests",
   ]);
   const keys =
@@ -290,13 +302,62 @@ export function validateContract(ticket, value, locked = LOCKED, options = {}) {
     ...(options.plannerTests ?? []),
     ...(plannerTests ?? []),
   ];
+  // restricted-files: the exact literal locked paths this contract may touch, each
+  // backed at merge time by a verified sdlc-restricted-grant-v1 bound to the changed
+  // locked files and their head blob SHAs. Globs are never accepted here, and
+  // planner tests are never acceptable, whatever else the contract says.
+  const hasRestricted = Object.prototype.hasOwnProperty.call(
+    value,
+    "restricted-files",
+  );
+  let restricted;
+  if (hasRestricted) {
+    if (
+      !Array.isArray(value["restricted-files"]) ||
+      !value["restricted-files"].length ||
+      value["restricted-files"].length > 256
+    )
+      throw new Error("invalid restricted-files schema");
+    restricted = [
+      ...new Set(
+        value["restricted-files"].map((path) => {
+          if (typeof path !== "string" || !clean(path) || /[*?]/.test(path))
+            throw new Error(
+              "restricted-files entries must be exact literal paths, never globs",
+            );
+          if (!locked.some((lock) => matchesContractGlob(lock, path)))
+            throw new Error("restricted-files path is not a locked path");
+          return path;
+        }),
+      ),
+    ].sort();
+    for (const path of restricted) {
+      if (path.startsWith("test/plan-"))
+        throw new Error("restricted-files overlaps planner tests");
+      for (const entry of allPlannerTests) {
+        const p = typeof entry === "string" ? entry : entry?.path;
+        if (typeof p === "string" && globsOverlap(path, p))
+          throw new Error("restricted-files overlaps planner tests");
+      }
+      if (forbid?.some((glob) => globsOverlap(path, glob)))
+        throw new Error("restricted-files overlaps forbidden-files");
+    }
+  }
   const allow = [
     ...new Set(
       value["allowed-files"].map((glob) =>
-        validateContractGlob(glob, locked, allPlannerTests),
+        validateContractGlob(glob, locked, allPlannerTests, restricted ?? []),
       ),
     ),
   ].sort();
+  if (restricted) {
+    for (const path of restricted) {
+      if (!allow.includes(path))
+        throw new Error(
+          "restricted-files path must also be listed in allowed-files",
+        );
+    }
+  }
   if (forbid) {
     for (const allowGlob of allow) {
       for (const forbidGlob of forbid) {
@@ -307,6 +368,7 @@ export function validateContract(ticket, value, locked = LOCKED, options = {}) {
   }
   const result = { v: 1, ticket, requirements, "allowed-files": allow };
   if (hasForbidden) result["forbidden-files"] = forbid;
+  if (hasRestricted) result["restricted-files"] = restricted;
   if (hasPlannerTests) result.plannerTests = plannerTests;
   return result;
 }

@@ -1,6 +1,7 @@
 // @ts-check
 import { provisionAttestation, renewAttestation } from "../lib/attest-host.js";
 import { provisionContractProofContext } from "../../bin/provision-proof-context.mjs";
+import { readAntigravityCredential } from "../../bin/lib/antigravity-provider.mjs";
 import { TICKET } from "../lib/proof-contract.js";
 import { watchToken } from "../lib/refresh-watch.js";
 import { spawn } from "node:child_process";
@@ -171,7 +172,19 @@ export function keithMounts(env) {
 /** What credentials an instance receives, matched by exact instance name. keith-computer gets no
  * provider key; authtest-computer (disposable, JAM-349) gets neither a provider key nor the git
  * credential helper. It still receives the app token that create needs to clone. */
-export function credentialPlan(instance) {
+export function credentialPlan(instance, { harness } = {}) {
+  if (harness === "antigravity") {
+    if (PERSISTENT_INSTANCES.includes(instance))
+      throw new RecipeError(
+        "Antigravity credentials are refused on persistent computer profiles",
+        2,
+      );
+    return {
+      providerKey: false,
+      antigravityKey: true,
+      gitHelper: true,
+    };
+  }
   return {
     providerKey: instance !== KEITH_INSTANCE && instance !== "authtest-computer",
     gitHelper: instance !== "authtest-computer",
@@ -189,6 +202,7 @@ export function dockerRunArgs({
   kind,
   ticket,
   createdAt,
+  harness,
 }) {
   return [
     "run",
@@ -219,10 +233,19 @@ export function dockerRunArgs({
     ...(kind ? ["--label", `dev.sdlc.kind=${kind}`] : []),
     ...(ticket ? ["--label", `dev.sdlc.ticket=${ticket}`] : []),
     ...(createdAt ? ["--label", `dev.sdlc.created-at=${createdAt}`] : []),
+    ...(harness && !PERSISTENT_INSTANCES.includes(instance)
+      ? ["--label", `dev.sdlc.harness=${harness}`]
+      : []),
     "-p",
     "127.0.0.1::22",
     "--tmpfs",
     "/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700",
+    ...(harness === "antigravity" && !PERSISTENT_INSTANCES.includes(instance)
+      ? [
+          "--tmpfs",
+          "/run/sdlc/antigravity:rw,noexec,nosuid,nodev,size=64m,mode=0700",
+        ]
+      : []),
     ...mounts.flatMap((m) => [
       "--mount",
       `type=bind,source=${m.source},target=${m.target}${m.readonly ? ",readonly,bind-recursive=readonly,bind-propagation=rprivate" : ""}`,
@@ -231,6 +254,9 @@ export function dockerRunArgs({
     `ORCA_SSH_PUBLIC_KEY=${publicKey}`,
     "-e",
     "SDLC_EGRESS=enforce",
+    ...(harness === "antigravity" && !PERSISTENT_INSTANCES.includes(instance)
+      ? ["-e", "SDLC_EGRESS_BASE=/etc/sdlc/egress-allow-antigravity"]
+      : []),
     "-e",
     "SDLC_PRIVATE_TERMS=/run/sdlc/private-terms",
     image,
@@ -240,6 +266,10 @@ export function dockerRunArgs({
 /** Atomically replace a secret using stdin, never argv or env. */
 export const SECRET_WRITE =
   'set -eu; umask 077; test "$(stat -f -c %T /run/sdlc)" = tmpfs; chown agent:agent /run/sdlc; chmod 700 /run/sdlc; t=$(mktemp /run/sdlc/.secret.XXXXXX); trap \'rm -f "$t"\' EXIT; cat >"$t"; test -s "$t"; chmod 600 "$t"; chown agent:agent "$t"; mv -f "$t" "/run/sdlc/$1"';
+
+/** Atomically write the Antigravity credential on its dedicated tmpfs via stdin only. */
+export const ANTIGRAVITY_WRITE =
+  'set -eu; umask 077; mountpoint -q /run/sdlc/antigravity; test "$(stat -f -c %T /run/sdlc/antigravity)" = tmpfs; install -d -o 1001 -g 1001 -m 0700 /run/sdlc/antigravity; t=$(mktemp /run/sdlc/antigravity/.credential.XXXXXX); trap \'rm -f "$t"\' EXIT; cat >"$t"; test -s "$t"; chown 1001:1001 "$t"; chmod 0400 "$t"; mv -f "$t" /run/sdlc/antigravity/credential';
 
 // No token literals: temporary askpass and permanent helper read the tmpfs file.
 const ASKPASS =
@@ -476,8 +506,10 @@ async function create(env, dependencies, stderr) {
     throw new RecipeError("Image must use sdlc-entrypoint");
   let token;
   let opencode;
+  let antigravityCredential;
   let privateTerms;
-  const plan = credentialPlan(config.instance);
+  const harness = env.SDLC_AGENT_HARNESS?.trim() || undefined;
+  const plan = credentialPlan(config.instance, { harness });
   const noProviderKey = !plan.providerKey;
   if (!publicOnly) {
     // Validate permissions/content before minting credentials. Never log contents.
@@ -495,6 +527,11 @@ async function create(env, dependencies, stderr) {
         ])
       ).trim();
       if (!opencode) throw new RecipeError("OpenCode key missing from Keychain");
+    }
+    if (plan.antigravityKey) {
+      antigravityCredential = await readAntigravityCredential(env, {
+        processRunner: execute,
+      });
     }
   }
   await mkdir(config.sshDir, { recursive: true, mode: 0o700 });
@@ -535,6 +572,7 @@ async function create(env, dependencies, stderr) {
           image,
           publicKey,
           mounts,
+          ...(harness ? { harness } : {}),
           // Workspace-only hardening: CPU share, kind, ticket and created-at labels.
           ...(workspaceContainer
             ? {
@@ -666,6 +704,12 @@ async function create(env, dependencies, stderr) {
             "opencode-api-key",
           ],
           opencode,
+        );
+      if (plan.antigravityKey)
+        await execute(
+          "docker",
+          ["exec", "-i", "-u", "root", id, "sh", "-c", ANTIGRAVITY_WRITE],
+          antigravityCredential,
         );
       await execute(
         "docker",
@@ -1110,7 +1154,8 @@ export async function restoreRuntimeSecrets(
     denylistPath(env),
     "utf8",
   );
-  const restorePlan = credentialPlan(config.instance);
+  const harness = info?.Config?.Labels?.["dev.sdlc.harness"] || undefined;
+  const restorePlan = credentialPlan(config.instance, { harness });
   const noProviderKey = !restorePlan.providerKey;
   const key = noProviderKey
     ? undefined
@@ -1123,6 +1168,12 @@ export async function restoreRuntimeSecrets(
         ])
       ).trim();
   if (!noProviderKey && !key) throw new RecipeError("OpenCode key missing from Keychain");
+  let antigravityCredential;
+  if (restorePlan.antigravityKey) {
+    antigravityCredential = await readAntigravityCredential(env, {
+      processRunner: execute,
+    });
+  }
   for (const [name, value] of [
     ["private-terms", terms],
     ...(noProviderKey ? [] : [["opencode-api-key", key]]),
@@ -1133,6 +1184,13 @@ export async function restoreRuntimeSecrets(
       "docker",
       ["exec", "-i", state.id, "sh", "-c", SECRET_WRITE, "write-secret", name],
       value,
+    );
+  }
+  if (restorePlan.antigravityKey) {
+    await execute(
+      "docker",
+      ["exec", "-i", "-u", "root", state.id, "sh", "-c", ANTIGRAVITY_WRITE],
+      antigravityCredential,
     );
   }
 }

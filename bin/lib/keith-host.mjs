@@ -13,8 +13,8 @@ import {
 } from "./keith-computer.mjs";
 
 const OBSERVER = "/opt/sdlc-orca/keith-observe.mjs";
-const CREDENTIAL_NAME = /(^|\/)(hosts\.yml|auth\.json|\.env[^/]*|credentials[^/]*|id_(rsa|ed25519|ecdsa)|[^/]*\.pem|[^/]*\.p12)$/i;
-const CREDENTIAL_SHAPE = /(sk-ant-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+const CREDENTIAL_NAME = /(^|\/)(hosts\.yml|auth\.json|\.env[^/]*|credential|credentials[^/]*|id_(rsa|ed25519|ecdsa)|[^/]*\.pem|[^/]*\.p12)$/i;
+const CREDENTIAL_SHAPE = /(sk-ant-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
 
 /** Walk a directory and report only whether credential-like material exists. Never returns content. */
 export async function scanBotHome(root, { maxFiles = 20000, maxBytes = 1 << 20 } = {}) {

@@ -77,10 +77,17 @@ Whenever `findChangedRestrictedFiles(files, protectedGlobs)` is non-empty:
   AND a valid `sdlc-restricted-grant-v1`. Fork PRs and deleted forks
   (a null head repository) fail closed, as does an unreadable or empty
   `.sdlc/protected-paths`.
-- `.github/workflows/gate.yml` passes `GITHUB_TOKEN` to the gate so the
-  comment scan is authenticated (`src/commands/ci.js` strips it from the PR's
-  test child processes), and `.github/workflows/grant-valid.yml` reruns the
-  failed `sdlc / gate` job of the same head when a restricted grant lands.
+- `.github/workflows/gate.yml` hands the read-only workflow token to the gate
+  through a short-lived file written by a step that exits before the gate runs;
+  the gate reads it for the comment scan, deletes it before the PR's test command
+  starts, and neither the gate nor the test process ever holds it in its own
+  environment. `.github/workflows/grant-valid.yml` triggers on
+  restricted-grant comments and requeues the failed `sdlc / gate` or
+  `sdlc / grant-valid` job of the same head (one rerun per run per pass, never a
+  success). Both workflows import the enforcement helper through a guarded
+  dynamic import, so until the pinned image is rebuilt and repinned they run the
+  exact pre-switch-on behavior instead of failing, while the old image's ci gate
+  and the contract gate keep every locked-file PR red.
 - Any post-signing edit, added/removed locked file, expiry, wrong
   repo/PR/head, fork PR, 3000-file truncation, or unreadable
   `.sdlc/protected-paths` voids the grant and blocks the merge.
@@ -128,11 +135,22 @@ node scripts/switch-on-restricted-grant.mjs --patch patches/restricted-files-gra
 The script refuses inside any container, on patch SHA-256 drift
 (`HASH_MISMATCH`), on a dirty tree (`DIRTY_TREE`) or when the patch no longer
 applies (`PATCH_DRIFT`), scrubs inherited git repository-location variables
-from its git subprocesses, and never publishes, merges or touches credentials.
-The prepared patch carries the five enforcement files plus the three locked
-workflows and the private-page proxy routes. After the switch-on lands and
-the container image is rebuilt, later tickets edit locked files directly in
-their PRs with no admin patches; a follow-up change then aligns the repository
-tests that pin the pre-switch-on behavior (the same alignment pattern main used
-after the JAM-355/JAM-358 switch-ons), and locks `src/lib/restricted-grant.js`
-itself once the pinned planner test is amended to expect it.
+from its git subprocesses, feeds git exactly the hashed patch bytes through
+stdin, and never publishes, merges or touches credentials.
+
+The prepared patch carries the five enforcement files, the three locked
+workflows and the private-page proxy routes. Complete the switch-on in this
+order: apply the patch, commit and push, then rebuild the container image and
+repin `image.lock` (the workflow image references follow the lock), then
+deploy the relay worker and page assets. The workflows' guarded dynamic import
+keeps the window between the commit and the repin safe: normal PRs keep
+merging on the pre-switch-on behavior, and every locked-file PR stays red
+through the old image's ci gate and the contract gate until the rebuilt image
+turns the full restricted enforcement on.
+
+After the switch-on lands and the image is repinned, later tickets edit
+locked files directly in their PRs with no admin patches; a follow-up change
+then aligns the repository tests that pin the pre-switch-on behavior (the same
+alignment pattern main used after the JAM-355/JAM-358 switch-ons), and locks
+`src/lib/restricted-grant.js` itself once the pinned planner test is amended
+to expect it.

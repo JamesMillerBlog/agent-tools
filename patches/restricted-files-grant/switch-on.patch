@@ -446,7 +446,7 @@ index b025007..819baed 100644
      const wfList = async () => {
        const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);
 diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
-index aa431eb..cd70d36 100644
+index aa431eb..74cb208 100644
 --- a/grant-page-src/grant.js
 +++ b/grant-page-src/grant.js
 @@ -74,6 +74,73 @@ export function encodeGrantLine(grant) {
@@ -554,7 +554,7 @@ index aa431eb..cd70d36 100644
      if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
      let pull;
      try { pull = await fetchHead(ref); } catch { item.refused = 'Could not load this pull request.'; return item; }
-@@ -157,6 +245,31 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -157,6 +245,46 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          item.checks = latestCheckRuns(runs?.check_runs);
        } catch { item.checksError = true; }
      }
@@ -577,7 +577,22 @@ index aa431eb..cd70d36 100644
 +        if (!item.refused) {
 +          const globs = await loadProtectedGlobs(ref.repo);
 +          if (globs === null) item.refused = 'Could not read the protected-paths list of this repository.';
-+          else item.restricted = changedRestrictedFiles(files, globs);
++          else {
++            item.restricted = changedRestrictedFiles(files, globs);
++            // Never request a passkey assertion for a list the verifier cannot accept:
++            // at most 64 files, and the serialized grant line (plus the proof fields and
++            // the relay's JSON wrapper) must stay under the verifier's 16-KiB input cap.
++            if (item.restricted.length > 64) {
++              item.refused = 'Too many restricted files for one grant (at most 64).';
++            } else {
++              const estimate = RESTRICTED_GRANT_PREFIX.length + 1 + 768
++                + JSON.stringify({
++                  kind: 'restricted-files', repo: ref.repo, pr: ref.pr, head: item.sha, exp: '',
++                  files: item.restricted.map(f => ({ path: f.path, sha: f.sha, status: f.status })),
++                }).length;
++              if (estimate > 15 * 1024) item.refused = 'Restricted-file list too large for one grant line.';
++            }
++          }
 +        }
 +      } catch {
 +        item.refused = 'Could not read the changed files of this pull request.';
@@ -586,7 +601,7 @@ index aa431eb..cd70d36 100644
      return item;
    }
  
-@@ -186,12 +299,33 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -186,12 +314,33 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          ul.append(el('li', `${c.name}: ${c.result}`, checkClass));
        }
        card.append(ul);
@@ -621,7 +636,7 @@ index aa431eb..cd70d36 100644
      if (state.request) $('exp').textContent = grantable.length ? `Grant expires ${state.request.exp} (at most 24 hours from now).${state.request.returnIgnored ? ' The return address was not a local receiver and is ignored; you will copy the grant line instead.' : ''}` : '';
      else $('exp').textContent = grantable.length ? `Grant expires ${isoSeconds(now() + EXP_MS)} (23 hours from now, at most 24 hours).` : '';
    }
-@@ -230,6 +364,12 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -230,6 +379,12 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      try {
        const grantable = state.items.filter(i => !i.refused);
        if (!grantable.length) return;
@@ -634,7 +649,7 @@ index aa431eb..cd70d36 100644
        // Re-fetch heads right before signing. Any change aborts: nothing is signed.
        let changed = false;
        for (const it of grantable) {
-@@ -263,12 +403,41 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -263,12 +418,41 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
          clientDataJSON,
          signature: toBase64Url(new Uint8Array(r.signature)),
        });
@@ -678,7 +693,7 @@ index aa431eb..cd70d36 100644
        if (state.request?.returnUrl) {
          try {
            status('Signed. Sending it to the local receiver…');
-@@ -319,6 +488,29 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -319,6 +503,29 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      else status(`The relay refused (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)}). Copy the grant line below instead.`, 'error');
    }
  

@@ -249,12 +249,16 @@ export async function runSwitchOn({
     };
   }
 
+  // Both git commands consume the exact bytes whose SHA-256 was verified above
+  // through stdin, never the path again: a patch swapped on disk after the hash
+  // check cannot be applied.
   try {
-    execFileSync('git', ['apply', '--check', targetPatch], {
+    execFileSync('git', ['apply', '--check', '-'], {
       cwd: repoRoot,
+      input: patchBytes,
       encoding: 'utf8',
       env: gitEnv(),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
   } catch (err) {
     return {
@@ -278,11 +282,12 @@ export async function runSwitchOn({
     };
   }
 
-  execFileSync('git', ['apply', targetPatch], {
+  execFileSync('git', ['apply', '-'], {
     cwd: repoRoot,
+    input: patchBytes,
     encoding: 'utf8',
     env: gitEnv(),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
 
   return {

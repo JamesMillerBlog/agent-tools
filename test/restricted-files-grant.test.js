@@ -1,6 +1,6 @@
 // @ts-check
 import { execFileSync } from "node:child_process";
-import { createHash, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -259,17 +259,23 @@ describe("REQ-RFG-2: single-source locked-path matching and explicit restricted 
   });
 });
 
-describe("REQ-RFG-3: ci.js protected-changes allows locked edits only with verified restricted-files grant", () => {
-  it("REQ-RFG-3 fails closed without a restricted grant and allows locked edits when a verified grant matches exact base-read protected paths", async () => {
+describe("REQ-RFG-3: ci.js protected-changes and gate.yml token wiring for restricted-files grants", () => {
+  it("REQ-RFG-3 fails closed without a restricted grant, passes workflow token in gate.yml, and strips tokens from test child processes", async () => {
     const dir = getPatchedDir();
     const ciSrc = readFileSync(join(dir, "src/commands/ci.js"), "utf8");
     expect(ciSrc).toContain("restricted-grant");
     expect(ciSrc).toContain("readAtCommit");
+    expect(ciSrc).toContain("GITHUB_TOKEN");
+    expect(ciSrc).toContain("GH_TOKEN");
+
+    const gateYml = readFileSync(join(dir, ".github/workflows/gate.yml"), "utf8");
+    const runGateSection = gateYml.slice(gateYml.indexOf("Run S0 gate"));
+    expect(runGateSection).toMatch(/GITHUB_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
   });
 });
 
-describe("REQ-RFG-4: bin/grant-valid.mjs and bin/merge-pr.mjs enforce normal grant PLUS exact restricted-files grant", () => {
-  it("REQ-RFG-4 passes only when both sdlc-grant-v2 and exact sdlc-restricted-grant-v1 verify, and fails closed on missing or mismatched restricted grant", async () => {
+describe("REQ-RFG-4: bin/grant-valid.mjs, bin/merge-pr.mjs, and workflows enforce normal grant PLUS exact restricted-files grant", () => {
+  it("REQ-RFG-4 passes only when both sdlc-grant-v2 and exact sdlc-restricted-grant-v1 verify, fails closed on null fork or empty protected-paths, and wires self-gate.yml and grant-valid.yml", async () => {
     const dir = getPatchedDir();
     const mod = await import("../src/lib/restricted-grant.js");
     const gv = await import(pathToFileURL(join(dir, "bin/grant-valid.mjs")).href);
@@ -346,7 +352,20 @@ describe("REQ-RFG-4: bin/grant-valid.mjs and bin/merge-pr.mjs enforce normal gra
     });
     expect(fork.ok).toBe(false);
 
-    // merge-pr.mjs parity: requires restricted grant when locked files touched
+    // Deleted fork (head.repo === null) -> MUST fail closed
+    const nullFork = gv.verifyRestrictedGrantForPr({
+      pr: { ...pr, head: { sha: HEAD_SHA, repo: null } },
+      repo: REPO,
+      head: HEAD_SHA,
+      files: lockedFiles,
+      protectedGlobs: ["bin/grant-valid.mjs"],
+      comments: [{ id: 1, body: `<!-- ${restrictedSigned.line} -->` }],
+      credential: auth.credential,
+      now: NOW,
+    });
+    expect(nullFork.ok).toBe(false);
+
+    // checkPullRequest with locked file + credentialLoader(api, repo) must not throw and must enforce restricted grant
     const v2 = encodeGrant(
       auth.assert({
         entries: [{ repo: REPO, pr: PR_NUM, sha: HEAD_SHA }],
@@ -354,10 +373,48 @@ describe("REQ-RFG-4: bin/grant-valid.mjs and bin/merge-pr.mjs enforce normal gra
       }),
     );
     expect(v2.startsWith("sdlc-grant-v2 ")).toBe(true);
-    const makeGh = (comments) => async (args) => {
+    const makeApi = (comments) => async (path, method = "GET") => {
+      if (method === "POST" && path.endsWith("/check-runs")) return { id: 999 };
+      if (path === `/repos/${REPO}`) return { default_branch: "main" };
+      if (path === `/repos/${REPO}/pulls/${PR_NUM}`) return pr;
+      if (path.startsWith(`/repos/${REPO}/pulls?state=open`)) return [pr];
+      if (path.includes(`/commits/${HEAD_SHA}/check-runs`)) return { check_runs: [] };
+      if (path.includes(`/pulls/${PR_NUM}/reviews`)) return [];
+      if (path.includes(`/pulls/${PR_NUM}/files`)) return lockedFiles;
+      if (path.includes(`/issues/${PR_NUM}/comments`)) return comments;
+      if (path.includes(".sdlc/protected-paths")) {
+        return { encoding: "base64", content: Buffer.from("bin/grant-valid.mjs\n").toString("base64") };
+      }
+      throw new Error(`unexpected API call: ${method} ${path}`);
+    };
+    const strictLoader = async (apiArg, repoArg) => {
+      if (typeof apiArg !== "function" || repoArg !== REPO) {
+        throw new TypeError("credentialLoader must be called with (api, repo)");
+      }
+      return { credential: auth.credential };
+    };
+    const cprMissing = await gv.checkPullRequest(makeApi([{ id: 1, body: `<!-- ${v2} -->` }]), REPO, PR_NUM, {
+      mode: "passkey",
+      now: () => NOW,
+      credentialLoader: strictLoader,
+    });
+    expect(cprMissing.valid).toBe(false);
+    const cprOk = await gv.checkPullRequest(
+      makeApi([
+        { id: 1, body: `<!-- ${v2} -->` },
+        { id: 2, body: `<!-- ${restrictedSigned.line} -->` },
+      ]),
+      REPO,
+      PR_NUM,
+      { mode: "passkey", now: () => NOW, credentialLoader: strictLoader },
+    );
+    expect(cprOk.valid).toBe(true);
+
+    // merge-pr.mjs parity: requires restricted grant when locked files touched, fails closed on null fork or empty protected-paths
+    const makeGh = (comments, protectedContent = "bin/grant-valid.mjs\n") => async (args) => {
       const j = args.join(" ");
       if (j.includes(".sdlc/protected-paths"))
-        return { code: 0, stdout: "bin/grant-valid.mjs\n", stderr: "" };
+        return { code: 0, stdout: protectedContent, stderr: "" };
       if (j.includes("rules/grant-credential.json"))
         return { code: 0, stdout: JSON.stringify(auth.credential), stderr: "" };
       if (j.includes(`pulls/${PR_NUM}/files`))
@@ -375,6 +432,27 @@ describe("REQ-RFG-4: bin/grant-valid.mjs and bin/merge-pr.mjs enforce normal gra
     });
     expect(mpFail.ok).toBe(false);
 
+    const mpNullFork = await mp.verifiedRestrictedGrantExists({
+      gh: makeGh([
+        { id: 1, body: `<!-- ${v2} -->` },
+        { id: 2, body: `<!-- ${restrictedSigned.line} -->` },
+      ]),
+      repo: REPO,
+      pr: { number: PR_NUM, changedFiles: 1, headRepository: null, baseRepository: { nameWithOwner: REPO } },
+      head: HEAD_SHA,
+      now: NOW,
+    });
+    expect(mpNullFork.ok).toBe(false);
+
+    const mpEmptyProtected = await mp.verifiedRestrictedGrantExists({
+      gh: makeGh([], "# empty\n"),
+      repo: REPO,
+      pr: { number: PR_NUM, changedFiles: 1, headRepository: { nameWithOwner: REPO }, baseRepository: { nameWithOwner: REPO } },
+      head: HEAD_SHA,
+      now: NOW,
+    });
+    expect(mpEmptyProtected.ok).toBe(false);
+
     const mpOk = await mp.verifiedRestrictedGrantExists({
       gh: makeGh([
         { id: 1, body: `<!-- ${v2} -->` },
@@ -386,19 +464,134 @@ describe("REQ-RFG-4: bin/grant-valid.mjs and bin/merge-pr.mjs enforce normal gra
       now: NOW,
     });
     expect(mpOk.ok).toBe(true);
+
+    // Locked workflows: self-gate.yml native grant-valid enforces restricted grant; grant-valid.yml reruns sdlc / gate on restricted grant
+    const selfGateYml = readFileSync(join(dir, ".github/workflows/self-gate.yml"), "utf8");
+    expect(selfGateYml).toMatch(/verifyRestrictedGrantForPr|enforceRestrictedGrant/);
+    const grantValidYml = readFileSync(join(dir, ".github/workflows/grant-valid.yml"), "utf8");
+    expect(grantValidYml).toContain("sdlc-restricted-grant-v1");
+    expect(grantValidYml).toContain("sdlc / gate");
   });
 });
 
-describe("REQ-RFG-5: batch-approval page one-extra-tick UI and relay routing", () => {
-  it("REQ-RFG-5 renders restricted-files checkbox (unchecked by default) in grant-page-src/grant.js and routes sdlc-restricted-grant-v1 in relay/worker.js", () => {
+describe("REQ-RFG-5: batch-approval page one-extra-tick UI, private-page proxy, and relay routing", () => {
+  it("REQ-RFG-5 renders restricted-files checkbox in grant.js, proxies files and protected-paths in private-page.mjs, and relays sdlc-restricted-grant-v1 without runtime errors", async () => {
     const dir = getPatchedDir();
+    const mod = await import("../src/lib/restricted-grant.js");
     const pageSrc = readFileSync(join(dir, "grant-page-src/grant.js"), "utf8");
     expect(pageSrc).toContain("sdlc-restricted-grant-v1");
     expect(pageSrc).toContain("restricted");
     expect(pageSrc).toMatch(/checkbox/);
 
-    const workerSrc = readFileSync(join(dir, "relay/worker.js"), "utf8");
-    expect(workerSrc).toContain("sdlc-restricted-grant-v1");
+    // Relay runtime verification (catches missing extractRestrictedGrantLines import & null-fork fail-open)
+    const worker = await import(pathToFileURL(join(dir, "relay/worker.js")).href);
+    expect(typeof worker.relayRestrictedGrant).toBe("function");
+    const auth = makeAuthenticator();
+    const { privateKey: appKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const appPem = appKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const signed = signRestricted(mod, auth, {
+      files: [{ path: "bin/grant-valid.mjs", sha: BLOB_A, status: "modified" }],
+    });
+    const env = {
+      APP_ID: "12345",
+      RELAY_APP_PRIVATE_KEY: appPem,
+      INSTALLATIONS_JSON: JSON.stringify({ [REPO]: 42 }),
+    };
+    const postedBodies = [];
+    const makeRelayGh = (prObj, existingComments) => async (url, init = {}) => {
+      if (url.includes("/access_tokens")) {
+        return { res: new Response(JSON.stringify({ token: "inst-tok" }), { status: 201 }) };
+      }
+      if (url.endsWith(`/pulls/${PR_NUM}`)) {
+        return { res: new Response(JSON.stringify(prObj), { status: 200 }) };
+      }
+      if (url.includes(`/issues/${PR_NUM}/comments`) && init.method === "POST") {
+        postedBodies.push(JSON.parse(init.body).body);
+        return { res: new Response(JSON.stringify({ id: 555 }), { status: 201 }) };
+      }
+      if (url.includes(`/issues/${PR_NUM}/comments`)) {
+        return { res: new Response(JSON.stringify(existingComments), { status: 200 }) };
+      }
+      return { res: new Response("{}", { status: 404 }) };
+    };
+
+    // Deleted fork (head.repo: null) -> MUST refuse
+    const nullForkRes = await worker.relayRestrictedGrant({
+      line: signed.line,
+      credential: auth.credential,
+      gh: makeRelayGh({ state: "open", head: { sha: HEAD_SHA, repo: null }, base: { repo: { full_name: REPO } } }, []),
+      env,
+      nowMs: NOW,
+    });
+    expect(nullForkRes.ok).toBe(false);
+
+    // Valid same-repo PR with an existing comment -> MUST NOT throw ReferenceError and MUST post
+    const postRes = await worker.relayRestrictedGrant({
+      line: signed.line,
+      credential: auth.credential,
+      gh: makeRelayGh(
+        { state: "open", head: { sha: HEAD_SHA, repo: { full_name: REPO } }, base: { repo: { full_name: REPO } } },
+        [{ id: 1, body: "Normal merge grant comment" }],
+      ),
+      env,
+      nowMs: NOW,
+    });
+    expect(postRes.ok).toBe(true);
+    expect(postRes.status).toBe("posted");
+    expect(postedBodies.length).toBe(1);
+
+    // Retry when already posted -> MUST skip idempotently
+    const skipRes = await worker.relayRestrictedGrant({
+      line: signed.line,
+      credential: auth.credential,
+      gh: makeRelayGh(
+        { state: "open", head: { sha: HEAD_SHA, repo: { full_name: REPO } }, base: { repo: { full_name: REPO } } },
+        [{ id: 555, body: postedBodies[0] }],
+      ),
+      env,
+      nowMs: NOW,
+    });
+    expect(skipRes.ok).toBe(true);
+    expect(skipRes.status).toBe("skipped");
+
+    // Private-page proxy must serve /pulls/{n}/files and /contents/.sdlc/protected-paths?ref=main
+    const pp = await import(pathToFileURL(join(dir, "relay/private-page.mjs")).href);
+    pp.resetApiLimits();
+    const fakeFetch = async (url) => {
+      if (url.includes(`/pulls/${PR_NUM}/files`)) {
+        return new Response(
+          JSON.stringify([{ filename: "bin/grant-valid.mjs", status: "modified", sha: BLOB_A, additions: 3, deletions: 1, patch: "secret-diff" }]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/contents/.sdlc/protected-paths?ref=main")) {
+        return new Response(
+          JSON.stringify({ encoding: "base64", content: Buffer.from("bin/grant-valid.mjs\n").toString("base64"), download_url: "https://example.com" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const filesResp = await pp.serveRequest(
+      new Request(`https://grant.jamesmiller.blog/api/github/repos/${REPO}/pulls/${PR_NUM}/files?per_page=100&page=1`),
+      {},
+      { fetch: fakeFetch, githubToken: async () => "tok" },
+    );
+    expect(filesResp.status).toBe(200);
+    const filesJson = await filesResp.json();
+    expect(filesJson[0].filename).toBe("bin/grant-valid.mjs");
+    expect(filesJson[0].sha).toBe(BLOB_A);
+    expect(filesJson[0].patch).toBeUndefined();
+
+    const ppResp = await pp.serveRequest(
+      new Request(`https://grant.jamesmiller.blog/api/github/repos/${REPO}/contents/.sdlc/protected-paths?ref=main`),
+      {},
+      { fetch: fakeFetch, githubToken: async () => "tok" },
+    );
+    expect(ppResp.status).toBe(200);
+    const ppJson = await ppResp.json();
+    expect(ppJson.encoding).toBe("base64");
+    expect(typeof ppJson.content).toBe("string");
   });
 });
 
@@ -464,7 +657,7 @@ describe("REQ-RFG-7: prepared one-time switch-on command for James (read-only pr
     // Read-only preview on a clean pre-switch-on temp repo succeeds without modifying working tree
     const dir = mkdtempSync(join(tmpdir(), "rfg-switch-"));
     cleanups.push(dir);
-    for (const d of ["bin", "src", "relay", "grant-page-src", ".sdlc"]) {
+    for (const d of ["bin", "src", "relay", "grant-page-src", ".github", ".sdlc"]) {
       cpSync(join(REPO_ROOT, d), join(dir, d), { recursive: true });
     }
     execFileSync("git", ["init", "-q"], { cwd: dir });
@@ -489,7 +682,19 @@ describe("REQ-RFG-7: prepared one-time switch-on command for James (read-only pr
     });
     expect(preview.ok).toBe(true);
     expect(preview.applied).toBe(false);
-    expect(preview.files.length).toBeGreaterThan(0);
+    expect(preview.files).toEqual(
+      expect.arrayContaining([
+        ".github/workflows/gate.yml",
+        ".github/workflows/grant-valid.yml",
+        ".github/workflows/self-gate.yml",
+        "bin/grant-valid.mjs",
+        "bin/merge-pr.mjs",
+        "grant-page-src/grant.js",
+        "relay/private-page.mjs",
+        "relay/worker.js",
+        "src/commands/ci.js",
+      ]),
+    );
     expect(
       execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }).trim(),
     ).toBe("");

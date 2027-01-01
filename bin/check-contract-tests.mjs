@@ -170,8 +170,9 @@ export async function main(argv = [], deps = {}) {
       return readdirSync(join(repoRoot, "relay"), { withFileTypes: true })
         .filter((e) => e.isFile() && e.name.endsWith(".acceptance.mjs"))
         .map((e) => `relay/${e.name}`);
-    } catch {
-      return [];
+    } catch (error) {
+      if (error?.code === "ENOENT") return [];
+      throw error;
     }
   })();
   const testFiles = [

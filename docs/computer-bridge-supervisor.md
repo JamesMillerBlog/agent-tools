@@ -7,7 +7,7 @@ Reconnecting in Orca although the container and orcad are healthy.
 
 ## Behaviour
 
-For each of `sdlc-computer` and `keith-computer`:
+For `keith-computer` only (`sdlc-computer` is retired; the watchdog does not restart a dead `sdlc-computer` bridge):
 
 1. Skip if there is no state file or the container is not running.
 2. `GET http://127.0.0.1:<controlPort>/health` must return the state id.

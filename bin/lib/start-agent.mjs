@@ -105,6 +105,11 @@ export function hostPlacement(hostState, config = DEFAULT_SDLC_CONFIG) {
     return { ...DEPRECATED_HOST_MODEL_PLACEMENTS.codex };
   throw new Error("Host model state must be codex or sonnet");
 }
+export const RETIRED_SDLC_COMPUTER_MESSAGE =
+  "sdlc-computer is retired; use `node bin/workspace-agent.mjs --ticket <JAM-n> --repo <owner/repo> --harness <pi|antigravity>` with `--spec-file <path>` (or `--spec-stdin`) to pass the task (claude is unsupported until JAM-432; --target workspace is unavailable while WORKSPACE_RECIPE_ARGS is null)";
+export function retiredSdlcComputerError() {
+  return new Error(RETIRED_SDLC_COMPUTER_MESSAGE);
+}
 export function planWorkerStart(
   options,
   marker,
@@ -115,6 +120,7 @@ export function planWorkerStart(
 ) {
   if (options.model || options.agent || options.effort)
     throw new Error("Agent, model and effort overrides forbidden");
+  if (options.target === "sdlc-computer") throw retiredSdlcComputerError();
   if (options.target === WORKSPACE_TARGET) {
     // One ephemeral mac-docker container per agent workspace (JAM-392): no shared
     // computer marker, no computer-local repo id; the recipe provisions isolation.
@@ -276,6 +282,7 @@ export async function resolveHostConfigSelection(options, env = process.env) {
 }
 export async function main(args, dependencies = {}) {
   const options = parseOptions(args);
+  if (options.target === "sdlc-computer") throw retiredSdlcComputerError();
   if (!TICKET.test(options.ticket ?? ""))
     throw new Error("--ticket JAM-xxx required before worker start");
   if (!(await stat(options.spec)).isFile())
@@ -317,11 +324,6 @@ export async function main(args, dependencies = {}) {
     }
     loadedConfig = loaded.config;
   } else {
-    if (options.target === "sdlc-computer")
-      console.error(
-        "warning: --target sdlc-computer is deprecated for parallel builders; " +
-          "migrate to --target workspace (one container per agent workspace)",
-      );
     const loaded = await loadSdlcConfig({ env: process.env });
     for (const warning of loaded.warnings) {
       console.error(`warning: ${warning}`);

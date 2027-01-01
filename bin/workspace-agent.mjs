@@ -5,10 +5,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   launchWorkspaceAgent,
   parseWorkspaceAgentArgs,
+  readTaskSpec,
   WorkspaceAgentError,
 } from "../src/lib/workspace-agent.js";
 
 const DEFAULT_SDLC_PATH = fileURLToPath(new URL("../bin/sdlc", import.meta.url));
+const WRITE_SPEC_CMD =
+  'set -eu; test "$(stat -f -c %T /run/sdlc)" = tmpfs; umask 077; cat > /run/sdlc/.task-spec.new; chmod 400 /run/sdlc/.task-spec.new; mv /run/sdlc/.task-spec.new /run/sdlc/task-spec.md';
 
 /**
  * @param {string} command
@@ -16,14 +19,21 @@ const DEFAULT_SDLC_PATH = fileURLToPath(new URL("../bin/sdlc", import.meta.url))
  * @param {{
  *   env: Record<string, string>,
  *   stdio: import("node:child_process").StdioOptions,
+ *   input?: Buffer,
  *   onChild?: (child: import("node:child_process").ChildProcess) => void,
  * }} options
  * @returns {Promise<{ exitCode: number, signal: NodeJS.Signals | null, stdout: string }>}
  */
-function runAsync(command, args, { env, stdio, onChild }) {
+function runAsync(command, args, { env, stdio, input, onChild }) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, stdio });
     onChild?.(child);
+    if (input !== undefined && child.stdin) {
+      child.stdin.on("error", () => {
+        // Ignore EPIPE if child exits before consuming all input.
+      });
+      child.stdin.end(input);
+    }
     /** @type {Buffer[]} */
     const chunks = [];
     if (child.stdout) {
@@ -49,6 +59,7 @@ function runAsync(command, args, { env, stdio, onChild }) {
  *   sdlcPath?: string,
  *   dockerBin?: string,
  *   env?: Record<string, string | undefined>,
+ *   stdin?: AsyncIterable<Buffer | Uint8Array | string>,
  *   stderr?: { write: (msg: string) => unknown },
  * }} [deps={}]
  * @returns {Promise<number>}
@@ -59,13 +70,17 @@ export async function runCli(
     sdlcPath = DEFAULT_SDLC_PATH,
     dockerBin = "docker",
     env = process.env,
+    stdin = process.stdin,
     stderr = process.stderr,
   } = {},
 ) {
   /** @type {ReturnType<typeof parseWorkspaceAgentArgs>} */
   let opts;
+  /** @type {Buffer | null} */
+  let spec = null;
   try {
     opts = parseWorkspaceAgentArgs(argv);
+    spec = await readTaskSpec(opts, { stdin });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     stderr.write(`${message}\n`);
@@ -93,33 +108,53 @@ export async function runCli(
   process.on("SIGTERM", onSignal);
 
   try {
-    const result = await launchWorkspaceAgent(opts, {
-      env,
-      runRecipe: (recipeArgs, { env: wsEnv }) =>
-        runAsync(process.execPath, [sdlcPath, "recipe", ...recipeArgs], {
-          env: wsEnv,
-          stdio: ["ignore", "pipe", "pipe"],
-        }),
-      runHarness: ({ containerId, projectRoot, argv: harnessArgv, env: wsEnv }) =>
-        runAsync(
-          dockerBin,
-          ["exec", "--user", "agent", "--workdir", projectRoot, containerId, ...harnessArgv],
-          {
+    const result = await launchWorkspaceAgent(
+      { ...opts, spec },
+      {
+        env,
+        runRecipe: (recipeArgs, { env: wsEnv }) =>
+          runAsync(process.execPath, [sdlcPath, "recipe", ...recipeArgs], {
             env: wsEnv,
-            stdio: ["ignore", "inherit", "inherit"],
-            onChild: (child) => {
-              activeChild = child;
-              if (interruptedSignal) {
-                try {
-                  child.kill(interruptedSignal);
-                } catch {
-                  // Ignore if child already exited.
-                }
-              }
+            stdio: ["ignore", "pipe", "pipe"],
+          }),
+        deliverSpec: async ({ containerId, bytes, env: wsEnv }) => {
+          const deliveryRes = await runAsync(
+            dockerBin,
+            ["exec", "-i", "--user", "agent", containerId, "sh", "-c", WRITE_SPEC_CMD],
+            {
+              env: wsEnv,
+              stdio: ["pipe", "ignore", "pipe"],
+              input: bytes,
             },
-          },
-        ),
-    });
+          );
+          if (deliveryRes.exitCode !== 0) {
+            throw new WorkspaceAgentError(
+              `Failed to deliver task spec into container (exit ${deliveryRes.exitCode})`,
+              1,
+            );
+          }
+        },
+        runHarness: ({ containerId, projectRoot, argv: harnessArgv, env: wsEnv }) =>
+          runAsync(
+            dockerBin,
+            ["exec", "--user", "agent", "--workdir", projectRoot, containerId, ...harnessArgv],
+            {
+              env: wsEnv,
+              stdio: ["ignore", "inherit", "inherit"],
+              onChild: (child) => {
+                activeChild = child;
+                if (interruptedSignal) {
+                  try {
+                    child.kill(interruptedSignal);
+                  } catch {
+                    // Ignore if child already exited.
+                  }
+                }
+              },
+            },
+          ),
+      },
+    );
 
     if (interruptedSignal === "SIGINT") return 130;
     if (interruptedSignal === "SIGTERM") return 143;

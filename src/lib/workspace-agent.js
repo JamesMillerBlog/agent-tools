@@ -1,5 +1,5 @@
 // @ts-check
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { repository } from "../commands/recipe.js";
 
 const TICKET_RE = /^[A-Z]+-\d+$/;
@@ -54,8 +54,8 @@ function resolveHarnessSpec(harness) {
  * @param {string} ticket
  */
 export function workspaceInstanceId(ticket) {
-  const hash = createHash("sha256").update(ticket).digest("hex").slice(0, 8);
-  return `ws-${ticket.toLowerCase()}-${hash}`;
+  const suffix = randomBytes(4).toString("hex");
+  return `ws-${ticket.toLowerCase()}-${suffix}`;
 }
 
 /**
@@ -211,6 +211,7 @@ export async function launchWorkspaceAgent(opts, { runRecipe, runHarness, env = 
   const argv = harnessCommandFor(opts);
   let created = false;
   let destroyed = false;
+  let hasPrimaryError = false;
 
   try {
     created = true;
@@ -223,10 +224,28 @@ export async function launchWorkspaceAgent(opts, { runRecipe, runHarness, env = 
     }
     const { containerId, projectRoot } = parseRecipeResult(res.stdout);
     return await runHarness({ containerId, projectRoot, argv, env: wsEnv });
+  } catch (err) {
+    hasPrimaryError = true;
+    throw err;
   } finally {
     if (created && !destroyed) {
       destroyed = true;
-      await runRecipe(["destroy", "mac-docker", "--json"], { env: wsEnv });
+      /** @type {unknown} */
+      let cleanupError;
+      try {
+        const destroyRes = await runRecipe(["destroy", "mac-docker", "--json"], { env: wsEnv });
+        if (destroyRes?.exitCode !== 0) {
+          cleanupError = new WorkspaceAgentError(
+            `recipe destroy mac-docker failed (exit ${destroyRes?.exitCode ?? "unknown"})`,
+            1,
+          );
+        }
+      } catch (err) {
+        cleanupError = err;
+      }
+      if (!hasPrimaryError && cleanupError !== undefined) {
+        throw cleanupError;
+      }
     }
   }
 }

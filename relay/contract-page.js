@@ -1064,32 +1064,34 @@ export function createContractApp({
                 !config.rpId
             )
                 throw new Error();
-            let rawFragment = location.hash;
-            const shortId = params.get("id");
-            const shortHash = params.get("h");
-            if (shortId !== null || shortHash !== null) {
+            const id = params.get("id");
+            const expectedHash = params.get("h");
+            let sourceFragment = location.hash;
+            if (id !== null || expectedHash !== null) {
                 if (
-                    !SHORT_LINK_ID_RE.test(shortId ?? "") ||
-                    !SHORT_LINK_HASH_RE.test(shortHash ?? "")
+                    !SHORT_LINK_ID_RE.test(id ?? "") ||
+                    !SHORT_LINK_HASH_RE.test(expectedHash ?? "")
                 ) {
                     throw new Error("short link params invalid");
                 }
-                const res = await fetch(`/api/short-link/${shortId}`, {
+                const res = await fetch(`/api/short-link/${id}`, {
                     method: "GET",
                     credentials: "same-origin",
                     referrerPolicy: "no-referrer",
                 });
-                if (!res.ok) throw new Error("short link unavailable");
+                if (!res || !res.ok) {
+                    throw new Error("short link fetch failed");
+                }
                 const rawPayload = await res.text();
                 const actualHash = await hashCanonicalPayload(rawPayload);
-                if (actualHash !== shortHash) {
+                if (actualHash !== expectedHash) {
                     throw new Error("short link hash mismatch");
                 }
-                rawFragment = `#${toBase64Url(encoder.encode(rawPayload))}`;
+                sourceFragment = `#${toBase64Url(encoder.encode(rawPayload))}`;
             }
             if (isBatch) {
                 request = await parseContractBatchRequest(
-                    rawFragment,
+                    sourceFragment,
                     config,
                     now(),
                 );
@@ -1098,7 +1100,7 @@ export function createContractApp({
                     `Scoped approval expires ${request.exp}.`;
             } else {
                 request = await parseContractRequest(
-                    rawFragment,
+                    sourceFragment,
                     config,
                     now(),
                 );

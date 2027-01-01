@@ -58,16 +58,20 @@ export function shortLinkAccessApplication(env) {
     );
   }
   const rendered = structuredClone(template.short_link_application);
+  if (
+    !rendered ||
+    rendered.domain !== "grant.jamesmiller.blog/api/short-link/create" ||
+    rendered.type !== "self_hosted"
+  ) {
+    throw new Error("Short link Access application template invalid");
+  }
   rendered.policies[0].include = [{ service_token: { token_id: tokenId } }];
-  if (rendered.domain !== "grant.jamesmiller.blog/api/short-link")
-    throw new Error(
-      "Short link Access domain must be grant.jamesmiller.blog/api/short-link",
-    );
   if (
     rendered.policies.length !== 1 ||
     rendered.policies[0].decision !== "non_identity"
-  )
-    throw new Error("Exactly one non_identity policy required");
+  ) {
+    throw new Error("Exactly one non_identity service-token policy required");
+  }
   return rendered;
 }
 
@@ -76,7 +80,17 @@ if (
   pathToFileURL(resolve(process.argv[1])).href === import.meta.url
 ) {
   try {
-    console.log(JSON.stringify(accessApplication(process.env), null, 2));
+    const args = process.argv.slice(2);
+    if (args.length === 0) {
+      console.log(JSON.stringify(accessApplication(process.env), null, 2));
+    } else if (args.length === 1 && args[0] === "--short-link") {
+      console.log(
+        JSON.stringify(shortLinkAccessApplication(process.env), null, 2),
+      );
+    } else {
+      console.error("Usage: node relay/access-config.mjs [--short-link]");
+      process.exitCode = 1;
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

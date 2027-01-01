@@ -578,8 +578,10 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
   }
 
   function start() {
-    const params = new URLSearchParams(location.search);
-    if (params.get('kind') === 'contract' || params.get('kind') === 'contract-batch') {
+    if (
+      new URLSearchParams(location.search).get('kind') === 'contract' ||
+      new URLSearchParams(location.search).get('kind') === 'contract-batch'
+    ) {
       return createContractApp({ document, credentials, fetch, config: cfg, location, now }).start();
     }
     document.title = 'Approve merge grant';

@@ -357,7 +357,7 @@ export function createContractApp({
         lastSignedLine = null,
         submittedBatchPermissions = null,
         batchPermInputs = [],
-        singleMergeGrant = false,
+        singleMergeGrant = true,
         singleMergeGrantInput = null,
         singleSignedPre = null,
         retryBtn = null,
@@ -366,8 +366,8 @@ export function createContractApp({
         batchModeLabel = null,
         batchPermissions = {
             approvePlans: true,
-            plannerAmendments: false,
-            mergeWhenReady: false,
+            plannerAmendments: true,
+            mergeWhenReady: true,
         },
         busy = false;
     const status = (text) => {
@@ -420,14 +420,14 @@ export function createContractApp({
         summary.append(dl);
         list.append(summary);
 
-        // Explicit single-contract mergeGrant opt-in control (default disabled)
+        // Explicit single-contract mergeGrant opt-in control (checked by default; signer can untick)
         const mergeGrantCard = el("section", undefined, "card permissions-card");
         mergeGrantCard.append(el("h2", "Merge grant opt-in"));
         const mergeGrantLabel = el("label", undefined, "perm-option");
         const mergeGrantInput = el("input");
         mergeGrantInput.type = "checkbox";
         mergeGrantInput.className = "perm-merge-grant";
-        mergeGrantInput.checked = false;
+        mergeGrantInput.checked = singleMergeGrant;
         mergeGrantInput.addEventListener("change", () => {
             if (lastSignedLine || busy) {
                 mergeGrantInput.checked = singleMergeGrant;

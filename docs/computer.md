@@ -3,9 +3,9 @@
 ## Retirement of sdlc-computer
 
 `sdlc-computer` (the legacy shared persistent container) is retired and replaced
-by the per-workspace launcher (`bin/workspace-agent.mjs` / `--target workspace`).
+by the per-workspace launcher: `node bin/workspace-agent.mjs --ticket <JAM-n> --repo <owner/repo> --harness <pi|antigravity>` (`claude` is unsupported until JAM-432; `bin/start-agent.mjs --target workspace` is currently unavailable because `WORKSPACE_RECIPE_ARGS` is `null`).
 - `bin/computer-bridge-supervise.mjs` no longer supervises `sdlc-computer` (it keeps `keith-computer`).
-- `bin/lib/start-agent.mjs` (`planWorkerStart`) refuses `--target sdlc-computer` with an error pointing to `--target workspace` / `bin/workspace-agent.mjs`.
+- `bin/lib/start-agent.mjs` (`planWorkerStart`) refuses `--target sdlc-computer` with an error pointing to `bin/workspace-agent.mjs` and noting that `--target workspace` is unavailable while `WORKSPACE_RECIPE_ARGS` is `null`.
 - `keith-computer`, `authtest-computer`, and the contained publish route (`src/commands/push-from-container.js`) remain intact.
 - After merge, any host worker or operator can stop the running container with `docker stop orca-mac-docker-computer || true`.
 

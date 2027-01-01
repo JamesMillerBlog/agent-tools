@@ -359,11 +359,11 @@ describe("lifecycle proof receipts", () => {
     expect(await readMarker("keith-computer", base)).toEqual(proof);
     const path = markerPath("keith-computer", base);
     await chmod(path, 0o644);
-    await expect(readMarker("sdlc-computer", base)).rejects.toThrow("unproven");
+    await expect(readMarker("keith-computer", base)).rejects.toThrow("unproven");
     await writeFile(path, JSON.stringify({ ...proof, evidence: {} }), {
       mode: 0o600,
     });
     await chmod(path, 0o600);
-    await expect(readMarker("sdlc-computer", base)).rejects.toThrow("unproven");
+    await expect(readMarker("keith-computer", base)).rejects.toThrow("unproven");
   });
 });

@@ -117,7 +117,7 @@ export function planWorkerStart(
     throw new Error("Agent, model and effort overrides forbidden");
   if (options.target === "sdlc-computer") {
     throw new Error(
-      "sdlc-computer is retired; use --target workspace (bin/workspace-agent.mjs) instead",
+      "sdlc-computer is retired; run `node bin/workspace-agent.mjs --ticket <JAM-n> --repo <owner/repo> --harness <pi|antigravity>` instead (claude is unsupported until JAM-432; --target workspace is unavailable while WORKSPACE_RECIPE_ARGS is null)",
     );
   }
   if (options.target === WORKSPACE_TARGET) {

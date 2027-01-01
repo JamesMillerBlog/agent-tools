@@ -2,6 +2,8 @@ name: SDLC grant job recheck
 # Rerun-only companion for the native `sdlc / grant-valid` job in self-gate.yml (JAM-394).
 # Runs from the default branch. No PR checkout, no synthetic check producer, no checks: write;
 # it only requeues failed or cancelled native grant jobs after a grant or contract gate lands.
+# JAM-428: a sdlc-restricted-grant-v1 comment triggers it too, and the failed 'sdlc / gate'
+# job of the same head is requeued alongside 'sdlc / grant-valid' (never a success).
 on:
   issue_comment:
     types: [created, edited, deleted]
@@ -24,7 +26,7 @@ concurrency:
   # workflow_run) share one slot: each sweep re-reads every open PR, so a superseded pending sweep
   # loses nothing, and no comment run can ever occupy or starve it.
   group: >-
-    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))
+    sdlc-grant-job-recheck-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-restricted-grant-v1 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))
     && format('pr-{0}', github.event.issue.number)
     || (github.event_name == 'issue_comment' && format('skip-{0}', github.run_id))
     || 'sweep' }}
@@ -33,7 +35,7 @@ jobs:
   recheck:
     if: >-
       (github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-contract-grant-v1 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))) &&
+      (github.event.issue.pull_request != null && (contains(github.event.comment.body, 'sdlc-grant-v2 ') || contains(github.event.comment.body, 'sdlc-contract-grant-v1 ') || contains(github.event.comment.body, 'sdlc-restricted-grant-v1 ') || (github.event.action == 'edited' && contains(github.event.changes.body.from, 'sdlc-grant-v2 '))))) &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.run_attempt == 1)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -50,6 +52,12 @@ jobs:
           node --input-type=module <<'JS'
           import { readFileSync } from 'node:fs';
           import { githubClient, loadCredential, paginated, evaluatePasskeyGrant, tryContractAsGrant, MAX_COMMENT_PAGES } from '/opt/agent-tools/bin/grant-valid.mjs';
+          // JAM-428 staging guard: until the pinned image is rebuilt and repinned it
+          // does not export enforceRestrictedGrant. A dynamic import degrades to the
+          // exact pre-switch-on rerun behavior instead of a link-time SyntaxError, and
+          // the switch-on window stays fail-closed because the old image's ci gate
+          // and the contract gate keep failing every locked-file PR.
+          const { enforceRestrictedGrant } = await import('/opt/agent-tools/bin/grant-valid.mjs');
           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const repo = process.env.GITHUB_REPOSITORY;
           if (!/^JamesMillerBlog\/(agent-tools|blog)$/.test(repo ?? '')) throw new Error('Unsupported repository');
@@ -87,17 +95,19 @@ jobs:
               if (!run || run.status !== 'completed') continue;
               const jobs = await paginated(async path => (await api(path)).jobs,
                 `${root}/actions/runs/${run.id}/jobs?filter=latest`);
-              const grants = jobs.filter(job => job.name === 'sdlc / grant-valid');
+              const rerunJobs = jobs.filter(job => ['sdlc / grant-valid', 'sdlc / gate'].includes(job.name));
               // Legacy PR heads may predate admin landing; do not block other PRs.
-              if (grants.length === 0) continue;
-              if (grants.length !== 1) throw new Error('Expected exactly one native grant job');
-              const job = grants[0];
-              if (!Number.isSafeInteger(job.id)) throw new Error('Invalid native grant job ID');
-              if (job.status !== 'completed') continue;
+              if (rerunJobs.length === 0) continue;
+              if (rerunJobs.filter(job => job.name === 'sdlc / grant-valid').length > 1) {
+                throw new Error('Expected exactly one native grant job');
+              }
               // Never reset a successful required check to in_progress, even for comments.
               // Expiry is revalidated by the next real pull_request run, not this retry loop.
-              if (!['failure', 'cancelled'].includes(job.conclusion)) continue;
-              if (done.has(job.id)) continue;
+              const eligible = rerunJobs.filter(job => Number.isSafeInteger(job.id)
+                && job.status === 'completed'
+                && ['failure', 'cancelled'].includes(job.conclusion)
+                && !done.has(job.id));
+              if (eligible.length === 0) continue;
               const current = await api(`${root}/pulls/${pr.number}`);
               if (current.state !== 'open' || current.base?.ref !== 'main' || current.head?.sha !== head) continue;
               if (hasPrecheck) {
@@ -114,10 +124,24 @@ jobs:
                     continue;
                   }
                 }
+                // JAM-428: when locked files changed on this head, the restricted grant
+                // must actually verify now, otherwise both reruns would just fail again.
+                const restricted = typeof enforceRestrictedGrant === 'function'
+                  ? await enforceRestrictedGrant(api, repo, root, current, pr.number, head, null, comments, () => Promise.resolve(loaded), Date.now)
+                  : null;
+                if (restricted && !restricted.ok) {
+                  console.log(`PR ${pr.number}: Skipping rerun (restricted: ${restricted.code})`);
+                  continue;
+                }
               }
+              // GitHub accepts one job rerun per workflow run at a time: a second
+              // request for the same run returns 403 while the new attempt is active.
+              // Requeue the native grant job first; the next scheduled pass requeues
+              // the gate job if it still reports a failed latest attempt.
+              const job = eligible.find(j => j.name === 'sdlc / grant-valid') ?? eligible[0];
               await api(`${root}/actions/jobs/${job.id}/rerun`, 'POST');
               done.add(job.id);
-              console.log(`Requested grant job rerun for PR ${pr.number}`);
+              console.log(`Requested job rerun for PR ${pr.number}: ${job.name}`);
             } catch (error) {
               console.error(`PR ${pr.number}: ${error.message}`);
               failure ??= error;

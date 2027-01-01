@@ -91,11 +91,17 @@ function loadPatchedMergePr() {
   return cachedMergeModPromise;
 }
 
+const MOCK_PROTECTED_PATHS_B64 = {
+  encoding: 'base64',
+  content: Buffer.from('.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n', 'utf8').toString('base64'),
+};
 function extractInlineScript(job) {
   const run = job.steps[0].run;
   const m = run.match(/<<'JS'\n([\s\S]*)\nJS\s*$/);
   if (!m) throw new Error('Expected JS heredoc in workflow step');
-  return m[1].replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '');
+  return m[1]
+    .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*const\s*\{[^}]*\}\s*=\s*await\s+import\(['"][^'"]+['"]\);?\s*$/gm, '');
 }
 
 async function runNativeGrantJob(event, api, { credential, kind = 'pull_request', repo = REPO } = {}) {
@@ -115,6 +121,7 @@ async function runNativeGrantJob(event, api, { credential, kind = 'pull_request'
     'touchedExceptionPaths',
     'evaluateExceptionGrant',
     'checkContractGateEnrolled',
+    'enforceRestrictedGrant',
     'classifyEnrollment',
     'MAX_COMMENT_PAGES',
     'MAX_FILE_PAGES',
@@ -144,6 +151,7 @@ async function runNativeGrantJob(event, api, { credential, kind = 'pull_request'
       grantValidMod.touchedExceptionPaths,
       grantValidMod.evaluateExceptionGrant,
       checkContractGateEnrolled,
+      grantValidMod.enforceRestrictedGrant,
       classifyEnrollment,
       MAX_COMMENT_PAGES,
       MAX_FILE_PAGES,
@@ -166,6 +174,7 @@ async function runRecheckJob(event, kind, api, { credential = null, repo = REPO 
     'loadCredential',
     'paginated',
     'evaluatePasskeyGrant',
+    'enforceRestrictedGrant',
     'MAX_COMMENT_PAGES',
     code,
   );
@@ -185,6 +194,7 @@ async function runRecheckJob(event, kind, api, { credential = null, repo = REPO 
       async () => ({ credential }),
       paginated,
       evaluatePasskeyGrant,
+      grantValidMod.enforceRestrictedGrant,
       MAX_COMMENT_PAGES,
     );
   } catch (err) {
@@ -243,6 +253,8 @@ function makeNativeApi({
     calls.push({ path, method });
     if (method !== 'GET') throw new Error(`Native grant job must not call ${method} ${path}`);
     if (path.endsWith(`/pulls/${pr.number}`)) return prReads++ === 0 ? pr : (secondPr ?? pr);
+    if (path === `/repos/${REPO}`) return { default_branch: 'main' };
+    if (path.includes('/contents/.sdlc/protected-paths')) return MOCK_PROTECTED_PATHS_B64;
     if (path.includes(`/issues/${pr.number}/comments`)) return comments;
     if (path.includes(`/pulls/${pr.number}/files`)) return files;
     if (path.includes('/pulls?state=open')) return openPrs ?? [pr];
@@ -411,6 +423,9 @@ describe('REQ-GNATIVE-7: rerun-only grant-valid.yml runtime and bin/merge-pr.mjs
         return null;
       }
       if (path.includes('/pulls?')) return prs;
+      if (path === `/repos/${REPO}`) return { default_branch: 'main' };
+      if (path.includes('/contents/.sdlc/protected-paths')) return MOCK_PROTECTED_PATHS_B64;
+      if (/\/pulls\/\d+\/files/.test(path)) return [{ filename: 'docs/notes.md', status: 'modified' }];
       let m;
       if ((m = path.match(/\/pulls\/(\d+)$/))) return prs.find(p => p.number === Number(m[1]));
       if ((m = path.match(/\/issues\/(\d+)\/comments/))) {

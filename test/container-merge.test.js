@@ -182,6 +182,16 @@ function makeFakeFetch({
     if (url.includes("/contents/rules/grant-credential.json")) {
       return ok(auth.credential);
     }
+    if (url.includes("/contents/.sdlc/protected-paths")) {
+      const raw = ".github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n";
+      return { ok: true, status: 200, json: async () => raw, text: async () => raw };
+    }
+    if (url.includes("/pulls/183/files")) {
+      return ok([
+        { filename: "src/lib/a.js", status: "modified", sha: "1".repeat(40) },
+        { filename: "src/lib/b.js", status: "modified", sha: "2".repeat(40) },
+      ]);
+    }
     if (url.includes("/issues/183/comments")) {
       return ok(comments);
     }

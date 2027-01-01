@@ -14,6 +14,7 @@ import { extractGrantLines } from '../src/lib/grant-comment.js';
 import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../src/lib/contract-binding.js';
 import { approvedContractForTicket } from '../src/lib/contract-grant.js';
 import { evaluateContractAsGrant, parseContractGateAnnotations } from '../src/lib/contract-as-grant.js';
+import { extractRestrictedGrantLines, findChangedRestrictedFiles, verifyRestrictedGrant, MAX_GRANT_LINES_PER_COMMENT } from '../src/lib/restricted-grant.js';
 import {
   orderCommentsWithPriority,
   ACTIONS_APP_ID,
@@ -206,6 +207,90 @@ export async function checkContractGateEnrolledForMerge({ gh, repo, pr, head }) 
   return { ok: true, enrolled: true, runId: newest.id };
 }
 
+
+// JAM-428: locked files changed on this head require a verified
+// sdlc-restricted-grant-v1 bound to the exact changed locked files and their head
+// blob SHAs, on top of the normal merge grant (verifiedGrantExists /
+// verifiedContractGrantExists). The protected list and the passkey credential are
+// read from main; a fork PR is refused outright. Fails closed on anything unreadable.
+// `now` is a clock (function) or a fixed timestamp; a function is evaluated after the
+// protected-paths, file and comment reads so the expiry check cannot use a stale
+// timestamp captured before them.
+export async function verifiedRestrictedGrantExists({ gh, repo, pr, head, now = Date.now }) {
+  if (!Number.isSafeInteger(pr?.number) || pr.number < 1) {
+    return { ok: false, code: 'pr_number', why: 'PR number missing or invalid' };
+  }
+  const ppRes = await gh(['api', `repos/${repo}/contents/.sdlc/protected-paths?ref=main`, '-H', 'Accept: application/vnd.github.raw+json']);
+  if (ppRes.code !== 0) return { ok: false, code: 'protected_paths_unreadable', why: 'cannot read .sdlc/protected-paths from main; failing closed' };
+  const globs = ppRes.stdout.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  // An empty or comment-only list means the read is not trustworthy: fail closed,
+  // exactly like loadProtectedPatterns in grant-valid.mjs and parseProtectedPaths in ci.js.
+  if (!globs.length) return { ok: false, code: 'protected_paths_unreadable', why: '.sdlc/protected-paths on main is empty; failing closed' };
+
+  const credRes = await gh(['api', `repos/${repo}/contents/rules/grant-credential.json?ref=main`, '-H', 'Accept: application/vnd.github.raw+json']);
+  if (credRes.code !== 0) return { ok: false, code: 'credential_unavailable', why: 'cannot read rules/grant-credential.json from main' };
+  let credential;
+  try { credential = JSON.parse(credRes.stdout); } catch { return { ok: false, code: 'credential_unavailable', why: 'rules/grant-credential.json on main is not valid JSON' }; }
+
+  const files = [];
+  let filesTruncated = false;
+  for (let page = 1; page <= MAX_FILE_PAGES; page++) {
+    const r = await gh(['api', `repos/${repo}/pulls/${pr.number}/files?per_page=100&page=${page}`]);
+    if (r.code !== 0) return { ok: false, code: 'files_unreadable', why: 'cannot read PR files' };
+    let items;
+    try { items = JSON.parse(r.stdout); } catch { return { ok: false, code: 'files_unreadable', why: 'PR files response is not JSON' }; }
+    if (!Array.isArray(items)) return { ok: false, code: 'files_unreadable', why: 'PR files response is not a list' };
+    files.push(...items);
+    if (items.length < 100) break;
+    if (page === MAX_FILE_PAGES) filesTruncated = true;
+  }
+  if (filesTruncated
+    || (Number.isInteger(pr.changedFiles) && (pr.changedFiles > files.length || pr.changedFiles >= MAX_PR_FILES))) {
+    return { ok: false, code: 'files_truncated', why: `PR changed-file list truncated or exceeds the ${MAX_PR_FILES}-file cap; failing closed` };
+  }
+
+  const restricted = findChangedRestrictedFiles(files, globs);
+  if (!restricted.length) return { ok: true, code: 'restricted_none', restricted };
+  // Fork PRs (and deleted forks, whose head repository is null) are never eligible
+  // for a restricted-files grant. Checked only once locked files actually changed,
+  // so fork PRs without locked-file changes keep their normal merge path.
+  const headRepo = pr.headRepository?.nameWithOwner;
+  const baseRepo = pr.baseRepository?.nameWithOwner;
+  if (!headRepo || !baseRepo || headRepo !== baseRepo) {
+    return { ok: false, code: 'fork_pr', why: 'fork PR (or deleted fork) is not eligible for a restricted-files grant', restricted };
+  }
+
+  const comments = [];
+  for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
+    const r = await gh(['api', `repos/${repo}/issues/${pr.number}/comments?per_page=100&page=${page}`]);
+    if (r.code !== 0) return { ok: false, code: 'comments_unreadable', why: 'cannot read PR comments' };
+    let items;
+    try { items = JSON.parse(r.stdout); } catch { return { ok: false, code: 'comments_unreadable', why: 'PR comments response is not JSON' }; }
+    if (!Array.isArray(items)) return { ok: false, code: 'comments_unreadable', why: 'PR comments response is not a list' };
+    comments.push(...items);
+    if (items.length < 100) break;
+    if (page === MAX_COMMENT_PAGES) return { ok: false, code: 'comment_limit', why: 'PR comment scan reached the read limit; failing closed' };
+  }
+
+  let attempts = 0;
+  for (const [, bucket] of orderCommentsWithPriority(comments)) {
+    for (const c of bucket) {
+      for (const line of extractRestrictedGrantLines(String(c?.body ?? '').slice(0, 32768), MAX_GRANT_LINES_PER_COMMENT)) {
+        if (attempts++ >= MAX_VERIFY_ATTEMPTS) return { ok: false, code: 'verification_limit', why: 'restricted-grant verification limit reached' };
+        let r;
+        try { r = verifyRestrictedGrant({ input: line, credential, expected: { repo, pr: pr.number, head, files: restricted }, now: typeof now === 'function' ? now() : now }); }
+        catch { r = { valid: false }; }
+        if (r.valid) return { ok: true, code: 'valid', commentId: c.id, restricted };
+      }
+    }
+  }
+  return {
+    ok: false,
+    code: 'restricted_grant_missing',
+    why: `locked files changed without a verified sdlc-restricted-grant-v1 for head ${String(head ?? '').slice(0, 7)}`,
+    restricted,
+  };
+}
 
 export async function verifiedContractGrantExists({ gh, repo, pr, head, now = Date.now() }) {
   const entryWallMs = Date.now();
@@ -487,6 +572,8 @@ export async function main(argv, deps = {}) {
         if (!cgGrant.ok) return await blocked(cur, summarize(cur), [`grant: ${cgGrant.optedIn ? cgGrant.why : g.why}`]);
         g = { ok: true, commentId: `contract:${cgGrant.hash.slice(0, 8)}` };
       }
+      const rg = await verifiedRestrictedGrantExists({ gh, repo, pr: cur, head, now });
+      if (!rg.ok) return await blocked(cur, summarize(cur), [`restricted-grant: ${rg.why}`]);
       const cg = await checkContractGateEnrolledForMerge({ gh, repo, pr: cur, head });
       if (!cg.ok) return await blocked(cur, summarize(cur), [`contract-gate: ${cg.why}`]);
       await logFreshness(head, runsNow);
@@ -567,6 +654,8 @@ export async function main(argv, deps = {}) {
       if (!cgGrant.ok) return await blocked(pr, checks0, [`grant: ${cgGrant.optedIn ? cgGrant.why : g.why}`]);
       g = { ok: true, commentId: `contract:${cgGrant.hash.slice(0, 8)}` };
     }
+    const rg = await verifiedRestrictedGrantExists({ gh, repo, pr, head, now });
+    if (!rg.ok) return await blocked(pr, checks0, [`restricted-grant: ${rg.why}`]);
     await logFreshness(head, runs);
     const wfList = async () => {
       const r = await gh(['run', 'list', '-R', repo, '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,status,conclusion']);

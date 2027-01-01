@@ -234,7 +234,9 @@ function makeGrantValidApi({
 function extractHeredoc(run) {
   const m = run.match(/<<'JS'\n([\s\S]*)\nJS\s*$/);
   if (!m) throw new Error('Expected JS heredoc in workflow step');
-  return m[1].replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '');
+  return m[1]
+    .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*const\s*\{[^}]*\}\s*=\s*await\s+import\(['"][^'"]+['"]\);?\s*$/gm, '');
 }
 
 describe('REQ-CGRANT-1: signed opt-in mergeGrant and plannerTests in sdlc-contract-grant-v1', () => {
@@ -803,7 +805,7 @@ describe('REQ-CGRANT-9: native sdlc / grant-valid job in self-gate.yml connects 
     const fn = new AsyncFunction(
       'process', 'readFileSync', 'appendFileSync', 'console', 'setTimeout', 'Date',
       'githubClient', 'loadCredential', 'paginated', 'evaluatePasskeyGrant',
-      'checkContractGateEnrolled', 'tryContractAsGrant', 'classifyEnrollment',
+      'checkContractGateEnrolled', 'tryContractAsGrant', 'enforceRestrictedGrant', 'classifyEnrollment',
       'MAX_COMMENT_PAGES', 'MAX_FILE_PAGES', 'MAX_PR_FILES',
       code,
     );
@@ -836,6 +838,7 @@ describe('REQ-CGRANT-9: native sdlc / grant-valid job in self-gate.yml connects 
         gv.evaluatePasskeyGrant,
         gv.checkContractGateEnrolled,
         gv.tryContractAsGrant,
+        gv.enforceRestrictedGrant,
         cb.classifyEnrollment,
         20, 30, 3000,
       );
@@ -889,7 +892,7 @@ describe('REQ-CGRANT-10: grant-valid.yml rerun precheck accepts contract grants 
     const fn = new AsyncFunction(
       'process', 'readFileSync', 'console', 'Date',
       'githubClient', 'loadCredential', 'paginated', 'evaluatePasskeyGrant',
-      'tryContractAsGrant', 'MAX_COMMENT_PAGES',
+      'tryContractAsGrant', 'enforceRestrictedGrant', 'MAX_COMMENT_PAGES',
       code,
     );
     class FakeDate extends Date {
@@ -915,6 +918,7 @@ describe('REQ-CGRANT-10: grant-valid.yml rerun precheck accepts contract grants 
       gv.paginated,
       gv.evaluatePasskeyGrant,
       gv.tryContractAsGrant,
+      gv.enforceRestrictedGrant,
       20,
     );
     expect(posts).toEqual([`/repos/${REPO}/actions/jobs/422/rerun`]);

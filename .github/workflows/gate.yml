@@ -67,8 +67,20 @@ jobs:
           }
           writeFileSync(process.env.LIVE_EVENT_OUT, JSON.stringify({ ...event, pull_request: live }));
           JS
+      # JAM-428: the gate's restricted-grant comment scan needs the read-only
+      # workflow token (private caller repos need it, and public repos avoid the
+      # 60 req/h shared-IP limit). The token is handed over through a short-lived
+      # file written by a process that exits before the gate starts, and the gate
+      # deletes the file as soon as the scan finishes: the gate process and the
+      # PR's test command never hold the token in their own environments, so no
+      # ancestor's /proc environ can leak it.
+      - name: 'Run S0 gate token hand-off'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: umask 077; printf '%s' "$GITHUB_TOKEN" > "$RUNNER_TEMP/sdlc-gate-token"
       - name: 'Run S0 gate'
         env:
           SDLC_TEST_COMMAND: ${{ inputs.test-command }}
           LIVE_EVENT_OUT: ${{ runner.temp }}/live-event.json
+          SDLC_GH_TOKEN_FILE: ${{ runner.temp }}/sdlc-gate-token
         run: GITHUB_EVENT_PATH="$LIVE_EVENT_OUT" sdlc ci gate

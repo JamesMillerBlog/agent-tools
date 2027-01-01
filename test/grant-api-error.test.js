@@ -171,6 +171,12 @@ function makeApi({
     if (p.includes('/pulls?state=open')) return openPrs ?? [effectivePr];
     if (p.endsWith(`/pulls/${effectivePr.number}`)) return effectivePr;
     if (p === `/repos/${REPO}`) return { default_branch: 'main' };
+    if (p.includes('/contents/.sdlc/protected-paths')) {
+      return {
+        encoding: 'base64',
+        content: Buffer.from('.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n', 'utf8').toString('base64'),
+      };
+    }
     if (p.includes('/contents/rules/grant-credential.json')) {
       if (credential === null) throw new Error('GitHub API GET failed: HTTP 404');
       return {

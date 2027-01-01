@@ -56,6 +56,12 @@ jobs:
             MAX_FILE_PAGES,
             MAX_PR_FILES,
           } from '/opt/agent-tools/bin/grant-valid.mjs';
+          // JAM-428 staging guard: until the pinned image is rebuilt and repinned it
+          // does not export enforceRestrictedGrant. A dynamic import degrades to the
+          // exact pre-switch-on behavior instead of a link-time SyntaxError blocking
+          // every merge, and the switch-on window stays fail-closed because the old
+          // image's ci gate and the contract gate keep failing every locked-file PR.
+          const { enforceRestrictedGrant } = await import('/opt/agent-tools/bin/grant-valid.mjs');
           import { classifyEnrollment } from '/opt/agent-tools/src/lib/contract-binding.js';
           const parseNonNegInt = (raw, fallback) => {
             if (raw === undefined || raw === '') return fallback;
@@ -131,6 +137,21 @@ jobs:
                       if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
                         fail('live PR changed mid-validation (changed_files count)');
                       }
+                      // JAM-428: locked files changed on this head require BOTH the normal merge
+                      // grant (verified above) AND a verified sdlc-restricted-grant-v1 bound to
+                      // the exact changed locked files and their head blob SHAs. Wait while the
+                      // restricted grant is missing; fail closed on any other error. The grant's
+                      // own expiry is re-checked AFTER these API reads, never before them.
+                      const cgRestricted = typeof enforceRestrictedGrant === 'function'
+                        ? await enforceRestrictedGrant(api, repo, root, pr, number, head, null, comments, () => Promise.resolve(loaded), Date.now)
+                        : null;
+                      if (cgRestricted && !cgRestricted.ok) {
+                        if (cgRestricted.code === 'restricted_grant_missing') {
+                          await waitOrTimeout(cgRestricted.reason, attempt);
+                          continue;
+                        }
+                        fail(cgRestricted.reason ?? 'restricted-files grant verification failed');
+                      }
                       if (cgRes.grantExp && Date.parse(cgRes.grantExp) <= Date.now()) fail(`contract merge grant expired at ${cgRes.grantExp}`);
                       writeSummary(`### sdlc / grant-valid: passed\n\nPR #${number}: Contract-as-grant verified for head ${head.slice(0, 7)}.`);
                       console.log(`PR ${number}: Current-head contract-as-grant valid`);
@@ -180,7 +201,22 @@ jobs:
               if (Number.isInteger(current.changed_files) && Number.isInteger(pr.changed_files) && current.changed_files !== pr.changed_files) {
                 fail('live PR changed mid-validation (changed_files count)');
               }
-              // Expiry re-check immediately before reporting success (closes the mid-run expiry race).
+              // JAM-428: locked files changed on this head require BOTH the normal merge
+              // grant (verified above) AND a verified sdlc-restricted-grant-v1 bound to
+              // the exact changed locked files and their head blob SHAs. Wait while the
+              // restricted grant is missing; fail closed on any other error.
+              const pkRestricted = typeof enforceRestrictedGrant === 'function'
+                ? await enforceRestrictedGrant(api, repo, root, pr, number, head, null, comments, () => Promise.resolve(loaded), Date.now)
+                : null;
+              if (pkRestricted && !pkRestricted.ok) {
+                if (pkRestricted.code === 'restricted_grant_missing') {
+                  await waitOrTimeout(pkRestricted.reason, attempt);
+                  continue;
+                }
+                fail(pkRestricted.reason ?? 'restricted-files grant verification failed');
+              }
+              // Expiry re-check immediately before reporting success (closes the mid-run
+              // expiry race the restricted API reads above can reopen).
               if (result.grantExp && Date.parse(result.grantExp) <= Date.now()) fail(`passkey grant expired at ${result.grantExp}`);
               writeSummary(`### sdlc / grant-valid: passed\n\nPR #${number}: Passkey grant verified for head ${head.slice(0, 7)}.`);
               console.log(`PR ${number}: Current-head passkey grant valid`);

@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { verify as verifyPasskeyGrant, MAX_INPUT_BYTES } from '../src/lib/grant.js';
+import { extractRestrictedGrantLines, findChangedRestrictedFiles, verifyRestrictedGrant, MAX_GRANT_LINES_PER_COMMENT } from '../src/lib/restricted-grant.js';
 import { extractGrantLines } from '../src/lib/grant-comment.js';
 import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../src/lib/contract-binding.js';
 import { approvedContractForTicket } from '../src/lib/contract-grant.js';
@@ -266,6 +267,123 @@ export async function paginated(api, path, maxPages = Infinity) {
 export const MAX_CHECK_RUN_PAGES = 10;
 export const MAX_FILE_PAGES = 30;
 export const MAX_PR_FILES = 3000;
+export const MAX_RESTRICTED_COMMENT_BODY = 4 * MAX_INPUT_BYTES;
+
+// Restricted-files grant (JAM-428): a PR that changes locked files needs BOTH the
+// normal merge grant (sdlc-grant-v2 / opted-in contract grant) AND a verified
+// sdlc-restricted-grant-v1 bound to the exact changed locked files and their head
+// blob SHAs. Comment author is NEVER authority: the WebAuthn signature is.
+export function verifyRestrictedGrantForPr({ pr, repo, head, files, protectedGlobs, comments, credential, now = Date.now(), commentsTruncated = false } = {}) {
+  if (!/^[a-f0-9]{40}$/.test(head ?? '')) return { ok: false, code: 'malformed', reason: 'Invalid PR head SHA' };
+  if (pr?.state !== 'open' || pr?.base?.ref !== 'main') return { ok: false, code: 'pr_state', reason: 'Open PR targeting main required' };
+  if (pr?.head?.repo?.full_name !== repo) {
+    return { ok: false, code: 'fork_pr', reason: 'Fork PR (or deleted fork) is not eligible for a restricted-files grant' };
+  }
+  if (!Number.isSafeInteger(pr?.number) || pr.number < 1) return { ok: false, code: 'malformed', reason: 'Invalid PR number' };
+  const restricted = findChangedRestrictedFiles(files, protectedGlobs);
+  if (!restricted.length) return { ok: true, code: 'restricted_none', reason: 'No locked files changed', restricted };
+  if (commentsTruncated) {
+    return { ok: false, code: 'comment_limit', reason: 'Comment scan limit reached; restricted-files grant cannot be verified', restricted };
+  }
+  let attempts = 0;
+  let lastReason = null;
+  for (const [, bucket] of orderCommentsWithPriority(Array.isArray(comments) ? comments : [])) {
+    for (const c of bucket) {
+      for (const line of extractRestrictedGrantLines(String(c?.body ?? '').slice(0, MAX_RESTRICTED_COMMENT_BODY), MAX_GRANT_LINES_PER_COMMENT)) {
+        if (attempts++ >= MAX_VERIFY_ATTEMPTS) {
+          return { ok: false, code: 'verification_limit', reason: 'Restricted-grant verification limit reached without a valid grant', restricted };
+        }
+        let result;
+        try { result = verifyRestrictedGrant({ input: line, credential, expected: { repo, pr: pr.number, head, files: restricted }, now }); }
+        catch { result = { valid: false, reason: 'malformed' }; }
+        if (result.valid) {
+          return {
+            ok: true,
+            code: 'valid',
+            reason: `Verified sdlc-restricted-grant-v1 for ${restricted.length} locked file(s) from comment ${c.id}`,
+            commentId: c.id,
+            restricted,
+          };
+        }
+        lastReason ??= result.reason || 'malformed';
+      }
+    }
+  }
+  return {
+    ok: false,
+    code: lastReason ? 'restricted_grant_invalid' : 'restricted_grant_missing',
+    reason: lastReason
+      ? `Restricted-files grant invalid (${lastReason}) for ${restricted.length} locked file(s)`
+      : `Locked files changed without a sdlc-restricted-grant-v1 for head ${head.slice(0, 7)}`,
+    restricted,
+  };
+}
+
+// `.sdlc/protected-paths` read from the DEFAULT BRANCH through the API, never from the
+// PR checkout. Returns null when unreadable (callers fail closed).
+export async function loadProtectedPatterns(api, root) {
+  try {
+    const info = await api(root);
+    const branch = typeof info?.default_branch === 'string' && info.default_branch ? info.default_branch : 'main';
+    const pp = await api(`${root}/contents/.sdlc/protected-paths?ref=${encodeURIComponent(branch)}`);
+    if (pp?.encoding !== 'base64' || typeof pp.content !== 'string') return null;
+    const globs = Buffer.from(pp.content, 'base64')
+      .toString('utf8')
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line && !line.startsWith('#'));
+    return globs.length ? globs : null;
+  } catch {
+    return null;
+  }
+}
+
+// Wired into checkPullRequest and the native grant jobs: whenever any locked file
+// changes on this head, a verified sdlc-restricted-grant-v1 is REQUIRED on top of the
+// normal merge grant. `files` and `comments` may be null: the PR file list and PR
+// comments are fetched here (bounded, fail-closed on truncation). Exported so the
+// native sdlc / grant-valid job and the recheck workflow can enforce the same gate.
+// `now` is a clock (function) or a fixed timestamp; a function is evaluated AFTER the
+// protected-paths, file and comment reads so the expiry check cannot use a stale
+// timestamp captured before them.
+export async function enforceRestrictedGrant(api, repo, root, pr, number, head, files, comments, credentialLoader, now = Date.now) {
+  if (Array.isArray(files) && files.length === 0) return { ok: true, restricted: [] };
+  const patterns = await loadProtectedPatterns(api, root);
+  if (!patterns) {
+    return { ok: false, code: 'protected_paths_unreadable', reason: 'cannot read .sdlc/protected-paths from the default branch; failing closed' };
+  }
+  if (!Array.isArray(files)) {
+    files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
+  }
+  const filesTruncated = files.length >= MAX_PR_FILES
+    || (Number.isInteger(pr?.changed_files) && (pr.changed_files > files.length || pr.changed_files >= MAX_PR_FILES));
+  if (filesTruncated) {
+    return { ok: false, code: 'files_truncated', reason: `PR changed-file list truncated or exceeds the ${MAX_PR_FILES}-file API cap; failing closed` };
+  }
+  const restricted = findChangedRestrictedFiles(files, patterns);
+  if (!restricted.length) return { ok: true, restricted };
+  let commentList = comments;
+  if (!Array.isArray(commentList)) {
+    commentList = await paginated(api, `${root}/issues/${number}/comments`, MAX_COMMENT_PAGES);
+  }
+  const commentsTruncated = commentList.length >= MAX_COMMENT_PAGES * 100;
+  const loaded = await credentialLoader(api, repo);
+  if (!loaded?.credential) {
+    return { ok: false, code: 'credential_unavailable', reason: loaded?.reason ?? 'passkey credential unavailable' };
+  }
+  const verdict = verifyRestrictedGrantForPr({
+    pr,
+    repo,
+    head,
+    files,
+    protectedGlobs: patterns,
+    comments: commentList,
+    credential: loaded.credential,
+    now: typeof now === 'function' ? now() : now,
+    commentsTruncated,
+  });
+  return verdict.ok ? { ok: true, restricted: verdict.restricted } : { ok: false, code: verdict.code, reason: verdict.reason };
+}
 
 export async function listCheckRuns(api, root, sha, checkName, maxPages = MAX_CHECK_RUN_PAGES) {
   const runs = [];
@@ -689,6 +807,7 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
         }
       }
     }
+    let restricted = null;
     if (result.valid) {
       // Fail-closed 3000-file truncation check.
       const files = await paginated(api, `${root}/pulls/${number}/files`, MAX_FILE_PAGES);
@@ -701,17 +820,30 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
           code: 'files_truncated',
           reason: 'PR changed-file list truncated or exceeds 3000-file API cap; failing closed',
         };
+      } else {
+        // JAM-428: whenever any locked file changes on this head, a verified
+        // sdlc-restricted-grant-v1 is REQUIRED on top of the normal merge grant.
+        restricted = await enforceRestrictedGrant(api, repo, root, pr, number, head, files, comments, credentialLoader, now);
       }
     }
     if (result.valid) {
       // Enrolled PR contract-gate enforcement (REQ-GVC-1) pinned to Actions app 15368.
+      // JAM-428: a verified sdlc-restricted-grant-v1 covering the exact changed locked
+      // files is James's own passkey approval of those files, so it supersedes this one
+      // redundant standalone gate here. The native grant job in self-gate.yml and the
+      // merge path (checkContractGateEnrolledForMerge) keep enforcing
+      // contract-gate-enrolled for every enrolled PR, locked files or not.
       const enrollment = classifyEnrollment(pr);
-      if (enrollment.enrolled) {
+      const restrictedVerified = restricted?.ok === true && (restricted.restricted?.length ?? 0) > 0;
+      if (enrollment.enrolled && !restrictedVerified) {
         const cg = await checkContractGateEnrolled(api, root, head);
         if (!cg.ok) {
           result = { valid: false, state: 'invalid', code: 'contract_gate_failed', reason: cg.reason };
         }
       }
+    }
+    if (result.valid && restricted && !restricted.ok) {
+      result = { valid: false, state: 'invalid', code: restricted.code, reason: restricted.reason };
     }
     // Check runs attach to a SHA, not a PR: fail closed if multiple open PRs share this head.
     const open = await paginated(api, `${root}/pulls?state=open`);

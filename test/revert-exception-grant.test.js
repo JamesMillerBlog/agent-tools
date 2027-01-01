@@ -68,6 +68,13 @@ function makeApi({ files = [], comments = [] } = {}) {
     if (p.includes('/issues/7/comments')) return comments;
     if (p.includes('/pulls?state=open')) return [pr];
     if (p.endsWith('/pulls/7')) return pr;
+    if (p === `/repos/${REPO}`) return { default_branch: 'main' };
+    if (p.includes('/contents/.sdlc/protected-paths')) {
+      return {
+        encoding: 'base64',
+        content: Buffer.from('.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n', 'utf8').toString('base64'),
+      };
+    }
     return [];
   };
   return { api, writes };

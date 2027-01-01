@@ -42,14 +42,16 @@ const plainCtx = (event_name, run_id) => ({ event_name, run_id, event: {} });
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 function scriptOf(workflow) {
   const run = workflow.jobs.recheck.steps[0].run;
-  return run.match(/<<'JS'\n([\s\S]*)\nJS\s*$/)[1].replace(/import \{[\s\S]*?from ['"][^'"]+['"];?/g, '');
+  return run.match(/<<'JS'\n([\s\S]*)\nJS\s*$/)[1]
+    .replace(/import \{[\s\S]*?from ['"][^'"]+['"];?/g, '')
+    .replace(/^\s*const\s*\{[^}]*\}\s*=\s*await\s+import\(['"][^'"]+['"]\);?\s*$/gm, '');
 }
 async function execute(workflow, repo, kind, event, api) {
-  const code = new AsyncFunction('process', 'readFileSync', 'githubClient', 'paginated', 'console', scriptOf(workflow));
+  const code = new AsyncFunction('process', 'readFileSync', 'githubClient', 'paginated', 'console', 'enforceRestrictedGrant', scriptOf(workflow));
   const env = { GITHUB_EVENT_PATH: 'x.json', GITHUB_REPOSITORY: `JamesMillerBlog/${repo}`, GITHUB_EVENT_NAME: kind, GITHUB_TOKEN: 'synthetic-token-not-a-secret' };
   const exit = new Error('synthetic exit');
   try {
-    await code({ env, exit: () => { throw exit; } }, () => JSON.stringify(event), () => api, paginated, { log() {}, error() {} });
+    await code({ env, exit: () => { throw exit; } }, () => JSON.stringify(event), () => api, paginated, { log() {}, error() {} }, undefined);
   } catch (error) { if (error !== exit) throw error; }
 }
 
@@ -126,7 +128,9 @@ describe.each(targets)('recheck workflow: %s', (_name, get, repo) => {
     it('comment text only reaches the group through contains(); it is never in a script', () => {
       // JAM-394 dual-mode: the marker literal may be 'sdlc-grant-v2 ' or 'sdlc-grant-exception-v1 '
       // (both orders of landing); any other use of comment.body is still forbidden.
-      expect(workflow.concurrency.group).not.toMatch(/comment\.body(?!, 'sdlc-grant-v2 ')(?!, 'sdlc-grant-exception-v1 ')/);
+      expect(workflow.concurrency.group).not.toMatch(
+        /comment\.body(?!, 'sdlc-grant-v2 ')(?!, 'sdlc-grant-exception-v1 ')(?!, 'sdlc-restricted-grant-v1 ')/,
+      );
       expect(workflow.jobs.recheck.steps[0].run).not.toMatch(/comment\.body|\$\{\{/);
     });
   });

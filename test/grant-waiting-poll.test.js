@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { parseDocument } from 'yaml';
 import { makeAuthenticator, b64u, sha256 } from './fixtures/soft-authenticator.js';
 import { encodeGrant } from '../src/lib/grant.js';
+import * as grantValidMod from '../bin/grant-valid.mjs';
 import {
   paginated,
   evaluatePasskeyGrant,
@@ -81,11 +82,17 @@ function evalCond(text, github) {
   );
 }
 
+const MOCK_PROTECTED_PATHS_B64 = {
+  encoding: 'base64',
+  content: Buffer.from('.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n', 'utf8').toString('base64'),
+};
 function extractInlineScript(job) {
   const run = job.steps[0].run;
   const m = run.match(/<<'JS'\n([\s\S]*)\nJS\s*$/);
   if (!m) throw new Error('Expected JS heredoc in workflow step');
-  return m[1].replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '');
+  return m[1]
+    .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*const\s*\{[^}]*\}\s*=\s*await\s+import\(['"][^'"]+['"]\);?\s*$/gm, '');
 }
 
 function makeFakeDate(getNow) {
@@ -159,6 +166,7 @@ async function runNativePollingJob(
     'paginated',
     'evaluatePasskeyGrant',
     'checkContractGateEnrolled',
+    'enforceRestrictedGrant',
     'classifyEnrollment',
     'MAX_COMMENT_PAGES',
     'MAX_FILE_PAGES',
@@ -201,6 +209,7 @@ async function runNativePollingJob(
       paginated,
       evaluatePasskeyGrant,
       checkContractGateEnrolled,
+      grantValidMod.enforceRestrictedGrant,
       classifyEnrollment,
       MAX_COMMENT_PAGES,
       MAX_FILE_PAGES,
@@ -249,6 +258,7 @@ async function runRecheckJob(event, kind, api, { credential, repo = REPO, nowMs 
     'loadCredential',
     'paginated',
     'evaluatePasskeyGrant',
+    'enforceRestrictedGrant',
     'MAX_COMMENT_PAGES',
     code,
   );
@@ -278,6 +288,7 @@ async function runRecheckJob(event, kind, api, { credential, repo = REPO, nowMs 
       async () => ({ credential }),
       paginated,
       evaluatePasskeyGrant,
+      grantValidMod.enforceRestrictedGrant,
       MAX_COMMENT_PAGES,
     );
   } catch (err) {
@@ -375,6 +386,8 @@ describe('REQ-GPOLL-2: polling loop waits at 30s intervals via GET-only calls an
       calls.push({ path, method });
       if (method !== 'GET') throw new Error(`Forbidden ${method} ${path}`);
       if (path.endsWith(`/pulls/${pr.number}`)) return pr;
+      if (path === `/repos/${REPO}`) return { default_branch: 'main' };
+      if (path.includes('/contents/.sdlc/protected-paths')) return MOCK_PROTECTED_PATHS_B64;
       if (path.includes(`/issues/${pr.number}/comments`)) {
         commentReads++;
         if (commentReads === 1) return [];
@@ -404,6 +417,8 @@ describe('REQ-GPOLL-3: polling loop enforces all fail-closed verifier invariants
       const pr = makePr({ changed_files: 3001 });
       const api = async path => {
         if (path.endsWith('/pulls/7')) return pr;
+        if (path === `/repos/${REPO}`) return { default_branch: 'main' };
+        if (path.includes('/contents/.sdlc/protected-paths')) return MOCK_PROTECTED_PATHS_B64;
         if (path.includes('/issues/7/comments')) return [signPasskeyComment(auth)];
         if (path.includes('/pulls/7/files')) return [{ filename: 'docs/a.md', status: 'modified' }];
         if (path.includes('/pulls?state=open')) return [pr];
@@ -420,6 +435,8 @@ describe('REQ-GPOLL-3: polling loop enforces all fail-closed verifier invariants
       let checkReads = 0;
       const api = async path => {
         if (path.endsWith('/pulls/7')) return pr;
+        if (path === `/repos/${REPO}`) return { default_branch: 'main' };
+        if (path.includes('/contents/.sdlc/protected-paths')) return MOCK_PROTECTED_PATHS_B64;
         if (path.includes('/issues/7/comments')) return [signPasskeyComment(auth)];
         if (path.includes('/pulls/7/files')) return [{ filename: 'docs/a.md', status: 'modified' }];
         if (path.includes('/pulls?state=open')) return [pr];
@@ -441,6 +458,8 @@ describe('REQ-GPOLL-3: polling loop enforces all fail-closed verifier invariants
       const pr = makePr();
       const api = async path => {
         if (path.endsWith('/pulls/7')) return pr;
+        if (path === `/repos/${REPO}`) return { default_branch: 'main' };
+        if (path.includes('/contents/.sdlc/protected-paths')) return MOCK_PROTECTED_PATHS_B64;
         if (path.includes('/issues/7/comments')) return [signPasskeyComment(auth)];
         if (path.includes('/pulls/7/files')) return [{ filename: 'docs/a.md', status: 'modified' }];
         if (path.includes('/pulls?state=open')) return [pr, makePr({ number: 8 })];
@@ -457,6 +476,8 @@ describe('REQ-GPOLL-3: polling loop enforces all fail-closed verifier invariants
       let prReads = 0;
       const api = async path => {
         if (path.endsWith('/pulls/7')) return prReads++ === 0 ? pr : makePr({ sha: OTHER_HEAD });
+        if (path === `/repos/${REPO}`) return { default_branch: 'main' };
+        if (path.includes('/contents/.sdlc/protected-paths')) return MOCK_PROTECTED_PATHS_B64;
         if (path.includes('/issues/7/comments')) return [signPasskeyComment(auth)];
         if (path.includes('/pulls/7/files')) return [{ filename: 'docs/a.md', status: 'modified' }];
         if (path.includes('/pulls?state=open')) return [pr];
@@ -555,6 +576,9 @@ describe('REQ-GPOLL-5: grant-valid.yml stays rerun-only and gates reruns on a ve
         return null;
       }
       if (path.includes('/pulls?')) return prs;
+      if (path === `/repos/${REPO}`) return { default_branch: 'main' };
+      if (path.includes('/contents/.sdlc/protected-paths')) return MOCK_PROTECTED_PATHS_B64;
+      if (/\/pulls\/\d+\/files/.test(path)) return [{ filename: 'docs/notes.md', status: 'modified' }];
       let m;
       if ((m = path.match(/\/pulls\/(\d+)$/))) return prs.find(p => p.number === Number(m[1]));
       if ((m = path.match(/\/issues\/(\d+)\/comments/))) return specs.find(s => s.pr === Number(m[1])).comments;

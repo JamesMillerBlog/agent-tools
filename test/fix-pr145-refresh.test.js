@@ -12,7 +12,7 @@ const PATCH_PATH = join(REPO_ROOT, 'patches/revert-exception-grant/agent-tools.p
 const D4_PATCH_PATH = join(REPO_ROOT, 'patches/revert-exception-grant/d4-protected-paths-and-locked.patch');
 const README_PATH = join(REPO_ROOT, 'patches/revert-exception-grant/README.md');
 const PR145_TEST_PATH = join(REPO_ROOT, 'test/revert-exception-grant.test.js');
-const PR145_TEST_SHA256 = '1b9da8de59a48c5975b23b556c044e1b7c02d89d8e9b5afeddfae5ebcc607570';
+const PR145_TEST_SHA256 = '4f63ba1d414d405e150a279864c2ce2e2c661c563d3c8e8942a11a01c7da9bfc';
 
 const D4_ENTRIES = [
   'bin/merge-pr.mjs',

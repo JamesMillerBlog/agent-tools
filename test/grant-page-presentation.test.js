@@ -63,9 +63,13 @@ describe('grant page presentation safety contract', () => {
       config: { origin: 'https://grants.example', rpId: 'grants.example', allowedRepos: ['owner/repo'], apiBase: 'https://api.github.com' },
       location: { origin: 'https://grants.example', search: '?pr=owner/repo%231' },
       credentials: {},
-      fetch: async url => ({ ok: true, json: async () => url.includes('check-runs')
-        ? { check_runs: results.map(result => ({ name: 'CI', conclusion: result })) }
-        : { title: 'Review this change', state: 'open', head: { sha: 'a'.repeat(40) } } }),
+      fetch: async url => ({ ok: true, json: async () => url.includes('/files')
+        ? []
+        : url.includes('/contents/.sdlc/protected-paths')
+          ? { encoding: 'base64', content: Buffer.from('.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n', 'utf8').toString('base64') }
+          : url.includes('check-runs')
+            ? { check_runs: results.map(result => ({ name: 'CI', conclusion: result })) }
+            : { title: 'Review this change', state: 'open', head: { sha: 'a'.repeat(40) } } }),
     });
     await app.start();
     const checks = document.byId.list.children[0].children.at(-1).children;

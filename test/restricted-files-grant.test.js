@@ -216,7 +216,7 @@ describe("REQ-RFG-2: single-source locked-path matching and explicit restricted 
         requirements: [
           { id: "REQ-RFG-1", claim: "valid claim", check: ["node", "-e", "0"] },
         ],
-        "allowed-files": ["src/lib/restricted-grant.js", "bin/grant-valid.mjs"],
+        "allowed-files": ["src/lib/feature.js", "bin/grant-valid.mjs"],
         "restricted-files": ["bin/grant-valid.mjs"],
         plannerTests: [{ path: "test/restricted-files-grant.test.js", sha256: ptSha }],
       },

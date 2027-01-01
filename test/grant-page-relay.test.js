@@ -20,6 +20,10 @@ function githubFetch(relay) {
   const fetch = async (url, init) => {
     calls.push({ url, init });
     if (url.startsWith(RELAY)) return relay(url, init);
+    if (/\/pulls\/\d+\/files(?:\?|$)/.test(url)) return { ok: true, status: 200, json: async () => [] };
+    if (/\/contents\/\.sdlc\/protected-paths(?:\?|$)/.test(url)) {
+      return { ok: true, status: 200, json: async () => ({ encoding: 'base64', content: Buffer.from('.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n', 'utf8').toString('base64') }) };
+    }
     const m = /\/repos\/([^/]+\/[^/]+)\/(?:pulls\/(\d+)|commits\/[0-9a-f]{40}\/check-runs)/.exec(url);
     if (m?.[2]) return { ok: true, status: 200, json: async () => ({ title: 't', state: 'open', draft: false, head: { sha: PRS[`${m[1]}#${m[2]}`] } }) };
     return { ok: true, status: 200, json: async () => ({ check_runs: [] }) };

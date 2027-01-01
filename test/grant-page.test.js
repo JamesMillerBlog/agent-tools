@@ -30,12 +30,25 @@ function pulls() {
     [`${BLOG}#10`]: { title: 'WIP', state: 'open', draft: true, head: { sha: sha('e') }, checks: [] },
   };
 }
+const MOCK_PROTECTED_PATHS = '.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n';
+const MOCK_PROTECTED_PATHS_B64 = {
+  encoding: 'base64',
+  content: Buffer.from(MOCK_PROTECTED_PATHS, 'utf8').toString('base64'),
+};
 function makeFetch(db) {
   const urls = [];
   const fetch = async url => {
     urls.push(url);
-    const m = /^https:\/\/api\.test\.example\/repos\/([^/]+\/[^/]+)\/(pulls\/(\d+)|commits\/([0-9a-f]{40})\/check-runs)/.exec(url);
     const json = body => ({ ok: true, status: 200, json: async () => body });
+    const mf = /^https:\/\/api\.test\.example\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/files(?:\?|$)/.exec(url);
+    if (mf) {
+      const p = db[`${mf[1]}#${mf[2]}`];
+      return p ? json(p.files ?? []) : { ok: false, status: 404, json: async () => ({}) };
+    }
+    if (/^https:\/\/api\.test\.example\/repos\/([^/]+\/[^/]+)\/contents\/\.sdlc\/protected-paths(?:\?|$)/.test(url)) {
+      return json(MOCK_PROTECTED_PATHS_B64);
+    }
+    const m = /^https:\/\/api\.test\.example\/repos\/([^/]+\/[^/]+)\/(pulls\/(\d+)|commits\/([0-9a-f]{40})\/check-runs)/.exec(url);
     if (!m) return { ok: false, status: 404, json: async () => ({}) };
     if (m[3]) { const p = db[`${m[1]}#${m[3]}`]; return p ? json({ title: p.title, state: p.state, draft: p.draft, head: p.head }) : { ok: false, status: 404, json: async () => ({}) }; }
     const p = Object.entries(db).find(([k, v]) => k.startsWith(m[1] + '#') && v.head.sha === m[4])?.[1];

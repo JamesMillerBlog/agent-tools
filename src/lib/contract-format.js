@@ -32,6 +32,7 @@ export const LOCKED = [
   "src/lib/protected.js",
   "src/lib/attest.js",
   "src/lib/plan-record.js",
+  "src/lib/restricted-grant.js",
   "bin/merge-pr.mjs",
   "bin/merge-pr.sh",
   "image/**",

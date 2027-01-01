@@ -15,11 +15,88 @@ import {
   parseGrantLine,
   GRANT_PREFIX,
 } from '../src/lib/grant.js';
-import { formatGrantComment, extractGrantLine } from '../src/lib/grant-comment.js';
+import { formatGrantComment, extractGrantLine, formatExpiry } from '../src/lib/grant-comment.js';
+import { RESTRICTED_GRANT_PREFIX, parseRestrictedGrantLine, verifyRestrictedGrant, extractRestrictedGrantLines, MAX_GRANT_LINES_PER_COMMENT } from '../src/lib/restricted-grant.js';
 import { serveRequest } from './private-page.mjs';
 import { CONTRACT_GRANT_PREFIX, CONTRACT_BATCH_PREFIX } from '../src/lib/contract-grant.js';
 import { relayContractGrant, relayContractBatchGrant } from './contract-grants.js';
 import { contractGrantStore, ContractStoreError, classifyGithubError } from './contract-store.js';
+
+// Restricted-files grant (JAM-428): `sdlc-restricted-grant-v1` lines, same trust model
+// as the v2 merge grant. The
+// relay only re-posts a line whose WebAuthn signature verifies against the
+// registered public key, for an open same-repository PR whose CURRENT head equals
+// the signed head. `sdlc / grant-valid` (from main) re-verifies the signature and
+// the exact file list itself, so a compromised relay still cannot forge a grant.
+export async function relayRestrictedGrant({ line, credential, gh, env, nowMs }) {
+  const parsed = parseRestrictedGrantLine(line);
+  if (!parsed.ok) {
+    logEvent('restricted_refused', { reason: parsed.reason, repo: null });
+    return { ok: false, status: 'refused', reason: parsed.reason };
+  }
+  const g = parsed.grant;
+  let verdict;
+  try {
+    verdict = verifyRestrictedGrant({ input: line, credential, expected: { repo: g.repo, pr: g.pr, head: g.head, files: g.files }, now: nowMs });
+  } catch {
+    verdict = { valid: false, reason: 'malformed' };
+  }
+  if (!verdict.valid) {
+    logEvent('restricted_refused', { reason: verdict.reason, repo: g.repo });
+    return { ok: false, status: 'refused', reason: verdict.reason ?? 'malformed' };
+  }
+
+  let installations;
+  try {
+    installations = JSON.parse(env.INSTALLATIONS_JSON);
+  } catch {
+    return { ok: false, status: 'misconfigured', reason: 'relay_misconfigured' };
+  }
+  const installationId = installations[g.repo];
+  if (!Number.isSafeInteger(Number(installationId)) || Number(installationId) < 1) {
+    return { ok: false, status: 'misconfigured', reason: 'relay_misconfigured' };
+  }
+  const t = await installationToken(gh, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, installationId, nowMs);
+  if (!t.token) return { ok: false, status: 'misconfigured', reason: t.reason };
+
+  const prRes = await gh(`https://api.github.com/repos/${g.repo}/pulls/${g.pr}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${t.token}` },
+  });
+  if (prRes.fail || !prRes.res.ok) {
+    return { ok: false, status: 'refused', reason: prRes.fail ?? `github_unavailable:${prRes.res.status}` };
+  }
+  let pr;
+  try { pr = await prRes.res.json(); } catch { return { ok: false, status: 'refused', reason: 'github_unavailable:invalid' }; }
+  if (pr?.state !== 'open') return { ok: false, status: 'refused', reason: 'closed_pr' };
+  if (pr?.head?.sha !== g.head) return { ok: false, status: 'refused', reason: 'stale_head' };
+  // Both repositories must be the grant's own repository: a deleted fork
+  // reports head.repo (or base.repo) as null, and two nulls must not compare equal.
+  if (pr?.head?.repo?.full_name !== g.repo || pr?.base?.repo?.full_name !== g.repo) {
+    return { ok: false, status: 'refused', reason: 'fork_pr' };
+  }
+
+  const entry = { repo: g.repo, pr: g.pr };
+  // Idempotency for the restricted format: retries of the same signed line are
+  // skipped instead of posting a duplicate comment. All candidate lines of each
+  // comment are compared, not only the first.
+  const existing = await commentAlreadyPosted(gh, t.token, entry, line, body => (extractRestrictedGrantLines(body, MAX_GRANT_LINES_PER_COMMENT).includes(line) ? line : null));
+  if (existing.error) return { ok: false, status: 'failed', reason: existing.error };
+  if (existing.exists) {
+    logEvent('restricted_relayed', { entries: [`${g.repo}#${g.pr}`], results: [`${g.repo}#${g.pr}:skipped`] });
+    return { ok: true, status: 'skipped', repo: g.repo, pr: g.pr };
+  }
+  const posted = await postComment(gh, t.token, entry, restrictedGrantCommentBody(line, g));
+  if (posted.error) return { ok: false, status: 'failed', reason: posted.error };
+  logEvent('restricted_relayed', { entries: [`${g.repo}#${g.pr}`], results: [`${g.repo}#${g.pr}:${posted.commentId ? 'posted' : 'posted_unconfirmed'}`] });
+  return { ok: true, status: 'posted', repo: g.repo, pr: g.pr, commentId: posted.commentId };
+}
+
+// Visible text comes only from the signature-verified grant; the signed line stays
+// hidden in an HTML comment, exactly like the v2 merge grant comments.
+export function restrictedGrantCommentBody(line, grant) {
+  return `Restricted-files grant from James (passkey) for ${grant.repo}#${grant.pr} @ ${grant.head.slice(0, 7)}, expires ${formatExpiry(grant.exp)}\ncovers ${grant.files.length} locked file(s)\n\n<!-- ${line} -->`;
+}
 
 export const ALLOWED_PATH = '/grant';
 export const MAX_BODY_BYTES = 16 * 1024;
@@ -221,7 +298,9 @@ async function checkEntry(gh, token, entry) {
 }
 
 // Idempotent by the hidden signed line, whatever the surrounding text or format.
-async function commentAlreadyPosted(gh, token, entry, line) {
+// The extractLine argument picks the grant line of the submitted format out of a
+// comment body: v2 merge grants and restricted-files grants use different prefixes.
+async function commentAlreadyPosted(gh, token, entry, line, extractLine = extractGrantLine) {
   for (let page = 1; page <= MAX_IDEMPOTENCY_PAGES; page++) {
     const r = await gh(
       `https://api.github.com/repos/${entry.repo}/issues/${entry.pr}/comments?per_page=100&page=${page}`,
@@ -231,7 +310,7 @@ async function commentAlreadyPosted(gh, token, entry, line) {
     let comments;
     try { comments = await r.res.json(); } catch { return { error: 'comment_scan_failed:invalid' }; }
     if (!Array.isArray(comments)) return { error: 'comment_scan_failed' };
-    if (comments.some(c => extractGrantLine(c?.body) === line)) return { exists: true };
+    if (comments.some(c => extractLine(c?.body) === line)) return { exists: true };
     if (comments.length < 100) return { exists: false };
   }
   return { error: 'comment_scan_failed' };
@@ -306,7 +385,7 @@ export async function handleRequest(request, env, deps = {}) {
   const line = payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.line === 'string'
     ? payload.line
     : null;
-  if (!line || (!line.startsWith(`${GRANT_PREFIX} `) && !line.startsWith(`${CONTRACT_GRANT_PREFIX} `) && !line.startsWith(`${CONTRACT_BATCH_PREFIX} `))) {
+  if (!line || (!line.startsWith(`${GRANT_PREFIX} `) && !line.startsWith(`${CONTRACT_GRANT_PREFIX} `) && !line.startsWith(`${CONTRACT_BATCH_PREFIX} `) && !line.startsWith(`${RESTRICTED_GRANT_PREFIX} `))) {
     return jsonResponse(400, { ok: false, error: 'expected_grant_line' }, cors);
   }
 
@@ -441,6 +520,18 @@ export async function handleRequest(request, env, deps = {}) {
             ...(result.retryAfter ? { retryAfter: result.retryAfter } : {}),
             results: [result],
           },
+      cors,
+    );
+  }
+
+  if (line.startsWith(`${RESTRICTED_GRANT_PREFIX} `)) {
+    const result = await relayRestrictedGrant({ line, credential, gh, env, nowMs });
+    const httpStatus = result.ok ? 200 : result.status === 'refused' ? 422 : result.status === 'misconfigured' ? 500 : 502;
+    return jsonResponse(
+      httpStatus,
+      result.ok
+        ? { ok: true, status: result.status, repo: result.repo, pr: result.pr, commentId: result.commentId ?? null, results: [result] }
+        : { ok: false, error: result.reason, repo: result.repo ?? null, pr: result.pr ?? null, results: [result] },
       cors,
     );
   }

@@ -1,11 +1,12 @@
 // @ts-check
-import { appendFile, readFile } from 'node:fs/promises'
+import { appendFile, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { failure, success } from '../lib/json.js'
 import { loadAnchor, verifyAttestation } from '../lib/attest.js'
 import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
+import { extractRestrictedGrantLines, findChangedRestrictedFiles, verifyRestrictedGrant, MAX_GRANT_LINES_PER_COMMENT } from '../lib/restricted-grant.js'
 import { matchesContractGlob } from '../lib/contract-format.js'
 import { checkBody } from '../lib/pr-body.js'
 import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
@@ -95,8 +96,13 @@ export function renderSummary(checks) {
  */
 function runTests(command, context) {
   return new Promise(resolve => {
+    // The PR's test command must never see a workflow token: strip it from the
+    // child environment (the restricted-grant comment scan above still uses it).
+    const childEnv = { ...context.env }
+    delete childEnv.GITHUB_TOKEN
+    delete childEnv.GH_TOKEN
     const child = spawn('/bin/sh', ['-c', command], {
-      cwd: context.cwd, env: context.env, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: context.cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'],
     })
     child.stdout.on('data', chunk => context.stderr(chunk.toString()))
     child.stderr.on('data', chunk => context.stderr(chunk.toString()))
@@ -144,8 +150,9 @@ async function secretsCheck(context) {
 /**
  * Trusted-base enforcement: the protected list is read from the PR base commit, never
  * the PR checkout, so a PR cannot edit its own list. Any path changed between
- * merge-base(base, head) and head that matches the list fails the gate; those
- * changes land only through an admin (human) path. Fails closed on any error.
+ * merge-base(base, head) and head that matches the list is a restricted change: it
+ * passes ONLY with a verified sdlc-restricted-grant-v1 (JAM-428) bound to the exact
+ * changed locked files and their head blob SHAs. Fails closed on any error.
  * @param {import('../cli.js').CommandContext} context
  * @returns {Promise<{name: string, status: string, message: string}[]>}
  */
@@ -174,13 +181,187 @@ async function protectedPathChecks(context) {
   const results = [{ name: syntax, status: 'pass', message: `${paths.length} valid paths (read from base ${base.slice(0, 12)})` }]
   try {
     const hits = matchProtected(await changedPaths(context.cwd, context.env, base, head), paths)
-    results.push(hits.length
-      ? { name: changes, status: 'fail', message: `PR changes ${hits.length} protected path(s); admin-only: ${hits.slice(0, 10).map(hit => `${hit.file} (${hit.entry})`).join(', ')}` }
-      : { name: changes, status: 'pass', message: 'no protected paths changed' })
+    results.push(...(hits.length
+      ? await restrictedGrantChecks(context, { base, head, hits, paths })
+      : [{ name: changes, status: 'pass', message: 'no protected paths changed' }]))
   } catch {
     results.push({ name: changes, status: 'fail', message: 'cannot list changed paths; checkout needs fetch-depth: 0' })
   }
   return results
+}
+
+// Comment scan bounds aligned with grant-valid.mjs and merge-pr.mjs. Relay identity
+// constants mirror bin/grant-valid.mjs (src modules never import from bin/).
+const RESTRICTED_GRANT_COMMENT_PAGES = 20
+const RESTRICTED_GRANT_ATTEMPTS = 500
+const RESTRICTED_GRANT_ATTEMPTS_PER_AUTHOR = 10
+const RELAY_APP_ID = 6317207
+const RELAY_BOT_LOGIN = 'sdlc-grant-relay[bot]'
+const isRelayComment = c => c?.performed_via_github_app?.id === RELAY_APP_ID
+  || (c?.user?.login === RELAY_BOT_LOGIN && c?.user?.type === 'Bot')
+
+/**
+ * Changed locked files with their exact head blob SHAs, from trusted git history:
+ * `git diff --name-status --no-renames` for the status of every changed path and
+ * `git ls-tree` at head for the blob SHA (a removal has no blob at head and
+ * becomes "deleted" in the restricted file list).
+ * @param {string} cwd @param {NodeJS.ProcessEnv} env @param {string} base @param {string} head @param {string[]} files
+ * @returns {Promise<Array<{filename: string, status: string, sha: string|null}>>}
+ */
+async function headFileEntries(cwd, env, base, head, files) {
+  const status = new Map()
+  const diff = await exec('git', ['-c', `safe.directory=${cwd}`, '-c', 'core.quotepath=off', 'diff', '--no-renames', '--name-status', '-z', `${base}...${head}`, '--'], { cwd, env, maxBuffer: 64 * 1024 * 1024 })
+  const tokens = diff.stdout.split('\0')
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const code = tokens[i]
+    const file = tokens[i + 1]
+    if (!code || !file) continue
+    status.set(file, code.startsWith('A') ? 'added' : code.startsWith('D') ? 'removed' : 'modified')
+  }
+  const tree = await exec('git', ['-c', `safe.directory=${cwd}`, '-c', 'core.quotepath=off', 'ls-tree', '-z', head, '--', ...files], { cwd, env, maxBuffer: 16 * 1024 * 1024 })
+  const blobs = new Map()
+  for (const entry of tree.stdout.split('\0')) {
+    const meta = /^\d+ blob ([0-9a-f]{40})\t(.*)$/.exec(entry)
+    if (meta) blobs.set(meta[2], meta[1])
+  }
+  return files.map(file => ({ filename: file, status: status.get(file) ?? 'modified', sha: blobs.get(file) ?? null }))
+}
+
+/**
+ * PR issue comments, read-only. Authenticated with the workflow token when the
+ * runner provides one; unauthenticated reads work for public repositories.
+ * @param {string} repo @param {number} number @param {NodeJS.ProcessEnv} env
+ * @returns {Promise<{comments: Array<{id: unknown, body?: string}>, truncated: boolean}>}
+ */
+async function fetchPrComments(repo, number, env) {
+  const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'sdlc-gate' }
+  // The workflow hands the token over through a short-lived file written by a
+  // process that already exited; this process's environment never holds it, so the
+  // PR's test command cannot recover it from an ancestor's /proc environ. The
+  // file is removed in a finally block and a failed removal fails closed: the
+  // token file must never survive into the PR's test command.
+  let token = ''
+  let tokenFile = ''
+  if (typeof env.SDLC_GH_TOKEN_FILE === 'string' && env.SDLC_GH_TOKEN_FILE) {
+    tokenFile = env.SDLC_GH_TOKEN_FILE
+    try { token = (await readFile(tokenFile, 'utf8')).trim() } catch { tokenFile = '' }
+  }
+  if (!token) token = env.GITHUB_TOKEN || env.GH_TOKEN
+  if (token) headers.Authorization = `Bearer ${token}`
+  const comments = []
+  let removed = !tokenFile
+  try {
+    for (let page = 1; page <= RESTRICTED_GRANT_COMMENT_PAGES; page++) {
+      const res = await fetch(`https://api.github.com/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`, { headers })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const items = await res.json()
+      if (!Array.isArray(items)) throw new Error('comments response is not a list')
+      comments.push(...items)
+      if (items.length < 100) break
+    }
+  } finally {
+    if (tokenFile) {
+      try { await rm(tokenFile, { force: true }); removed = true } catch { removed = false }
+    }
+  }
+  if (!removed) throw new Error('cannot remove the gate token file before the PR test command runs')
+  return { comments, truncated: comments.length >= RESTRICTED_GRANT_COMMENT_PAGES * 100 }
+}
+
+/**
+ * Restricted-files grant enforcement (JAM-428). The changed locked files and their
+ * head blob SHAs are built from trusted git history, the credential is read from the
+ * PR base commit, and the signed grant line must verify against them. Fails closed
+ * on missing, expired, mismatched or unverifiable grants.
+ * @param {import('../cli.js').CommandContext} context
+ * @param {{base: string, head: string, repo: string, number: number, hits: {file: string, entry: string}[], paths: string[]}} args
+ * @returns {Promise<{name: string, status: string, message: string}[]>}
+ */
+async function restrictedGrantChecks(context, { base, head, hits, paths }) {
+  const name = 'protected-changes'
+  const failClosed = message => [{ name, status: 'fail', message }]
+  let entries
+  try {
+    entries = await headFileEntries(context.cwd, context.env, base, head, hits.map(hit => hit.file))
+  } catch {
+    return failClosed('cannot read changed locked files at head; failing closed')
+  }
+  const restricted = findChangedRestrictedFiles(entries, paths)
+  if (!restricted.length) return failClosed('protected paths changed but no restricted file entries could be built; failing closed')
+  const summary = `${restricted.length} locked file(s): ${restricted.slice(0, 10).map(f => `${f.path}@${f.sha.slice(0, 7)}`).join(', ')}`
+  // Repo, PR number and the head repository are needed only for the restricted
+  // comment scan, never for ordinary PRs; a missing or forked identity fails
+  // closed on the same message that names the changed locked files.
+  let repo = ''
+  let headRepo
+  let number
+  try {
+    const pr = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request
+    repo = pr?.base?.repo?.full_name
+    headRepo = pr?.head?.repo?.full_name
+    number = pr?.number
+  } catch { /* identity is validated below */ }
+  if (typeof repo !== 'string' || !repo.includes('/') || !Number.isSafeInteger(number)) {
+    return failClosed(`PR changes ${restricted.length} protected path(s) and needs a verified sdlc-restricted-grant-v1 (PR event lacks repo or PR number): ${summary}`)
+  }
+  // Fork PRs (including deleted forks, whose head repository is null) are never
+  // eligible for a restricted-files grant.
+  if (headRepo !== repo) {
+    return failClosed(`PR changes ${restricted.length} protected path(s) and needs a verified sdlc-restricted-grant-v1 (PR head repository is not the base repository): ${summary}`)
+  }
+  let credential
+  try {
+    credential = JSON.parse(await readAtCommit(context.cwd, context.env, base, 'rules/grant-credential.json'))
+  } catch {
+    return failClosed(`cannot read the grant credential at the PR base commit (${summary}); failing closed`)
+  }
+  if (!credential || typeof credential !== 'object' || Array.isArray(credential)) {
+    return failClosed('grant credential at the PR base commit is not an object; failing closed')
+  }
+  let commentData
+  try {
+    commentData = await fetchPrComments(repo, number, context.env)
+  } catch {
+    return failClosed('cannot read PR comments to verify a restricted-files grant; failing closed')
+  }
+  if (commentData.truncated) return failClosed('PR comment scan limit reached; failing closed')
+  let attempts = 0
+  let skippedByAuthorCap = 0
+  let lastReason = 'no sdlc-restricted-grant-v1 line found'
+  // Candidate order follows RELAY IDENTITY, never comment body text (any commenter
+  // can write the prefix): relayed comments first, newest first within each bucket,
+  // and untrusted authors are capped so a flood of malformed lines cannot exhaust
+  // the scan before an older, valid relayed grant is reached.
+  const byIdDesc = (a, b) => (Number(b?.id) || 0) - (Number(a?.id) || 0)
+  const comments = [...commentData.comments].sort(byIdDesc)
+  const prioritized = [
+    ...comments.filter(isRelayComment),
+    ...comments.filter(c => !isRelayComment(c)),
+  ]
+  const authorAttempts = new Map()
+  for (const comment of prioritized) {
+    const relay = isRelayComment(comment)
+    const authorKey = relay ? 'relay' : String(comment?.user?.id ?? comment?.user?.login ?? 'unknown')
+    for (const line of extractRestrictedGrantLines(String(comment?.body ?? ''), MAX_GRANT_LINES_PER_COMMENT)) {
+      if (!relay) {
+        const used = authorAttempts.get(authorKey) ?? 0
+        if (used >= RESTRICTED_GRANT_ATTEMPTS_PER_AUTHOR) { skippedByAuthorCap++; continue }
+        authorAttempts.set(authorKey, used + 1)
+      }
+      if (attempts++ >= RESTRICTED_GRANT_ATTEMPTS) return failClosed(`restricted-grant verification limit reached (skipped ${skippedByAuthorCap} capped lines); failing closed`)
+      let result
+      try {
+        result = verifyRestrictedGrant({ input: line, credential, expected: { repo, pr: number, head, files: restricted }, now: Date.now() })
+      } catch {
+        result = { valid: false, reason: 'malformed' }
+      }
+      if (result.valid) {
+        return [{ name, status: 'pass', message: `verified sdlc-restricted-grant-v1 covers ${summary}` }]
+      }
+      lastReason = String(result.reason ?? 'malformed')
+    }
+  }
+  return failClosed(`PR changes ${restricted.length} protected path(s) and needs a verified sdlc-restricted-grant-v1 (${lastReason}): ${summary}`)
 }
 
 /**
@@ -245,6 +426,16 @@ export async function run(args, context) {
   }
 
   checks.push(...await protectedPathChecks(context))
+
+  // The short-lived token file is removed as soon as the authenticated scan is done
+  // and always before the PR's test command starts; a failed removal fails closed.
+  if (typeof context.env.SDLC_GH_TOKEN_FILE === 'string' && context.env.SDLC_GH_TOKEN_FILE) {
+    try {
+      await rm(context.env.SDLC_GH_TOKEN_FILE, { force: true })
+    } catch {
+      checks.push({ name: 'protected-changes', status: 'fail', message: 'cannot remove the gate token file before the PR test command runs' })
+    }
+  }
 
   checks.push(await attestationCheck(context))
   checks.push(await secretsCheck(context))

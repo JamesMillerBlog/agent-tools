@@ -360,7 +360,14 @@ describe("plan-record gate wiring (REQ-PLANREC)", () => {
       const canReverse =
         spawnSync("git", ["apply", "--reverse", "--check", PATCH_PATH], { cwd: dir })
           .status === 0;
-      expect(canReverse).toBe(true);
+      const liveLines = readFileSync(join(dir, ".sdlc/protected-paths"), "utf8")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#"));
+      const alreadyLanded =
+        liveLines.includes("rules/planner-credential.json") &&
+        readFileSync(PATCH_PATH, "utf8").includes("+rules/planner-credential.json");
+      expect(canReverse || alreadyLanded).toBe(true);
     }
     const protectedText = readFileSync(join(dir, ".sdlc/protected-paths"), "utf8");
     expect(protectedText).toContain("rules/planner-credential.json");

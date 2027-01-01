@@ -5,6 +5,11 @@ export const CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const API_PREFIX = "/api/github";
 export const API_MAX_BYTES = 256 * 1024;
+// JAM-428: the changed-file pages carry upstream diff bodies ("patch" fields) that
+// the projection strips only after reading. 100 files with a few KB of diff each
+// exceed the generic 256-KiB cap, so the files route reads with its own bound;
+// anything beyond it still fails closed (502), never silently truncates.
+export const API_FILES_MAX_BYTES = 4 * 1024 * 1024;
 export const API_PER_IP = 90;
 export const API_GLOBAL = 300;
 const hits = new Map();
@@ -30,8 +35,8 @@ function apiLimited(request, now) {
   return hit.count > API_PER_IP;
 }
 
-async function boundedJson(upstream) {
-  if (Number(upstream.headers.get("Content-Length")) > API_MAX_BYTES) {
+async function boundedJson(upstream, maxBytes = API_MAX_BYTES) {
+  if (Number(upstream.headers.get("Content-Length")) > maxBytes) {
     await upstream.body?.cancel();
     throw new Error("upstream too large");
   }
@@ -44,7 +49,7 @@ async function boundedJson(upstream) {
       const { value, done } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > API_MAX_BYTES) throw new Error("upstream too large");
+      if (bytes > maxBytes) throw new Error("upstream too large");
       chunks.push(value);
     }
     const joined = new Uint8Array(bytes);
@@ -58,8 +63,11 @@ async function boundedJson(upstream) {
     await reader.cancel();
   }
 }
+// JAM-428: the grant page also reads a PR's changed files (paginated) and the
+// locked-paths list from the default branch. Both stay read-only, fixed-shape and
+// bounded; nothing else about the proxy changes.
 const PUBLIC_READ =
-  /^\/repos\/JamesMillerBlog\/(?:agent-tools|blog)\/(?:pulls\/[1-9]\d*|commits\/[a-f0-9]{40}\/check-runs)$/;
+  /^\/repos\/JamesMillerBlog\/(?:agent-tools|blog)\/(?:pulls\/[1-9]\d*|commits\/[a-f0-9]{40}\/check-runs|pulls\/[1-9]\d*\/files|contents\/\.sdlc\/protected-paths)$/;
 
 function response(body, status = 200) {
   return new Response(body, {
@@ -84,9 +92,12 @@ function secured(result) {
 
 async function publicGithub(request, url, fetchFn, now, githubToken) {
   const path = url.pathname.slice(API_PREFIX.length);
+  const filesQuery = /^\?per_page=100&page=(?:[1-9]|[12]\d|30)$/.exec(url.search);
   const validQuery =
     url.search === "" ||
-    (path.endsWith("/check-runs") && url.search === "?per_page=100");
+    (path.endsWith("/check-runs") && url.search === "?per_page=100") ||
+    (path.endsWith("/files") && filesQuery !== null) ||
+    (path.endsWith("/.sdlc/protected-paths") && url.search === "?ref=main");
   if (!PUBLIC_READ.test(path) || !validQuery)
     return response('{"error":"not_found"}', 404);
   if (request.method !== "GET")
@@ -124,11 +135,17 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
       upstream.status === 404 ? 404 : 502,
     );
   }
-  const data = await boundedJson(upstream);
+  const data = await boundedJson(upstream, path.endsWith("/files") ? API_FILES_MAX_BYTES : API_MAX_BYTES);
   // Project only fields the page reads. Never forward response headers, arbitrary
   // JSON fields, pagination links, upstream error bodies or credential material.
   const text = (value) =>
     typeof value === "string" ? value.slice(0, 512) : "";
+  const int = (value) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+      ? Math.min(value, 100000)
+      : 0;
+  const sha40 = (value) =>
+    typeof value === "string" && /^[a-f0-9]{40}$/.test(value) ? value : null;
   const projected = path.endsWith("/check-runs")
     ? {
         check_runs: (Array.isArray(data?.check_runs) ? data.check_runs : [])
@@ -145,13 +162,35 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
             completed_at: text(run?.completed_at),
           })),
       }
-    : {
-        title: text(data?.title),
-        state: text(data?.state),
-        merged: data?.merged === true,
-        draft: data?.draft === true,
-        head: { sha: text(data?.head?.sha) },
-      };
+    : path.endsWith("/files")
+      ? (Array.isArray(data) ? data : [])
+          .slice(0, 100)
+          .map((file) => ({
+            // Diff bodies and any other upstream field never leave the Worker.
+            filename: text(file?.filename),
+            status: text(file?.status),
+            sha: sha40(file?.sha),
+            additions: int(file?.additions),
+            deletions: int(file?.deletions),
+            ...(typeof file?.previous_filename === "string"
+              ? { previous_filename: text(file?.previous_filename) }
+              : {}),
+          }))
+      : path.endsWith("/.sdlc/protected-paths")
+        ? {
+            encoding: text(data?.encoding),
+            content:
+              typeof data?.content === "string"
+                ? data.content.slice(0, 65536)
+                : "",
+          }
+        : {
+            title: text(data?.title),
+            state: text(data?.state),
+            merged: data?.merged === true,
+            draft: data?.draft === true,
+            head: { sha: text(data?.head?.sha) },
+          };
   return response(JSON.stringify(projected));
 }
 

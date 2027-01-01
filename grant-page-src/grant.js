@@ -74,6 +74,73 @@ export function encodeGrantLine(grant) {
   return `sdlc-grant-v2 ${toBase64Url(new TextEncoder().encode(JSON.stringify(obj)))}`;
 }
 
+export const RESTRICTED_GRANT_PREFIX = 'sdlc-restricted-grant-v1';
+// Bounded changed-file pagination, mirroring the 3000-file cap of the gate and
+// grant-valid enforcement (30 pages of 100).
+export const MAX_PR_FILE_PAGES = 30;
+const RESTRICTED_KIND = 'restricted-files';
+
+// Canonical JSON with recursively sorted keys, vendored byte-for-byte from
+// canonicalContract in src/lib/contract-format.js: the page must not import node
+// modules, and the signed challenge has to match restrictedGrantChallenge in
+// src/lib/restricted-grant.js exactly.
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object')
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  return JSON.stringify(value);
+}
+
+// Restricted-files grant challenge text; identical output to restrictedGrantChallenge
+// in src/lib/restricted-grant.js.
+function restrictedChallengeText(base) {
+  return `${RESTRICTED_GRANT_PREFIX}\n${canonicalJson({ kind: RESTRICTED_KIND, repo: base.repo, pr: base.pr, head: base.head, files: base.files, exp: base.exp })}`;
+}
+
+// `.sdlc/protected-paths` glob semantics, vendored from globToRegExp in
+// src/lib/protected.js (whole-path match; ** crosses /, * and ? do not).
+export function protectedGlobToRegExp(glob) {
+  let source = '';
+  for (let i = 0; i < glob.length; i++) {
+    const char = glob[i];
+    if (char === '*' && glob[i + 1] === '*') { i++; source += '.*'; }
+    else if (char === '*') source += '[^/]*';
+    else if (char === '?') source += '[^/]';
+    else source += char.replace(/[.+^${}()|[\]\\@-]/g, '\\$&');
+  }
+  return new RegExp(`^${source}$`);
+}
+
+// The changed locked files of a PR, mirroring findChangedRestrictedFiles in
+// src/lib/restricted-grant.js (a rename lists the renamed-away path too).
+export function changedRestrictedFiles(files, globs) {
+  const patterns = globs.map(g => protectedGlobToRegExp(g));
+  const out = [];
+  for (const f of Array.isArray(files) ? files : []) {
+    if (!f || typeof f.filename !== 'string') continue;
+    // Fail closed on unexpected statuses (e.g. "changed"): a locked path always
+    // counts as changed, whatever GitHub calls it. Renames and copies contribute
+    // an "added" entry for the new path and, for renames, a "removed" entry for
+    // the old path - the same canonical D/A pair every producer and verifier uses.
+    const status = ['added', 'modified', 'removed', 'renamed', 'copied'].includes(f.status) ? f.status : 'modified';
+    const ownStatus = status === 'renamed' || status === 'copied' ? 'added' : status;
+    const names = [f.filename];
+    if (status === 'renamed' && typeof f.previous_filename === 'string' && f.previous_filename !== f.filename) names.push(f.previous_filename);
+    for (const name of names) {
+      if (!patterns.some(p => p.test(name))) continue;
+      const own = name === f.filename;
+      const sha = !own || ownStatus === 'removed' || typeof f.sha !== 'string' || !SHA40.test(f.sha) ? 'deleted' : f.sha;
+      out.push({ path: name, sha, status: own ? ownStatus : 'removed', additions: f.additions, deletions: f.deletions });
+    }
+  }
+  // A rename-and-recreate of the same locked path must yield exactly one entry:
+  // first occurrence wins, matching findChangedRestrictedFiles in src/lib/restricted-grant.js.
+  const seen = new Set();
+  return out
+    .filter((f) => (seen.has(f.path) ? false : (seen.add(f.path), true)))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 export const isoSeconds = ms => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 function safePrUrl(repo, pr, htmlUrl) {
@@ -138,8 +205,29 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     return pull;
   }
 
+  // `.sdlc/protected-paths` read from the default branch only, cached per repo.
+  // null = unreadable (fail closed); [] = none (e.g. a repository without the file).
+  const protectedGlobsCache = new Map();
+  async function loadProtectedGlobs(repo) {
+    if (protectedGlobsCache.has(repo)) return protectedGlobsCache.get(repo);
+    let globs = null;
+    try {
+      const file = await getJson(`${cfg.apiBase}/repos/${repo}/contents/.sdlc/protected-paths?ref=main`);
+      if (file?.encoding === 'base64' && typeof file.content === 'string') {
+        const bytes = Uint8Array.from(atob(file.content.replace(/\s/g, '')), c => c.charCodeAt(0));
+        globs = new TextDecoder().decode(bytes).split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+      }
+    } catch {
+      // Fail closed on 404 too: both allowed repositories ship .sdlc/protected-paths,
+      // so a missing list means a broken read, never "no locked paths".
+      globs = null;
+    }
+    protectedGlobsCache.set(repo, globs);
+    return globs;
+  }
+
   async function loadItem(ref) {
-    const item = { ...ref, title: '', url: safePrUrl(ref.repo, ref.pr), sha: '', state: '', draft: false, checks: [], refused: null };
+    const item = { ...ref, title: '', url: safePrUrl(ref.repo, ref.pr), sha: '', state: '', draft: false, checks: [], restricted: [], restrictedApproved: false, refused: null };
     if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
     let pull;
     try { pull = await fetchHead(ref); } catch { item.refused = 'Could not load this pull request.'; return item; }
@@ -156,6 +244,50 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
         const runs = await getJson(`${cfg.apiBase}/repos/${ref.repo}/commits/${item.sha}/check-runs?per_page=100`);
         item.checks = latestCheckRuns(runs?.check_runs);
       } catch { item.checksError = true; }
+    }
+    if (!item.refused && SHA40.test(item.sha)) {
+      // Restricted files (JAM-428): every changed locked file with its exact blob SHA.
+      // Fail closed: an unreadable file list or protected-paths list refuses the PR.
+      try {
+        // Bounded pagination, mirroring the enforcement helpers' 3000-file cap:
+        // only a list that cannot be completed within the cap refuses the PR.
+        const files = [];
+        for (let page = 1; page <= MAX_PR_FILE_PAGES; page++) {
+          const part = await getJson(`${cfg.apiBase}/repos/${ref.repo}/pulls/${ref.pr}/files?per_page=100&page=${page}`);
+          if (!Array.isArray(part)) throw new Error('files response is not a list');
+          files.push(...part);
+          if (part.length < 100) break;
+          if (page === MAX_PR_FILE_PAGES) {
+            item.refused = 'Could not read every changed file of this pull request (file list too large).';
+          }
+        }
+        if (!item.refused) {
+          const globs = await loadProtectedGlobs(ref.repo);
+          if (globs === null) item.refused = 'Could not read the protected-paths list of this repository.';
+          else {
+            item.restricted = changedRestrictedFiles(files, globs);
+            // Never request a passkey assertion for a list the verifier cannot accept:
+            // at most 64 files, and the serialized grant line (plus the proof fields and
+            // the relay's JSON wrapper) must stay under the verifier's 16-KiB input cap.
+            if (item.restricted.length > 64) {
+              item.refused = 'Too many restricted files for one grant (at most 64).';
+            } else {
+              // Byte-accurate: the payload is UTF-8 JSON, then base64url-encoded (4/3
+              // expansion); 768 bytes cover the proof fields, and the verifier's
+              // 16-KiB input cap also bounds the relay's JSON wrapper.
+              const payloadBytes = new TextEncoder().encode(JSON.stringify({
+                kind: 'restricted-files', repo: ref.repo, pr: ref.pr, head: item.sha, exp: '',
+                files: item.restricted.map(f => ({ path: f.path, sha: f.sha, status: f.status })),
+              })).length;
+              const estimate = RESTRICTED_GRANT_PREFIX.length + 1 + 768
+                + Math.ceil(payloadBytes * 4 / 3);
+              if (estimate > 15 * 1024) item.refused = 'Restricted-file list too large for one grant line.';
+            }
+          }
+        }
+      } catch {
+        item.refused = 'Could not read the changed files of this pull request.';
+      }
     }
     return item;
   }
@@ -186,12 +318,33 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
         ul.append(el('li', `${c.name}: ${c.result}`, checkClass));
       }
       card.append(ul);
+      if (it.restricted?.length) {
+        card.append(el('h3', 'Restricted files'));
+        const locked = el('ul', undefined, 'restricted');
+        for (const f of it.restricted) {
+          locked.append(el('li', `${f.status} ${f.path} @ ${f.sha === 'deleted' ? 'deleted' : f.sha.slice(0, 10)} (+${f.additions ?? 0}/-${f.deletions ?? 0})`));
+        }
+        card.append(locked);
+        const box = el('input');
+        box.type = 'checkbox';
+        box.id = `restricted-approve-${state.items.indexOf(it)}`;
+        // Unchecked by default: the exact locked files and hashes above must be
+        // reviewed and explicitly ticked before this PR can be signed.
+        box.checked = it.restrictedApproved;
+        box.addEventListener('change', () => { it.restrictedApproved = box.checked; render(); });
+        const label = el('label', 'Approve restricted-file changes for this PR (exact files and hashes above)');
+        label.setAttribute('for', box.id);
+        card.append(box, label);
+        if (!it.restrictedApproved) card.append(el('p', 'Signing stays disabled until this box is ticked.', 'state'));
+      }
       list.append(card);
     }
     const grantable = state.items.filter(i => !i.refused);
     const btn = $('sign');
     btn.hidden = grantable.length === 0 || !!state.fatal;
-    btn.disabled = state.busy;
+    // One extra tick per PR: signing stays disabled until every PR with restricted
+    // files has its restricted-files checkbox ticked.
+    btn.disabled = state.busy || grantable.some(i => i.restricted?.length && !i.restrictedApproved);
     if (state.request) $('exp').textContent = grantable.length ? `Grant expires ${state.request.exp} (at most 24 hours from now).${state.request.returnIgnored ? ' The return address was not a local receiver and is ignored; you will copy the grant line instead.' : ''}` : '';
     else $('exp').textContent = grantable.length ? `Grant expires ${isoSeconds(now() + EXP_MS)} (23 hours from now, at most 24 hours).` : '';
   }
@@ -230,6 +383,12 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     try {
       const grantable = state.items.filter(i => !i.refused);
       if (!grantable.length) return;
+      // Defense in depth: never rely on the button alone - the restricted-files
+      // checkbox of every grantable PR must be ticked before anything is signed.
+      if (grantable.some(i => i.restricted?.length && !i.restrictedApproved)) {
+        status('Tick the restricted-files box for every pull request that changes locked files first.', 'error');
+        return;
+      }
       // Re-fetch heads right before signing. Any change aborts: nothing is signed.
       let changed = false;
       for (const it of grantable) {
@@ -263,12 +422,51 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
         clientDataJSON,
         signature: toBase64Url(new Uint8Array(r.signature)),
       });
-      $('out').value = line;
+      // Restricted-files grants (JAM-428): one extra passkey assertion per PR that
+      // changes locked files, bound to the exact files, head and exp shown above.
+      // The head re-check above already proves the file list still matches: the
+      // same commit cannot have a different file list.
+      const restrictedLines = [];
+      for (const it of grantable.filter(i => i.restricted?.length)) {
+        const files = it.restricted.map(f => ({ path: f.path, sha: f.sha, status: f.status }));
+        const base = { kind: 'restricted-files', repo: it.repo, pr: it.pr, head: it.sha, files, exp };
+        const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(restrictedChallengeText(base))));
+        const restrictedOptions = { challenge: digest, rpId: cfg.rpId, userVerification: 'required', timeout: 120000 };
+        if (cfg.credentialId) restrictedOptions.allowCredentials = [{ type: 'public-key', id: fromBase64Url(cfg.credentialId) }];
+        status(`Waiting for your passkey… (restricted files for #${it.pr})`);
+        const cred2 = await credentials.get({ publicKey: restrictedOptions });
+        const r2 = cred2?.response;
+        if (!r2?.authenticatorData || !r2?.clientDataJSON || !r2?.signature) throw new Error('No assertion returned.');
+        const cd2 = JSON.parse(new TextDecoder().decode(new Uint8Array(r2.clientDataJSON)));
+        if (cd2.type !== 'webauthn.get' || cd2.challenge !== toBase64Url(digest) || cd2.origin !== cfg.origin) throw new Error('Assertion does not match what was requested.');
+        restrictedLines.push({
+          pr: it.pr,
+          line: `${RESTRICTED_GRANT_PREFIX} ${toBase64Url(new TextEncoder().encode(JSON.stringify({
+            ...base,
+            credId: toBase64Url(new Uint8Array(cred2.rawId)),
+            authenticatorData: toBase64Url(new Uint8Array(r2.authenticatorData)),
+            clientDataJSON: toBase64Url(new Uint8Array(r2.clientDataJSON)),
+            signature: toBase64Url(new Uint8Array(r2.signature)),
+          })))}`,
+        });
+      }
+      $('out').value = restrictedLines.length ? [line, ...restrictedLines.map(r => r.line)].join('\n') : line;
       $('output').hidden = false;
-      $('signed').textContent = entries.map(e => `${e.repo}#${e.pr} @ ${e.sha.slice(0, 7)}`).join('\n') + `\nexpires ${exp}`;
+      $('signed').textContent = entries.map(e => `${e.repo}#${e.pr} @ ${e.sha.slice(0, 7)}`).join('\n') + `\nexpires ${exp}` + restrictedLines.map(r => `\nrestricted files granted for #${r.pr}`).join('');
       status('Signed. Copy the grant line below.');
       // Relay first and awaited: navigating to the local receiver would abort an in-flight fetch.
-      await submitToRelay(line, entries, exp);
+      // Every restricted submission result is retained and one terminal status is set
+      // after they all finish - never overwriting a merge-grant failure the first
+      // call already reported.
+      const mergeRelay = await submitToRelay(line, entries, exp);
+      const restrictedResults = [];
+      for (const r of restrictedLines) restrictedResults.push(await submitRestrictedToRelay(r));
+      const restrictedFailed = restrictedResults.filter(r => r && r.ok === false);
+      if (mergeRelay?.ok !== false && restrictedResults.length) {
+        if (restrictedFailed.length === 1) status(`The relay did not accept ${restrictedFailed[0].what}. Copy the grant line below instead.`, 'error');
+        else if (restrictedFailed.length > 1) status(`The relay did not accept ${restrictedFailed.length} restricted-file grant(s). Copy the grant line below instead.`, 'error');
+        else status(`Granted: ${entries.length} pull request(s) plus ${restrictedLines.length} restricted-file grant(s) posted by the relay.`);
+      }
       if (state.request?.returnUrl) {
         try {
           status('Signed. Sending it to the local receiver…');
@@ -308,7 +506,7 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
       try { body = await res.json(); } catch { body = null; }
     } catch {
       status('Signed, but the relay could not be reached. Copy the grant line below instead.', 'error');
-      return;
+      return { ok: false, what: 'the merge grant' };
     }
     const allOk = res.ok && body?.ok === true && Array.isArray(body.results)
       && body.results.length === entries.length
@@ -317,6 +515,28 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     if (allOk) status(`Granted: ${entries.length} pull request(s) posted by the relay.`);
     else if (Array.isArray(body?.results)) status('The relay did not grant every pull request. See the marks above; copy the grant line below to retry by hand.', 'error');
     else status(`The relay refused (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)}). Copy the grant line below instead.`, 'error');
+    return { ok: allOk, what: 'the merge grant' };
+  }
+
+  // One-tap relay (JAM-428) for a restricted-files grant line: POST {line} to
+  // relayUrl/grant. `credentials: 'same-origin'` matches what build-assets.mjs
+  // rewrites the v2 relay call to: the private page needs its Access cookie, and a
+  // cross-origin public relay gets no credentials either way.
+  async function submitRestrictedToRelay({ pr, line }) {
+    if (!cfg.relayUrl) return null;
+    status(`Sending the restricted-files grant for #${pr} to the relay…`);
+    let res; let body = null;
+    try {
+      res = await fetch(`${String(cfg.relayUrl).replace(/\/+$/, '')}/grant`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ line }),
+        credentials: 'same-origin', referrerPolicy: 'no-referrer',
+      });
+      try { body = await res.json(); } catch { body = null; }
+    } catch {
+      return { ok: false, what: `the restricted-files grant for #${pr} (relay unreachable)` };
+    }
+    if (res.ok && body?.ok === true) return { ok: true, what: `the restricted-files grant for #${pr}` };
+    return { ok: false, what: `the restricted-files grant for #${pr} (${String(body?.error ?? `HTTP ${res.status}`).slice(0, 40)})` };
   }
 
   async function copy() {

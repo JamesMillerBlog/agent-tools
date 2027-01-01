@@ -282,6 +282,10 @@ function pageSetup({ search, db, navigate = [] } = {}) {
   const doc = makeDocument(GRANT_IDS);
   const pulls = db ?? { [`${TOOLS}#5`]: { title: 'One', state: 'open', draft: false, head: { sha: sha('a') } }, [`${BLOG}#7`]: { title: 'Two', state: 'open', draft: false, head: { sha: sha('b') } } };
   const fetch = async url => {
+    if (/\/pulls\/\d+\/files(?:\?|$)/.test(url)) return { ok: true, status: 200, json: async () => [] };
+    if (/\/contents\/\.sdlc\/protected-paths(?:\?|$)/.test(url)) {
+      return { ok: true, status: 200, json: async () => ({ encoding: 'base64', content: Buffer.from('.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n', 'utf8').toString('base64') }) };
+    }
     const m = /\/repos\/([^/]+\/[^/]+)\/(?:pulls\/(\d+)|commits\/[0-9a-f]{40}\/check-runs)/.exec(url);
     const body = m[2] ? pulls[`${m[1]}#${m[2]}`] : { check_runs: [] };
     return { ok: true, status: 200, json: async () => body };

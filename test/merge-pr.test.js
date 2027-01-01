@@ -17,8 +17,8 @@ const auth = makeAuthenticator({ rpId: 'grants.example', origin: 'https://grants
 const grantLine = (sha = H1, pr = 7) => encodeGrant(auth.assert({ entries: [{ repo: REPO, pr, sha }], exp: '2026-12-20T14:00:00Z' }));
 
 const check = (name, conclusion = 'SUCCESS', over = {}) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, completedAt: '2026-12-20T11:55:00Z', isRequired: true, checkSuite: { app: { databaseId: 15368 } }, ...over });
-const gql = ({ state = 'CLEAN', head = H1, body = BODY, checks, prState = 'OPEN', draft = false } = {}) => ({ data: { repository: { pullRequest: {
-  state: prState, isDraft: draft, body, mergeable: 'MERGEABLE', mergeStateStatus: state, headRefOid: head, baseRefName: 'main', baseRefOid: 'c'.repeat(40),
+const gql = ({ number = 7, state = 'CLEAN', head = H1, body = BODY, checks, prState = 'OPEN', draft = false } = {}) => ({ data: { repository: { pullRequest: {
+  number, state: prState, isDraft: draft, body, mergeable: 'MERGEABLE', mergeStateStatus: state, headRefOid: head, baseRefName: 'main', baseRefOid: 'c'.repeat(40),
   mergeCommit: prState === 'MERGED' ? { oid: 'd'.repeat(40) } : null,
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { nodes: checks ?? [check('test'), check('sdlc / grant-valid')] } } } }] } } } } });
 const run = (id, status = 'completed', conclusion = 'success', t = '2026-12-20T11:55:00Z') => ({ id, status, conclusion, completed_at: status === 'completed' ? t : null });
@@ -34,6 +34,7 @@ function fakeGh({ prs, runs = [[run(1)]], comments = [], credential = auth.crede
     if (args[0] === 'api' && args[1] === 'graphql') { const r = prs[Math.min(gi++, prs.length - 1)]; return ok(r); }
     if (j.includes('/check-runs?')) return ok({ check_runs: runs[Math.min(ri++, runs.length - 1)] });
     if (j.includes('grant-credential.json')) return ok(credential);
+    if (j.includes('.sdlc/protected-paths')) return ok('.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n');
     if (j.includes('/pulls/') && j.includes('/files')) return ok([]);
     if (j.includes('/issues/') && j.includes('/comments')) return ok(comments);
     if (j.includes('/rules/branches/main')) return ok([{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }, { context: 'sdlc / grant-valid' }] } }]);
@@ -200,6 +201,7 @@ case "$1 $2" in
   "api repos/"*grant-credential.json*) cat "${dir}/cred.json";;
   "api repos/"*/comments*) cat "${dir}/comments.json";;
   "api repos/"*/check-runs*) echo '{"check_runs":[]}';;
+  "api repos/"*.sdlc/protected-paths*) printf '%s\n' '.github/workflows/**' '.sdlc/**' 'bin/grant-valid.mjs';;
   *) echo '[]';;
 esac
 `);

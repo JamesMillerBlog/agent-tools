@@ -643,6 +643,7 @@ describe('REQ-GPOLL-6: merge-pr.mjs compatibility with in_progress native pollin
       headRefOid: HEAD,
       baseRefName: 'main',
       baseRefOid: OTHER_HEAD,
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
       commits: {
         nodes: [{
           commit: {

@@ -135,6 +135,7 @@ describe('REQ-GVC-1: enrolled PRs require newest contract-gate-enrolled run = su
       author: { login: 'agent-sdlc-tools[bot]', __typename: 'Bot' },
       headRepository: { nameWithOwner: REPO },
       baseRepository: { nameWithOwner: REPO },
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
       commits: { nodes: [{ commit: { oid: SHA, statusCheckRollup: { contexts: { nodes: [] } } } }] },
     };
     const makeGh = contractRuns => {

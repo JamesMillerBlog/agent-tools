@@ -73,7 +73,10 @@ describe("REQ-AGB-2: stdin-only tmpfs-checked ANTIGRAVITY_WRITE and Keychain iso
     expect(ANTIGRAVITY_WRITE).toContain("0400");
     expect(ANTIGRAVITY_WRITE).toContain("1001:1001");
 
-    const secret = "fixture-ag-token-value-1234";
+    const secret = JSON.stringify({
+      token: { refresh_token: "fixture-ag-token-value-1234", token_type: "Bearer" },
+      auth_method: "consumer",
+    });
     const calls = [];
     const processRunner = vi.fn(async (cmd, args, stdin) => {
       calls.push({ cmd, args, stdin });

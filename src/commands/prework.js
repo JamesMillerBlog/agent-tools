@@ -393,8 +393,12 @@ async function runBatch(rest, context, dependencies) {
     );
   try {
     const read = dependencies.readInput || input;
-    // Only SDLC_GH_TOKEN, loosely validated; malformed values behave as absent.
+    // Only SDLC_GH_TOKEN (app installation token); fail closed when absent.
     const token = ghTokenFromEnv(context.env);
+    if (!token && !dependencies.authority)
+      throw new Error(
+        "SDLC_GH_TOKEN (app installation token) is required for GitHub metadata reads",
+      );
     const authCache = new Map();
     const getAuthority = async (repo) => {
       if (!authCache.has(repo)) {
@@ -578,8 +582,12 @@ export async function run(args, context, dependencies = {}) {
         throw new Error("ticket export identity differs");
       description = issue.description;
     }
-    // Only SDLC_GH_TOKEN, loosely validated; malformed values behave as absent.
+    // Only SDLC_GH_TOKEN (app installation token); fail closed when absent.
     const token = ghTokenFromEnv(context.env);
+    if (!token && !dependencies.authority)
+      throw new Error(
+        "SDLC_GH_TOKEN (app installation token) is required for GitHub metadata reads",
+      );
     const authority = await fetchAuthority(repo, token, dependencies);
     const { contract, hash } = parseContract(
       ticket,

@@ -23,6 +23,59 @@ import {
 
 export const MAX_FRAGMENT_LENGTH = 160000;
 
+const LINEAR_ISSUE_BASE = `${"https:"}//linear.app/james-miller-home-lab/issue/`;
+const TICKET_EXACT_RE = /^JAM-\d+$/;
+const TICKET_BOUNDARY_RE = /[A-Za-z0-9_-]/;
+
+export function linearTicketUrl(ticket) {
+    if (typeof ticket !== "string" || !TICKET_EXACT_RE.test(ticket)) {
+        return null;
+    }
+    return `${LINEAR_ISSUE_BASE}${ticket}`;
+}
+
+export function appendTicketLinks(document, container, value) {
+    const text = String(value ?? "");
+    const re = /JAM-\d+/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+        const start = match.index;
+        const token = match[0];
+        const end = start + token.length;
+        const prev = start > 0 ? text[start - 1] : "";
+        const next = end < text.length ? text[end] : "";
+        if (
+            (prev && TICKET_BOUNDARY_RE.test(prev)) ||
+            (next && TICKET_BOUNDARY_RE.test(next))
+        ) {
+            continue;
+        }
+        const url = linearTicketUrl(token);
+        if (!url) continue;
+        if (start > lastIndex) {
+            container.append(text.slice(lastIndex, start));
+        }
+        const link = document.createElement("a");
+        link.className = "ticket-link";
+        if (typeof link.setAttribute === "function") {
+            link.setAttribute("href", url);
+            link.setAttribute("target", "_blank");
+            link.setAttribute("rel", "noopener noreferrer");
+        } else {
+            link.href = url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+        }
+        link.textContent = token;
+        container.append(link);
+        lastIndex = end;
+    }
+    if (lastIndex < text.length) {
+        container.append(text.slice(lastIndex));
+    }
+}
+
 const SENSITIVE_PATTERNS = [
     ...LOCKED,
     "relay/**",
@@ -362,7 +415,7 @@ export function createContractApp({
         lastSignedLine = null,
         submittedBatchPermissions = null,
         batchPermInputs = [],
-        singleMergeGrant = false,
+        singleMergeGrant = true,
         singleMergeGrantInput = null,
         singleSignedPre = null,
         retryBtn = null,
@@ -371,8 +424,8 @@ export function createContractApp({
         batchModeLabel = null,
         batchPermissions = {
             approvePlans: true,
-            plannerAmendments: false,
-            mergeWhenReady: false,
+            plannerAmendments: true,
+            mergeWhenReady: true,
         },
         busy = false;
     const status = (text) => {
@@ -383,6 +436,10 @@ export function createContractApp({
         if (text !== undefined) node.textContent = String(text);
         if (className) node.className = className;
         return node;
+    };
+    const setLinkedText = (node, value) => {
+        node.textContent = "";
+        appendTicketLinks(document, node, value);
     };
     function applyContractChrome() {
         document.title = "Approve contract";
@@ -405,12 +462,14 @@ export function createContractApp({
         const summary = el("section", undefined, "card summary-card");
         summary.append(el("h2", "Contract summary"));
         const dl = el("dl", undefined, "summary-grid");
-        const addMeta = (term, value, valueClass) => {
+        const addMeta = (term, value, valueClass, options) => {
             const cell = el("div", undefined, "summary-item");
             cell.append(el("dt", term));
             const dd = el("dd", undefined, valueClass);
             if (valueClass === "hash-value") {
                 dd.append(el("code", value, "hash"));
+            } else if (options?.linkTickets) {
+                appendTicketLinks(document, dd, value);
             } else {
                 dd.textContent = String(value);
             }
@@ -418,21 +477,21 @@ export function createContractApp({
             dl.append(cell);
         };
         addMeta("Repo", req.repo);
-        addMeta("Ticket", req.ticket);
-        addMeta("Linear title (unverified link metadata)", req.title || req.ticket);
+        addMeta("Ticket", req.ticket, undefined, { linkTickets: true });
+        addMeta("Linear title (unverified link metadata)", req.title || req.ticket, undefined, { linkTickets: true });
         addMeta("Link expires", req.exp);
         addMeta("Contract SHA-256", req.hash, "hash-value");
         summary.append(dl);
         list.append(summary);
 
-        // Explicit single-contract mergeGrant opt-in control (default disabled)
+        // Explicit single-contract mergeGrant opt-in control (checked by default; signer can untick)
         const mergeGrantCard = el("section", undefined, "card permissions-card");
         mergeGrantCard.append(el("h2", "Merge grant opt-in"));
         const mergeGrantLabel = el("label", undefined, "perm-option");
         const mergeGrantInput = el("input");
         mergeGrantInput.type = "checkbox";
         mergeGrantInput.className = "perm-merge-grant";
-        mergeGrantInput.checked = false;
+        mergeGrantInput.checked = singleMergeGrant;
         mergeGrantInput.addEventListener("change", () => {
             if (lastSignedLine || busy) {
                 mergeGrantInput.checked = singleMergeGrant;
@@ -620,16 +679,20 @@ export function createContractApp({
         const scopeCard = el("section", undefined, "card summary-card");
         scopeCard.append(el("h2", "Scoped contract approval"));
         const dl = el("dl", undefined, "summary-grid");
-        const addMeta = (term, value) => {
+        const addMeta = (term, value, options) => {
             const cell = el("div", undefined, "summary-item");
             cell.append(el("dt", term));
             const dd = el("dd");
-            dd.textContent = String(value);
+            if (options?.linkTickets) {
+                appendTicketLinks(document, dd, value);
+            } else {
+                dd.textContent = String(value);
+            }
             cell.append(dd);
             dl.append(cell);
         };
         addMeta("Scope kind", req.scope.kind);
-        addMeta("Scope", req.scope.label);
+        addMeta("Scope", req.scope.label, { linkTickets: true });
         addMeta("Contracts", req.entries.length);
         addMeta("Expires", req.exp);
         scopeCard.append(dl);
@@ -683,7 +746,9 @@ export function createContractApp({
 
         for (const entry of req.entries) {
             const card = el("article", undefined, "card batch-entry-card");
-            card.append(el("h3", `${entry.repo} ${entry.ticket}`));
+            const heading = el("h3");
+            appendTicketLinks(document, heading, `${entry.repo} ${entry.ticket}`);
+            card.append(heading);
             const hashLine = el("p", undefined, "hash-value");
             hashLine.append(el("code", entry.hash, "hash"));
             card.append(hashLine);
@@ -791,13 +856,15 @@ export function createContractApp({
             );
         if (allConfirmed) {
             if (retryBtn) retryBtn.hidden = true;
-            status(
+            setLinkedText(
+                $("status"),
                 `Scoped contract approval stored in the designated ledger (${landed.join(", ")}).`,
             );
             return;
         }
         if (retryBtn) retryBtn.hidden = false;
-        status(
+        setLinkedText(
+            $("status"),
             `Approval not complete. Landed: ${landed.length ? landed.join(", ") : "none"}. Failed: ${failed.length ? failed.join(", ") : "unknown"}. Click Retry to post missing comments.`,
         );
     }
@@ -836,7 +903,9 @@ export function createContractApp({
         const box = el("div", undefined, "approval-error");
         box.append(el("p", message, "approval-error-message"));
         box.append(el("p", `Error code: ${code}`, "approval-error-code"));
-        box.append(el("p", `Ticket: ${request.ticket}`, "approval-error-ticket"));
+        const ticketLine = el("p", undefined, "approval-error-ticket");
+        appendTicketLinks(document, ticketLine, `Ticket: ${request.ticket}`);
+        box.append(ticketLine);
         box.append(el("p", `Hash: ${request.hash}`, "approval-error-hash"));
         const btn = el("button", "Retry", "retry-btn");
         btn.type = "button";
@@ -895,12 +964,16 @@ export function createContractApp({
         if (confirmed) {
             clearErrorBox();
             $("out").value = line;
-            $("signed").textContent =
-                `${request.ticket}: contract ${request.hash}; valid until contract hash changes`;
+            setLinkedText(
+                $("signed"),
+                `${request.ticket}: contract ${request.hash}; valid until contract hash changes`,
+            );
             $("output").hidden = false;
             $("status").className = "ok";
-            $("status").textContent =
-                `Approved and recorded in the ledger (comment #${commentId}) for ${request.ticket}.`;
+            setLinkedText(
+                $("status"),
+                `Approved and recorded in the ledger (comment #${commentId}) for ${request.ticket}.`,
+            );
             $("sign").hidden = true;
             return;
         }
@@ -933,8 +1006,10 @@ export function createContractApp({
                 lastSignedLine = line;
                 $("out").value = line;
                 $("output").hidden = false;
-                $("signed").textContent =
-                    `${request.scope.kind}=${request.scope.label}: ${request.entries.length} contract(s); permissions: ${formatBatchPermissions(submittedBatchPermissions)}; expires ${request.exp}`;
+                setLinkedText(
+                    $("signed"),
+                    `${request.scope.kind}=${request.scope.label}: ${request.entries.length} contract(s); permissions: ${formatBatchPermissions(submittedBatchPermissions)}; expires ${request.exp}`,
+                );
                 await submitBatchLine(line);
                 return;
             }

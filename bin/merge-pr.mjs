@@ -27,6 +27,7 @@ import {
 export const CONTEXT = 'sdlc / grant-valid';
 export const WORKFLOW = 'grant-valid.yml';
 export const MAX_COMMENT_PAGES = 20;
+export const MAX_REVIEW_THREAD_PAGES = 10;
 export const MAX_VERIFY_ATTEMPTS = 500;
 const USAGE = 'usage: merge-pr.sh <OWNER/REPO> <PR> [--timeout SEC] [--interval SEC]';
 const GREEN = new Set(['SUCCESS', 'SKIPPED', 'NEUTRAL']);
@@ -35,10 +36,14 @@ const FORBIDDEN = /(^|[\s=_-])(admin|bypass|force)/i;
 const QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
 id number state isDraft body mergeable mergeStateStatus changedFiles headRefOid headRefName baseRefName baseRefOid mergeCommit{oid}
 author{login __typename} headRepository{nameWithOwner} baseRepository{nameWithOwner}
+reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated}}
 commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){nodes{
 __typename
 ... on CheckRun{name status conclusion startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{databaseId}}}
 ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}`;
+
+const REVIEW_THREADS_PAGE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){
+reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated}}}}}`;
 
 export function realGh(env = process.env) {
   return args => new Promise(resolve => execFile('gh', args, { env, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) =>
@@ -466,6 +471,37 @@ export async function verifiedContractGrantExists({ gh, repo, pr, head, now = Da
     : { ok: false, optedIn: true, why: evalRes.reason, code: evalRes.code };
 }
 
+export async function checkReviewThreads({ gh, owner, name, number, pr }) {
+  let rt = pr?.reviewThreads;
+  let unresolved = 0;
+  const seenCursors = new Set();
+  for (let page = 1; page <= MAX_REVIEW_THREAD_PAGES; page++) {
+    if (!rt || typeof rt !== 'object' || !Array.isArray(rt.nodes)
+      || !rt.pageInfo || typeof rt.pageInfo !== 'object' || typeof rt.pageInfo.hasNextPage !== 'boolean') {
+      return { ok: false, why: 'review threads response is missing or unreadable' };
+    }
+    for (const n of rt.nodes) {
+      if (!n || typeof n !== 'object' || n.isResolved !== true) unresolved++;
+    }
+    if (!rt.pageInfo.hasNextPage) {
+      if (unresolved > 0) return { ok: false, why: `${unresolved} unresolved review thread(s)` };
+      return { ok: true };
+    }
+    if (page === MAX_REVIEW_THREAD_PAGES) {
+      return { ok: false, why: `review threads pagination truncated after ${MAX_REVIEW_THREAD_PAGES} pages` };
+    }
+    const cursor = rt.pageInfo.endCursor;
+    if (typeof cursor !== 'string' || !cursor.length || seenCursors.has(cursor)) {
+      return { ok: false, why: 'review threads pagination cursor missing or repeated' };
+    }
+    seenCursors.add(cursor);
+    const r = await gh(['api', 'graphql', '-f', `query=${REVIEW_THREADS_PAGE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`, '-f', `cursor=${cursor}`]);
+    if (r.code !== 0) return { ok: false, why: `cannot read review threads page ${page + 1}` };
+    try { rt = JSON.parse(r.stdout)?.data?.repository?.pullRequest?.reviewThreads; } catch { rt = null; }
+  }
+  return { ok: false, why: `review threads pagination truncated after ${MAX_REVIEW_THREAD_PAGES} pages` };
+}
+
 export async function main(argv, deps = {}) {
   const out = deps.out ?? (s => process.stdout.write(`${s}\n`));
   const err = deps.err ?? (s => process.stderr.write(`${s}\n`));
@@ -560,6 +596,8 @@ export async function main(argv, deps = {}) {
       err(`merge-pr: BLOCKED: refusing to self-merge session branch ${sessionBranch}`);
       return 1;
     }
+    const rt0 = await checkReviewThreads({ gh, owner, name, number, pr });
+    if (!rt0.ok) { err(`merge-pr: BLOCKED: ${rt0.why}`); return 1; }
 
     const doMerge = async cur => {
       if (cur.headRefOid !== head) { err('merge-pr: BLOCKED: head changed, aborting'); return 1; }
@@ -577,6 +615,8 @@ export async function main(argv, deps = {}) {
       const cg = await checkContractGateEnrolledForMerge({ gh, repo, pr: cur, head });
       if (!cg.ok) return await blocked(cur, summarize(cur), [`contract-gate: ${cg.why}`]);
       await logFreshness(head, runsNow);
+      const rtNow = await checkReviewThreads({ gh, owner, name, number, pr: cur });
+      if (!rtNow.ok) return await blocked(cur, summarize(cur), [`review threads: ${rtNow.why}`]);
       log(`base at merge ${String(cur.baseRefOid).slice(0, 7)} (read at start ${String(pr.baseRefOid).slice(0, 7)})`);
       let mergeCommitOid = null;
       if (containerMode) {

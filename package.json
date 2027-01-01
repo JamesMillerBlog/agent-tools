@@ -11,7 +11,7 @@
     "sdlc": "bin/sdlc"
   },
   "scripts": {
-    "test": "node --test relay/private-page.acceptance.mjs && vitest run",
+    "test": "node --test relay/private-page.acceptance.mjs test/blog-proof-container.test.mjs test/blog-proof-vitest-config.test.mjs && vitest run",
     "test:grant-private": "node --test relay/private-page.acceptance.mjs"
   },
   "devDependencies": {

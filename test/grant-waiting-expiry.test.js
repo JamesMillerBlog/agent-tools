@@ -155,6 +155,7 @@ describe('REQ-GVE-1: expiry lifecycle and merge-time guard', () => {
       baseRefName: 'main',
       baseRefOid: 'b'.repeat(40),
       author: { login: 'octocat', __typename: 'User' },
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
       commits: {
         nodes: [{
           commit: {

@@ -8,7 +8,8 @@ import { readFileSync, statSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { MAX_INPUT_BYTES, parseGrantLine } from '../src/lib/grant.js';
 import { checkGrantForRequest } from '../src/lib/grant-flow.js';
-import { publicApi, fetchHead, fetchCredential } from './grant-request.mjs';
+import { fetchHead, fetchCredential } from './grant-request.mjs';
+import { authenticatedReadApi } from '../src/lib/github-read-auth.js';
 import { withContainer, STAGE_DIR } from './lib/container.mjs';
 
 export async function main(argv, deps = {}) {
@@ -24,7 +25,7 @@ export async function main(argv, deps = {}) {
   if (!parsed.ok) { err(`grant-post: invalid grant file: ${parsed.reason}: ${parsed.detail}`); return 1; }
   const { exp, entries } = parsed.grant;
 
-  const api = deps.api ?? publicApi();
+  const api = deps.api ?? authenticatedReadApi({ repo: entries[0]?.repo, env: deps.env ?? process.env, mintToken: deps.mintToken, fetchImpl: deps.fetchImpl });
   const now = deps.now ?? (() => Date.now());
   const heads = new Map(); const credentials = new Map();
   try {

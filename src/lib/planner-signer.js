@@ -21,6 +21,7 @@ export const DEFAULT_KEY_ID = "planner-host-1";
 export const DEFAULT_TTL_SECONDS = 24 * 3600;
 export const MAX_TTL_SECONDS = Math.floor(MAX_GRANT_LIFETIME_MS / 1000);
 export const DEFAULT_LEDGER_ISSUE = 115;
+export const CHECKOUT_REPO = "JamesMillerBlog/agent-tools";
 
 const SECURITY = "/usr/bin/security";
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -364,10 +365,21 @@ export async function signPlanRecordFromKeychain(execute, opts) {
 
 /**
  * Resolve the GitHub ledger issue number from `rules/contract-grants.json`.
- * Defaults to `115` if the file is absent.
+ * Local checkout configuration applies only to `JamesMillerBlog/agent-tools`;
+ * other repositories fail closed and require an explicit `--ledger-issue`.
+ * Defaults to `115` if the file is absent for the checkout repository.
  * @param {string} [repoRoot]
+ * @param {string} [repo]
  */
-export function resolveLedgerIssue(repoRoot = process.cwd()) {
+export function resolveLedgerIssue(
+  repoRoot = process.cwd(),
+  repo = CHECKOUT_REPO,
+) {
+  if (repo !== CHECKOUT_REPO) {
+    throw new Error(
+      `--ledger-issue is required for ${repo}; checkout rules/contract-grants.json applies only to ${CHECKOUT_REPO}`,
+    );
+  }
   const configPath = join(repoRoot, "rules", "contract-grants.json");
   if (!existsSync(configPath)) return DEFAULT_LEDGER_ISSUE;
   const parsed = JSON.parse(readFileSync(configPath, "utf8"));
@@ -391,7 +403,7 @@ export function resolveLedgerIssue(repoRoot = process.cwd()) {
  */
 export async function postPlanRecordComment({
   repo,
-  ledgerIssue = DEFAULT_LEDGER_ISSUE,
+  ledgerIssue = repo === CHECKOUT_REPO ? DEFAULT_LEDGER_ISSUE : undefined,
   commentBody,
   token,
   fetcher = globalThis.fetch,

@@ -177,7 +177,15 @@ export async function runCli(argv, deps = {}) {
       const ledgerIssue =
         typeof flags["ledger-issue"] === "string"
           ? Number(flags["ledger-issue"])
-          : resolveLedgerIssue(cwd);
+          : shouldPost
+            ? resolveLedgerIssue(cwd, repo)
+            : undefined;
+      if (
+        ledgerIssue !== undefined &&
+        (!Number.isSafeInteger(ledgerIssue) || ledgerIssue < 1)
+      ) {
+        throw new Error("--ledger-issue must be a positive integer");
+      }
 
       const markdown = readFileSync(contractFile, "utf8");
       const parsed = parseContract(ticket, markdown);

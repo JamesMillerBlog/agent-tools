@@ -641,6 +641,12 @@ describe("contract gate & grant page opt-in enrolment (JAM-359)", () => {
           credentials: { get: credsGet },
           fetch: async (url) => {
             const u = String(url);
+            if (u.includes("/pulls/120/files")) return jsonRes([]);
+            if (u.includes("/contents/.sdlc/protected-paths"))
+              return jsonRes({
+                encoding: "base64",
+                content: Buffer.from(".github/workflows/**\n.sdlc/**\n").toString("base64"),
+              });
             if (u.includes("/pulls/120")) return jsonRes(pull);
             if (u.includes(`/commits/${HEAD}/check-runs`)) {
               requestedCheckUrls.push(u);

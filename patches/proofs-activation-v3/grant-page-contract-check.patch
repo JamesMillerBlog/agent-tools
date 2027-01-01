@@ -1,5 +1,5 @@
 diff --git a/grant-page-src/grant.js b/grant-page-src/grant.js
-index aa431eb..e9a3c78 100644
+index 67ae153..fdd5141 100644
 --- a/grant-page-src/grant.js
 +++ b/grant-page-src/grant.js
 @@ -5,6 +5,39 @@ import { buildChallenge, challengeBytes, toBase64Url, fromBase64Url } from './ch
@@ -42,8 +42,8 @@ index aa431eb..e9a3c78 100644
  // Less than the verifier's 24h cap so a few minutes of clock skew cannot trip exp_too_far.
  export const EXP_MS = 23 * 60 * 60 * 1000;
  const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-@@ -138,6 +171,141 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
-     return pull;
+@@ -226,6 +259,141 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+     return globs;
    }
  
 +  function parseStrictTicket(pull, commitMsg) {
@@ -182,9 +182,9 @@ index aa431eb..e9a3c78 100644
 +  }
 +
    async function loadItem(ref) {
-     const item = { ...ref, title: '', url: safePrUrl(ref.repo, ref.pr), sha: '', state: '', draft: false, checks: [], refused: null };
+     const item = { ...ref, title: '', url: safePrUrl(ref.repo, ref.pr), sha: '', state: '', draft: false, checks: [], restricted: [], restrictedApproved: false, refused: null };
      if (!cfg.allowedRepos.includes(ref.repo)) { item.refused = 'Unsupported repository.'; return item; }
-@@ -152,10 +320,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -240,10 +408,13 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
      else if (item.draft) item.refused = 'Pull request is a draft.';
      else if (!SHA40.test(item.sha)) item.refused = 'Head commit is not a valid sha.';
      if (SHA40.test(item.sha)) {
@@ -200,9 +200,9 @@ index aa431eb..e9a3c78 100644
 +      if (checkRes.ticket) item.ticket = checkRes.ticket;
 +      if (checkRes.refused && !item.refused) item.refused = checkRes.refused;
      }
-     return item;
-   }
-@@ -173,6 +344,16 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+     if (!item.refused && SHA40.test(item.sha)) {
+       // Restricted files (JAM-428): every changed locked file with its exact blob SHA.
+@@ -305,6 +476,16 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        link.setAttribute('rel', 'noopener noreferrer');
        refLine.append(link);
        card.append(refLine);
@@ -219,7 +219,7 @@ index aa431eb..e9a3c78 100644
        if (it.sha) card.append(el('p', it.sha, 'sha'));
        card.append(el('p', it.refused ? `REFUSED: ${it.refused}` : `State: open${it.draft ? ', draft' : ''}. Will be granted.`, 'state'));
        const ul = el('ul', undefined, 'checks');
-@@ -235,7 +416,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
+@@ -394,7 +575,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config,
        for (const it of grantable) {
          let pull;
          try { pull = await fetchHead(it); } catch { changed = true; continue; }

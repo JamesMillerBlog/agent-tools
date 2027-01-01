@@ -92,6 +92,21 @@ export async function runCli(
   /** @type {import("node:child_process").ChildProcess | null} */
   let activeChild = null;
 
+  /** @param {import("node:child_process").ChildProcess} child */
+  const attachActiveChild = (child) => {
+    activeChild = child;
+    child.once("close", () => {
+      if (activeChild === child) activeChild = null;
+    });
+    if (interruptedSignal) {
+      try {
+        child.kill(interruptedSignal);
+      } catch {
+        // Ignore if child already exited.
+      }
+    }
+  };
+
   /** @param {NodeJS.Signals} sig */
   const onSignal = (sig) => {
     if (!interruptedSignal) interruptedSignal = sig;
@@ -118,6 +133,12 @@ export async function runCli(
             stdio: ["ignore", "pipe", "pipe"],
           }),
         deliverSpec: async ({ containerId, bytes, env: wsEnv }) => {
+          if (interruptedSignal) {
+            throw new WorkspaceAgentError(
+              `Interrupted before spec delivery (${interruptedSignal})`,
+              interruptedSignal === "SIGINT" ? 130 : 143,
+            );
+          }
           const deliveryRes = await runAsync(
             dockerBin,
             ["exec", "-i", "--user", "agent", containerId, "sh", "-c", WRITE_SPEC_CMD],
@@ -125,34 +146,31 @@ export async function runCli(
               env: wsEnv,
               stdio: ["pipe", "ignore", "pipe"],
               input: bytes,
+              onChild: attachActiveChild,
             },
           );
-          if (deliveryRes.exitCode !== 0) {
+          if (deliveryRes.exitCode !== 0 || deliveryRes.signal) {
             throw new WorkspaceAgentError(
               `Failed to deliver task spec into container (exit ${deliveryRes.exitCode})`,
               1,
             );
           }
         },
-        runHarness: ({ containerId, projectRoot, argv: harnessArgv, env: wsEnv }) =>
-          runAsync(
-            dockerBin,
-            ["exec", "--user", "agent", "--workdir", projectRoot, containerId, ...harnessArgv],
-            {
-              env: wsEnv,
-              stdio: ["ignore", "inherit", "inherit"],
-              onChild: (child) => {
-                activeChild = child;
-                if (interruptedSignal) {
-                  try {
-                    child.kill(interruptedSignal);
-                  } catch {
-                    // Ignore if child already exited.
-                  }
-                }
-              },
-            },
-          ),
+        runHarness: ({ containerId, projectRoot, argv: harnessArgv, env: wsEnv, stdinInput }) => {
+          const dockerArgs =
+            stdinInput !== undefined
+              ? ["exec", "-i", "--user", "agent", "--workdir", projectRoot, containerId, ...harnessArgv]
+              : ["exec", "--user", "agent", "--workdir", projectRoot, containerId, ...harnessArgv];
+          return runAsync(dockerBin, dockerArgs, {
+            env: wsEnv,
+            stdio:
+              stdinInput !== undefined
+                ? ["pipe", "inherit", "inherit"]
+                : ["ignore", "inherit", "inherit"],
+            ...(stdinInput !== undefined ? { input: stdinInput } : {}),
+            onChild: attachActiveChild,
+          });
+        },
       },
     );
 

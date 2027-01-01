@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { runProcess } from "../src/commands/recipe.js";
 import { profileFor } from "./lib/keith-computer.mjs";
 
-export const COMPUTERS = ["sdlc-computer", "keith-computer"];
+export const COMPUTERS = ["keith-computer"];
 const configBase = () => process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
 export const logPath = () => join(configBase(), "sdlc/computer-bridge-supervise.log");
 const orcaCli = () =>

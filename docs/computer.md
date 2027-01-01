@@ -1,5 +1,14 @@
 # Container computer (JAM-351)
 
+## Retirement of sdlc-computer
+
+`sdlc-computer` (the legacy shared persistent container) is retired and replaced
+by the per-workspace launcher (`bin/workspace-agent.mjs` / `--target workspace`).
+- `bin/computer-bridge-supervise.mjs` no longer supervises `sdlc-computer` (it keeps `keith-computer`).
+- `bin/lib/start-agent.mjs` (`planWorkerStart`) refuses `--target sdlc-computer` with an error pointing to `--target workspace` / `bin/workspace-agent.mjs`.
+- `keith-computer`, `authtest-computer`, and the contained publish route (`src/commands/push-from-container.js`) remain intact.
+- After merge, any host worker or operator can stop the running container with `docker stop orca-mac-docker-computer || true`.
+
 Host workers build this route; `opencode/glm-5.3` workers execute inside the
 paired computer. This is an explicit placement default, not a restriction on
 other Mac workers. No live bots, projects, or existing setups are changed.

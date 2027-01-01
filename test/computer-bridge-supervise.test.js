@@ -44,7 +44,7 @@ describe("computer bridge supervisor", () => {
     const w = world({ bridges: { "sdlc-computer": "sdlc-id", "keith-computer": "keith-id" } });
     const r = await supervise(w.deps);
     expect(w.starts).toEqual([]);
-    expect(r.map((x) => x.action)).toEqual(["healthy", "healthy"]);
+    expect(r.map((x) => x.action)).toEqual(["healthy"]);
     expect(exitCodeFor(r)).toBe(0);
   });
 
@@ -85,7 +85,7 @@ describe("computer bridge supervisor", () => {
   it("reports failure when restart fails", async () => {
     const w = world({ startFails: true });
     const r = await supervise(w.deps);
-    expect(r.map((x) => x.action)).toEqual(["failed", "failed"]);
+    expect(r.map((x) => x.action)).toEqual(["failed"]);
     expect(exitCodeFor(r)).toBe(1);
     expect(w.logs.some((l) => l.includes("failed"))).toBe(true);
   });
@@ -100,17 +100,17 @@ describe("computer bridge supervisor", () => {
   it("is idempotent: second run after healing does nothing", async () => {
     const w = world();
     await supervise(w.deps);
-    expect(w.starts).toEqual(["sdlc-computer", "keith-computer"]);
+    expect(w.starts).toEqual(["keith-computer"]);
     const r = await supervise(w.deps);
-    expect(w.starts).toHaveLength(2);
-    expect(r.map((x) => x.action)).toEqual(["healthy", "healthy"]);
+    expect(w.starts).toHaveLength(1);
+    expect(r.map((x) => x.action)).toEqual(["healthy"]);
     expect(exitCodeFor(r)).toBe(0);
   });
 
   it("one failure does not stop the other computer", async () => {
-    const w = world({ foreign: { "sdlc-computer": true } });
+    const w = world({ foreign: { "keith-computer": true } });
     const r = await supervise(w.deps);
-    expect(r.map((x) => x.action)).toEqual(["refused", "restarted"]);
+    expect(r.map((x) => x.action)).toEqual(["refused"]);
   });
 });
 

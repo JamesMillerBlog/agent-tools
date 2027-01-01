@@ -115,6 +115,11 @@ export function planWorkerStart(
 ) {
   if (options.model || options.agent || options.effort)
     throw new Error("Agent, model and effort overrides forbidden");
+  if (options.target === "sdlc-computer") {
+    throw new Error(
+      "sdlc-computer is retired; use --target workspace (bin/workspace-agent.mjs) instead",
+    );
+  }
   if (options.target === WORKSPACE_TARGET) {
     // One ephemeral mac-docker container per agent workspace (JAM-392): no shared
     // computer marker, no computer-local repo id; the recipe provisions isolation.

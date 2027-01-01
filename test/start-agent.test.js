@@ -159,6 +159,17 @@ describe("deterministic worker placement", () => {
     expect(model(args)).toBe("opencode/glm-5.3");
     expect(effortAt(args)).toBe("medium");
   });
+  it("refuses retired sdlc-computer and points to workspace-agent.mjs with --spec-file", () => {
+    expect(() =>
+      planWorkerStart(
+        { ...options, target: "sdlc-computer", ticket: "JAM-433" },
+        proof,
+        "abc",
+      ),
+    ).toThrow(
+      /sdlc-computer is retired.*node bin\/workspace-agent\.mjs --ticket <JAM-n> --repo <owner\/repo> --harness <pi\|antigravity>.*--spec-file <path>/,
+    );
+  });
   it("refuses unknown and unproven computer targets", () => {
     expect(() =>
       planWorkerStart({ ...options, target: "unknown" }, proof, "abc"),

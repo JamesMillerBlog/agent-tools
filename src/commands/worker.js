@@ -15,6 +15,10 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
+  ALLOWED_EFFORTS,
+  assertNoHighEffortModelVariant,
+} from "../lib/sdlc-config.js";
+import {
   repository,
   run as recipe,
   runProcess,
@@ -96,13 +100,19 @@ function parse(args) {
   const model = values.model || "opencode/big-pickle";
   if (!/^opencode\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model))
     throw new WorkerError("Model must be opencode/<id>", 2);
-  if (
-    values.effort &&
-    !["off", "minimal", "low", "medium", "high", "xhigh"].includes(
-      values.effort,
-    )
-  )
-    throw new WorkerError("Invalid Pi effort", 2);
+  try {
+    assertNoHighEffortModelVariant(model, "model");
+  } catch (err) {
+    throw new WorkerError(
+      err instanceof Error ? err.message : "Invalid model variant",
+      2,
+    );
+  }
+  if (values.effort && !ALLOWED_EFFORTS.includes(values.effort))
+    throw new WorkerError(
+      `Invalid Pi effort (allowed: ${ALLOWED_EFFORTS.join(", ")}; hard cap is medium)`,
+      2,
+    );
   if (values.notify && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(values.notify))
     throw new WorkerError("Invalid notification bot", 2);
   if (

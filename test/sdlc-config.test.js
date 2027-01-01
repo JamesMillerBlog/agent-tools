@@ -133,7 +133,7 @@ describe('SDLC config loading fallbacks', () => {
         workers: {
           agent: 'pi',
           model: 'openai-codex/gpt-6.1-sol',
-          effort: 'high',
+          effort: 'low',
         },
         fallback: [
           { agent: 'antigravity', model: 'gemini-helium', effort: 'medium' },

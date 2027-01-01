@@ -3,6 +3,14 @@ import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { open } from "node:fs/promises";
 import { repository } from "../commands/recipe.js";
+import {
+  ALLOWED_EFFORTS,
+  SdlcConfigError,
+  assertAllowedEffort,
+  assertNoHighEffortModelVariant,
+} from "./sdlc-config.js";
+
+export { ALLOWED_EFFORTS };
 
 const TICKET_RE = /^[A-Z]+-\d+$/;
 const CONTAINER_ID_RE = /^[a-f0-9]{64}$/;
@@ -16,11 +24,13 @@ export const HARNESS_DEFAULTS = Object.freeze({
   pi: Object.freeze({
     bin: "pi",
     defaultModel: "opencode/glm-5.3",
+    defaultEffort: "medium",
     models: new Set(["opencode/glm-5.3"]),
   }),
   antigravity: Object.freeze({
     bin: "agy",
     defaultModel: "gemini-helium",
+    defaultEffort: "medium",
     models: new Set(["gemini-neon", "gemini-helium"]),
   }),
 });
@@ -77,6 +87,8 @@ export function parseWorkspaceAgentArgs(argv) {
   /** @type {string | undefined} */
   let model;
   /** @type {string | undefined} */
+  let effort;
+  /** @type {string | undefined} */
   let specFile;
   let specStdin = false;
 
@@ -105,6 +117,9 @@ export function parseWorkspaceAgentArgs(argv) {
         break;
       case "--model":
         model = readValue();
+        break;
+      case "--effort":
+        effort = readValue();
         break;
       case "--spec-file":
         specFile = readValue();
@@ -145,6 +160,16 @@ export function parseWorkspaceAgentArgs(argv) {
 
   const spec = resolveHarnessSpec(harness);
   const resolvedModel = model ?? spec.defaultModel;
+  const resolvedEffort = effort ?? spec.defaultEffort;
+  try {
+    assertNoHighEffortModelVariant(resolvedModel, "model");
+    assertAllowedEffort(resolvedEffort, "effort");
+  } catch (err) {
+    if (err instanceof SdlcConfigError) {
+      throw new WorkspaceAgentError(err.message, 2);
+    }
+    throw err;
+  }
   if (!spec.models.has(resolvedModel)) {
     throw new WorkspaceAgentError(
       `Invalid --model "${resolvedModel}" for harness "${harness}"`,
@@ -157,6 +182,8 @@ export function parseWorkspaceAgentArgs(argv) {
     repo: normalizedRepo,
     harness: /** @type {keyof typeof HARNESS_DEFAULTS} */ (harness),
     model: resolvedModel,
+    effort: resolvedEffort,
+    effortExplicit: effort !== undefined,
     specFile,
     specStdin,
   };
@@ -330,11 +357,21 @@ export function buildWorkspaceEnv({ ticket, repo, harness, model }, baseEnv = {}
 }
 
 /**
- * @param {{ harness: string, model: string, specPath?: string }} opts
+ * @param {{ harness: string, model: string, effort?: string, specPath?: string }} opts
  * @returns {string[]}
  */
-export function harnessCommandFor({ harness, model, specPath }) {
+export function harnessCommandFor({ harness, model, effort, specPath }) {
   const spec = resolveHarnessSpec(harness);
+  const resolvedEffort = effort ?? spec.defaultEffort;
+  try {
+    assertNoHighEffortModelVariant(model, "model");
+    assertAllowedEffort(resolvedEffort, "effort");
+  } catch (err) {
+    if (err instanceof SdlcConfigError) {
+      throw new WorkspaceAgentError(err.message, 2);
+    }
+    throw err;
+  }
   if (!spec.models.has(model)) {
     throw new WorkspaceAgentError(
       `Invalid model "${model}" for harness "${harness}"`,
@@ -342,6 +379,13 @@ export function harnessCommandFor({ harness, model, specPath }) {
     );
   }
   const cmd = [spec.bin, "--model", model];
+  if (effort !== undefined) {
+    if (harness === "antigravity") {
+      cmd.push("--effort", resolvedEffort);
+    } else if (harness === "pi") {
+      cmd.push("--thinking", resolvedEffort);
+    }
+  }
   if (specPath !== undefined) {
     if (typeof specPath !== "string" || !SPEC_PATH_RE.test(specPath)) {
       throw new WorkspaceAgentError(
@@ -395,7 +439,7 @@ export function parseRecipeResult(stdout) {
 }
 
 /**
- * @param {{ ticket: string, repo: string, harness: string, model: string, spec?: Buffer | null }} opts
+ * @param {{ ticket: string, repo: string, harness: string, model: string, effort?: string, effortExplicit?: boolean, spec?: Buffer | null }} opts
  * @param {{
  *   runRecipe: (args: string[], ctx: { env: Record<string, string> }) => Promise<{ exitCode: number, stdout: string }>,
  *   deliverSpec?: (ctx: { containerId: string, projectRoot: string, specPath: string, bytes: Buffer, env: Record<string, string> }) => Promise<void>,
@@ -407,6 +451,16 @@ export async function launchWorkspaceAgent(
   opts,
   { runRecipe, deliverSpec, runHarness, env = {} },
 ) {
+  if (opts.effort !== undefined) {
+    try {
+      assertAllowedEffort(opts.effort, "effort");
+    } catch (err) {
+      if (err instanceof SdlcConfigError) {
+        throw new WorkspaceAgentError(err.message, 2);
+      }
+      throw err;
+    }
+  }
   const specBytes = opts.spec != null ? validateTaskSpec(opts.spec) : null;
   const specPath = specBytes ? SPEC_CONTAINER_PATH : undefined;
   const stdinInput =
@@ -414,7 +468,13 @@ export async function launchWorkspaceAgent(
       ? formatAntigravityStreamInput(specBytes)
       : undefined;
   const wsEnv = buildWorkspaceEnv(opts, env);
-  const argv = harnessCommandFor({ harness: opts.harness, model: opts.model, specPath });
+  const forwardedEffort = opts.effortExplicit === false ? undefined : opts.effort;
+  const argv = harnessCommandFor({
+    harness: opts.harness,
+    model: opts.model,
+    effort: forwardedEffort,
+    specPath,
+  });
   let created = false;
   let destroyed = false;
   let hasPrimaryError = false;

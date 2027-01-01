@@ -42,3 +42,9 @@ INSTALLATIONS_JSON = '{"JamesMillerBlog/agent-tools":195383939,"JamesMillerBlog/
 
 [observability]
 enabled = true
+
+# Short grant links KV namespace (JAM-430). Replace id with output of:
+#   npx wrangler kv namespace create SHORT_LINKS --config relay/wrangler.toml
+[[kv_namespaces]]
+binding = "SHORT_LINKS"
+id = "PLACEHOLDER_SHORT_LINKS_KV_NAMESPACE_ID"

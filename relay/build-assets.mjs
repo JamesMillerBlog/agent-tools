@@ -15,6 +15,7 @@ const names = [
   "grant.js",
   "contract.js",
   "contract-format.js",
+  "short-link.js",
 ];
 
 export async function buildAssets({
@@ -40,13 +41,16 @@ export async function buildAssets({
     const input =
       name === "contract-format.js"
         ? new URL("../src/lib/contract-format.js", import.meta.url)
-        : name === "contract.js"
-          ? new URL("./contract-page.js", import.meta.url)
-          : new URL(name, source);
+        : name === "short-link.js"
+          ? new URL("../src/lib/short-link.js", import.meta.url)
+          : name === "contract.js"
+            ? new URL("./contract-page.js", import.meta.url)
+            : new URL(name, source);
     let text = await readFile(input, "utf8");
     if (name === "contract.js")
       text = text
         .replace('"../src/lib/contract-format.js"', '"./contract-format.js"')
+        .replace('"../src/lib/short-link.js"', '"./short-link.js"')
         .replace("'../grant-page-src/challenge.js'", "'./challenge.js'");
     if (name === "grant.js")
       text = text.replace("'../relay/contract-page.js'", "'./contract.js'");

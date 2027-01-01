@@ -15,6 +15,11 @@ import {
     matchesContractGlob,
 } from "../src/lib/contract-format.js";
 import { toBase64Url, fromBase64Url } from '../grant-page-src/challenge.js';
+import {
+    SHORT_LINK_HASH_RE,
+    SHORT_LINK_ID_RE,
+    hashCanonicalPayload,
+} from "../src/lib/short-link.js";
 
 export const MAX_FRAGMENT_LENGTH = 160000;
 
@@ -984,9 +989,36 @@ export function createContractApp({
                 !config.rpId
             )
                 throw new Error();
+            const searchParams = new URLSearchParams(location.search || "");
+            const shortId = searchParams.get("id");
+            const shortHash = searchParams.get("h");
+            let fragment = location.hash;
+            if (shortId !== null || shortHash !== null) {
+                if (
+                    !SHORT_LINK_ID_RE.test(shortId ?? "") ||
+                    !SHORT_LINK_HASH_RE.test(shortHash ?? "")
+                ) {
+                    throw new Error("invalid short link parameters");
+                }
+                const fetchFn = fetch ?? globalThis.fetch;
+                const res = await fetchFn(`/api/short-link/${shortId}`, {
+                    method: "GET",
+                    credentials: "same-origin",
+                    referrerPolicy: "no-referrer",
+                });
+                if (!res || !res.ok) {
+                    throw new Error("short link unavailable");
+                }
+                const rawPayload = await res.text();
+                const actualHash = await hashCanonicalPayload(rawPayload);
+                if (actualHash !== shortHash) {
+                    throw new Error("short link hash mismatch");
+                }
+                fragment = `#${toBase64Url(encoder.encode(rawPayload))}`;
+            }
             if (isBatch) {
                 request = await parseContractBatchRequest(
-                    location.hash,
+                    fragment,
                     config,
                     now(),
                 );
@@ -995,7 +1027,7 @@ export function createContractApp({
                     `Scoped approval expires ${request.exp}.`;
             } else {
                 request = await parseContractRequest(
-                    location.hash,
+                    fragment,
                     config,
                     now(),
                 );

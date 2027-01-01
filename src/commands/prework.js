@@ -101,6 +101,22 @@ function parseTicketExport(exported, expectedTicket) {
   }
   return { ticket, description };
 }
+async function createShortLink(relayUrl, mode, payload, fetchFn = globalThis.fetch) {
+  const base = String(relayUrl).replace(/\/+$/, "");
+  const res = await fetchFn(`${base}/api/short-link`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode, payload }),
+  });
+  if (!res || !res.ok) {
+    throw new Error(`short-link creation failed (HTTP ${res?.status ?? "unknown"})`);
+  }
+  const data = await res.json();
+  if (typeof data?.url !== "string" || !data.url) {
+    throw new Error("short-link response missing url");
+  }
+  return data.url;
+}
 function batchFragment(payload) {
   return `#${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
 }
@@ -411,7 +427,35 @@ async function runBatch(rest, context, dependencies) {
     const nowMs = dependencies.now ? dependencies.now() : Date.now();
     const exp = new Date(nowMs + 23 * 3600000).toISOString();
     const batches = buildBatchApprovalUrls(items, { scope, exp });
-    const approvalUrls = batches.map((b) => b.url);
+    const relayUrl =
+      dependencies.relayUrl ?? context.env?.SDLC_RELAY_URL ?? null;
+    const approvalUrls = [];
+    for (const batch of batches) {
+      if (relayUrl && !dependencies.legacyFragment) {
+        try {
+          const payload = JSON.stringify({
+            kind: "contract-batch",
+            scope: batch.scope,
+            exp,
+            entries: batch.entries,
+          });
+          const shortUrl = await createShortLink(
+            relayUrl,
+            "batch",
+            payload,
+            dependencies.fetch,
+          );
+          batch.url = shortUrl;
+          approvalUrls.push(shortUrl);
+          continue;
+        } catch {
+          if (!dependencies.allowFallbackFragment) {
+            throw new Error("short-link creation failed; pass offline fallback to use #fragment");
+          }
+        }
+      }
+      approvalUrls.push(batch.url);
+    }
     if (!context.json) {
       context.stdout?.(
         `Batch scope: ${scope.kind}=${scope.label} (${items.length} contract(s) across ${batches.length} batch URL(s))\n${approvalUrls.map((u, i) => `Batch ${i + 1}/${batches.length}: ${u}`).join("\n")}\n`,
@@ -506,7 +550,24 @@ export async function run(args, context, dependencies = {}) {
       contract,
       exp: new Date(Date.now() + 23 * 3600000).toISOString(),
     };
-    const url = `https://grant.jamesmiller.blog/?kind=contract#${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+    const rawPayload = JSON.stringify(payload);
+    const relayUrl =
+      dependencies.relayUrl ?? context.env?.SDLC_RELAY_URL ?? null;
+    let url = `https://grant.jamesmiller.blog/?kind=contract#${Buffer.from(rawPayload).toString("base64url")}`;
+    if (relayUrl && !dependencies.legacyFragment) {
+      try {
+        url = await createShortLink(
+          relayUrl,
+          "single",
+          rawPayload,
+          dependencies.fetch,
+        );
+      } catch {
+        if (!dependencies.allowFallbackFragment) {
+          throw new Error("short-link creation failed; pass offline fallback to use #fragment");
+        }
+      }
+    }
     context.stdout?.(
       `Contract SHA-256: ${hash}\n${summary}\nApproval requested: ${url}\n`,
     );

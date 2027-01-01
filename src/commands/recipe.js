@@ -191,6 +191,92 @@ export function credentialPlan(instance, { harness } = {}) {
   };
 }
 
+const ANTIGRAVITY_EGRESS_BASE = "/etc/sdlc/egress-allow-antigravity";
+const ANTIGRAVITY_TMPFS_TARGET = "/run/sdlc/antigravity";
+const ANTIGRAVITY_ALLOWED_MODELS = new Set(["gemini-neon", "gemini-helium"]);
+
+/** Decide whether a workspace placement runs in Antigravity harness mode. */
+export function antigravityModeFromEnv(env = {}, instance = "") {
+  const harness = env.SDLC_AGENT_HARNESS;
+  if (harness === undefined || harness === "" || harness === "pi") return false;
+  if (harness !== "antigravity") {
+    throw new RecipeError(`Unsupported SDLC_AGENT_HARNESS: ${harness}`, 2);
+  }
+  if (PERSISTENT_INSTANCES.includes(instance)) {
+    throw new RecipeError(
+      "Antigravity mode is only permitted on ephemeral workspace containers, not persistent computer profiles",
+      2,
+    );
+  }
+  const model = env.SDLC_AGENT_MODEL;
+  if (
+    model !== undefined &&
+    model !== "" &&
+    !ANTIGRAVITY_ALLOWED_MODELS.has(model)
+  ) {
+    throw new RecipeError(`Unsupported Antigravity model: ${model}`, 2);
+  }
+  return true;
+}
+
+/** Validate per-workspace egress base, tmpfs isolation, and zero-bind mounts. */
+export function validateWorkspaceContainer(
+  info,
+  { expectedId, harness } = {},
+) {
+  if (expectedId !== undefined && info?.Id !== expectedId) {
+    throw new RecipeError("Container ID does not match expected identity");
+  }
+  const mounts = Array.isArray(info?.Mounts) ? info.Mounts : [];
+  if (mounts.some((mount) => mount?.Type === "bind")) {
+    throw new RecipeError("Workspace container must not have host bind mounts");
+  }
+  const env = Array.isArray(info?.Config?.Env) ? info.Config.Env : [];
+  if (env.some((entry) => String(entry).startsWith("SDLC_EGRESS_ALLOW_HOSTS="))) {
+    throw new RecipeError(
+      "Workspace container must not set SDLC_EGRESS_ALLOW_HOSTS override",
+    );
+  }
+  const egressBases = env
+    .map((entry) => String(entry))
+    .filter((entry) => entry.startsWith("SDLC_EGRESS_BASE="))
+    .map((entry) => entry.slice("SDLC_EGRESS_BASE=".length));
+  const hasAntigravityTmpfs = Boolean(
+    info?.HostConfig?.Tmpfs?.[ANTIGRAVITY_TMPFS_TARGET] ||
+      mounts.some(
+        (mount) =>
+          mount?.Type === "tmpfs" &&
+          mount?.Destination === ANTIGRAVITY_TMPFS_TARGET,
+      ),
+  );
+  if (harness === "antigravity") {
+    if (
+      egressBases.length !== 1 ||
+      egressBases[0] !== ANTIGRAVITY_EGRESS_BASE
+    ) {
+      throw new RecipeError(
+        `Antigravity workspace requires SDLC_EGRESS_BASE=${ANTIGRAVITY_EGRESS_BASE}`,
+      );
+    }
+    if (!hasAntigravityTmpfs) {
+      throw new RecipeError(
+        `Antigravity workspace requires ${ANTIGRAVITY_TMPFS_TARGET} tmpfs`,
+      );
+    }
+    return;
+  }
+  if (egressBases.includes(ANTIGRAVITY_EGRESS_BASE)) {
+    throw new RecipeError(
+      "Non-antigravity workspace must not set antigravity egress base",
+    );
+  }
+  if (hasAntigravityTmpfs) {
+    throw new RecipeError(
+      `Non-antigravity workspace must not mount ${ANTIGRAVITY_TMPFS_TARGET} tmpfs`,
+    );
+  }
+}
+
 export function dockerRunArgs({
   name,
   instance,
@@ -204,6 +290,12 @@ export function dockerRunArgs({
   createdAt,
   harness,
 }) {
+  if (harness === "antigravity" && mounts.length > 0) {
+    throw new RecipeError(
+      "Antigravity workspace containers refuse host bind mounts",
+      2,
+    );
+  }
   return [
     "run",
     "-d",
@@ -455,6 +547,13 @@ async function create(env, dependencies, stderr) {
       );
   }
   const execute = dependencies.processRunner || runProcess;
+  // Validate harness/model before any credential access or container creation.
+  const antigravityMode = antigravityModeFromEnv(env, config.instance);
+  const harness = antigravityMode
+    ? "antigravity"
+    : env.SDLC_AGENT_HARNESS?.trim() || undefined;
+  const plan = credentialPlan(config.instance, { harness });
+  const noProviderKey = !plan.providerKey;
   // Ephemeral workspace containers (every non-persistent instance) are capped before any
   // credential is minted or Docker is started; persistent computer profiles are exempt.
   const workspaceContainer = !PERSISTENT_INSTANCES.includes(config.instance);
@@ -508,9 +607,6 @@ async function create(env, dependencies, stderr) {
   let opencode;
   let antigravityCredential;
   let privateTerms;
-  const harness = env.SDLC_AGENT_HARNESS?.trim() || undefined;
-  const plan = credentialPlan(config.instance, { harness });
-  const noProviderKey = !plan.providerKey;
   if (!publicOnly) {
     // Validate permissions/content before minting credentials. Never log contents.
     await loadDenylist(env);
@@ -611,6 +707,9 @@ async function create(env, dependencies, stderr) {
       )
     )
       throw new RecipeError("Expected tmpfs and zero host bind mounts");
+    if (workspaceContainer) {
+      validateWorkspaceContainer(info, { expectedId: id, harness });
+    }
     const host = info.HostConfig || {};
     if (
       host.Privileged ||

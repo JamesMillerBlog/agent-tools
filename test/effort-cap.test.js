@@ -362,14 +362,90 @@ describe("REQ-ECAP-4: workspace-agent, start-agent, and sdlc worker enforce the 
         model: "gemini-neon",
         /** @type {any} */ effort: "low",
       }),
-    ).toContain("--effort");
+    ).toEqual(["agy", "--model", "gemini-neon", "--effort", "low"]);
     expect(
       workspaceAgent.harnessCommandFor({
         harness: "pi",
         model: "opencode/glm-5.3",
         /** @type {any} */ effort: "low",
       }),
-    ).toContain("--thinking");
+    ).toEqual(["pi", "--model", "opencode/glm-5.3", "--thinking", "low"]);
+
+    // (b) Pi maps effort "none" -> "--thinking off" in workspace-agent and sdlc worker
+    expect(
+      workspaceAgent.harnessCommandFor({
+        harness: "pi",
+        model: "opencode/glm-5.3",
+        /** @type {any} */ effort: "none",
+      }),
+    ).toEqual(["pi", "--model", "opencode/glm-5.3", "--thinking", "off"]);
+
+    // (c) antigravity rejects "minimal" explicitly in harnessCommandFor with WorkspaceAgentError exit 2
+    try {
+      workspaceAgent.harnessCommandFor({
+        harness: "antigravity",
+        model: "gemini-neon",
+        /** @type {any} */ effort: "minimal",
+      });
+      expect.fail("expected harnessCommandFor to reject minimal for antigravity");
+    } catch (err) {
+      expect(err).toBeInstanceOf(workspaceAgent.WorkspaceAgentError);
+      expect(/** @type {any} */ (err).exitCode).toBe(2);
+    }
+
+    // (a) launchWorkspaceAgent forwards default "medium" when --effort is omitted (agy and pi)
+    const recipeOk = JSON.stringify({
+      userData: { containerId: "a".repeat(64) },
+      connection: { projectRoot: "/work/agent-tools" },
+    });
+    for (const [harness, model, expectedFlag] of [
+      ["antigravity", "gemini-helium", ["--effort", "medium"]],
+      ["pi", "opencode/glm-5.3", ["--thinking", "medium"]],
+    ]) {
+      let seenArgv = null;
+      await workspaceAgent.launchWorkspaceAgent(
+        { ticket: "JAM-453", repo: REPO, harness, model },
+        {
+          runRecipe: async (args) => ({ exitCode: 0, stdout: args[0] === "create" ? recipeOk : "{}" }),
+          runHarness: async (ctx) => { seenArgv = ctx.argv; return { exitCode: 0 }; },
+        },
+      );
+      expect(seenArgv).toEqual([
+        harness === "antigravity" ? "agy" : "pi",
+        "--model",
+        model,
+        ...expectedFlag,
+      ]);
+    }
+
+    // (b) sdlc worker start --effort none maps to Pi --thinking off in Docker exec argv
+    const wkHome = mkdtempSync(join(tmpdir(), "jam453-wk-"));
+    cleanups.push(wkHome);
+    const wkTask = join(wkHome, "task.txt");
+    writeFileSync(wkTask, "Verify thinking flag mapping.");
+    let capturedDockerArgs = null;
+    const wkRes = await runWorker(
+      ["start", "--repo", "JamesMillerBlog/blog", "--ticket", "JAM-453", "--task-file", wkTask, "--effort", "none"],
+      { cwd: REPO_ROOT, env: { HOME: wkHome }, json: true, stdout() {}, stderr() {} },
+      {
+        approveContract: async () => ({}),
+        recipe: async ([op]) =>
+          op === "create"
+            ? { exitCode: 0, errors: [], data: { userData: { containerId: "b".repeat(64), instanceId: "w" }, connection: { projectRoot: "/work/blog" } } }
+            : { exitCode: 0, errors: [], data: { removed: 1 } },
+        processRunner: async () => "",
+        streamRunner: async (args, log) => {
+          capturedDockerArgs = args;
+          await log('{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}\n');
+          return 0;
+        },
+      },
+    );
+    expect(wkRes.exitCode, JSON.stringify(wkRes)).toBe(0);
+    expect(capturedDockerArgs).toBeTruthy();
+    const thinkIdx = capturedDockerArgs.indexOf("--thinking");
+    expect(thinkIdx).toBeGreaterThan(-1);
+    expect(capturedDockerArgs[thinkIdx + 1]).toBe("off");
 
     // 3. bin/lib/start-agent.mjs refuses unvalidated config carrying effort above medium
     for (const bad of FORBIDDEN_EFFORTS) {
@@ -428,6 +504,7 @@ describe("REQ-ECAP-5: single shared effort policy across validator, launchers, a
     const saSrc = readFileSync(join(REPO_ROOT, "bin/lib/start-agent.mjs"), "utf8");
     const wkSrc = readFileSync(join(REPO_ROOT, "src/commands/worker.js"), "utf8");
     const doc = readFileSync(join(REPO_ROOT, "docs/config.md"), "utf8");
+    const launchDoc = readFileSync(join(REPO_ROOT, "docs/launch.md"), "utf8");
 
     expect(wsSrc).toContain("./sdlc-config.js");
     expect(wsSrc).toContain("assertAllowedEffort");
@@ -437,5 +514,8 @@ describe("REQ-ECAP-5: single shared effort policy across validator, launchers, a
 
     expect(doc).toMatch(/none.*minimal.*low.*medium/i);
     expect(doc).not.toMatch(/Allowed efforts.*high/i);
+    expect(launchDoc).not.toContain("--effort off");
+    expect(launchDoc).not.toMatch(/--thinking\s*\([^)]*high/i);
+    expect(launchDoc).toMatch(/none.*off/i);
   });
 });

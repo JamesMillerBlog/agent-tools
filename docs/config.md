@@ -93,9 +93,8 @@ Config cannot loosen any of the following rules:
      this requires a repo PR)
    - `pi` (container): `/^opencode\/[a-z0-9._-]+$/`
 7. **Allowed efforts**: `none`, `minimal`, `low`, `medium` (`medium` only for
-   `claude`). Values above `medium` (`high`, `xhigh`, `max`) and any model
-   variant name encoding a higher effort or thinking level are hard-rejected
-   across `host`, `container`, `roles`, and every launcher.
+   `claude`). Values above `medium` (`high`, `xhigh`, `max`) and high-effort
+   model variant names are hard-rejected.
 8. **No per-purpose overrides**: unknown override keys are refused.
 
 ## How to change models

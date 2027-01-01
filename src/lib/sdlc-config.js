@@ -10,7 +10,9 @@ export const ALLOWED_EFFORTS = Object.freeze([
   'low',
   'medium',
 ])
+
 export const FORBIDDEN_EFFORTS = Object.freeze(['high', 'xhigh', 'max'])
+
 export const ALLOWED_ROLES = Object.freeze([
   'planner',
   'builder',
@@ -20,8 +22,7 @@ export const ALLOWED_ROLES = Object.freeze([
   'fix-builder',
 ])
 
-const HIGH_EFFORT_MODEL_VARIANT_RE =
-  /(?:^|[\s._:/(-])(?:xhigh|high|max)(?:$|[\s._:/)-])/i
+const HIGH_EFFORT_MODEL_VARIANT_RE = /(?:^|[\s(_/-])(x?high|max)(?:$|[\s)_/-])/i
 
 export const HOST_MODEL_ALLOWLIST = Object.freeze({
   antigravity: /^gemini-[a-z0-9._-]+$/,
@@ -94,6 +95,34 @@ export class SdlcConfigError extends Error {
     super(message)
     this.name = 'SdlcConfigError'
     this.field = field
+  }
+}
+
+/**
+ * Enforce the repository-wide medium effort cap.
+ * @param {unknown} effort
+ * @param {string} [field='effort']
+ */
+export function assertAllowedEffort(effort, field = 'effort') {
+  if (typeof effort !== 'string' || !ALLOWED_EFFORTS.includes(effort)) {
+    throw new SdlcConfigError(
+      `Invalid config field ${field}: effort "${String(effort)}" is not allowed (allowed: ${ALLOWED_EFFORTS.join(', ')}; hard cap is medium)`,
+      field,
+    )
+  }
+}
+
+/**
+ * Reject model names that encode a high, xhigh, or max effort variant.
+ * @param {unknown} model
+ * @param {string} [field='model']
+ */
+export function assertNoHighEffortModelVariant(model, field = 'model') {
+  if (typeof model === 'string' && HIGH_EFFORT_MODEL_VARIANT_RE.test(model)) {
+    throw new SdlcConfigError(
+      `Invalid config field ${field}: high-effort model variant "${model}" is not allowed (hard cap is medium)`,
+      field,
+    )
   }
 }
 
@@ -185,34 +214,6 @@ function assertAllowedKeys(obj, allowedKeys, prefix) {
 }
 
 /**
- * Enforce the repository-wide hard cap of "medium" effort / thinking level.
- * @param {unknown} effort
- * @param {string} [field='effort']
- */
-export function assertAllowedEffort(effort, field = 'effort') {
-  if (typeof effort !== 'string' || !ALLOWED_EFFORTS.includes(effort)) {
-    throw new SdlcConfigError(
-      `Invalid config field ${field}: effort "${String(effort)}" is not allowed (allowed: ${ALLOWED_EFFORTS.join(', ')}; hard cap is medium)`,
-      field,
-    )
-  }
-}
-
-/**
- * Reject model variant names encoding an effort / thinking level above medium.
- * @param {unknown} model
- * @param {string} [field='model']
- */
-export function assertNoHighEffortModelVariant(model, field = 'model') {
-  if (typeof model === 'string' && HIGH_EFFORT_MODEL_VARIANT_RE.test(model)) {
-    throw new SdlcConfigError(
-      `Invalid config field ${field}: model "${model}" encodes an effort/thinking level above medium`,
-      field,
-    )
-  }
-}
-
-/**
  * Validate a single { agent, model, effort } placement entry.
  * @param {unknown} raw
  * @param {'host' | 'container'} placement
@@ -294,76 +295,6 @@ function validatePlacementEntry(raw, placement, fieldPrefix) {
   }
 
   return { agent: obj.agent, model: obj.model, effort: obj.effort }
-}
-
-/**
- * Validate a single optional roles.<role> entry.
- * @param {unknown} raw
- * @param {string} role
- */
-function validateRoleEntry(raw, role) {
-  const fieldPrefix = `roles.${role}`
-  if (!isPlainObject(raw)) {
-    throw new SdlcConfigError(
-      `Invalid config field ${fieldPrefix}: expected an object`,
-      fieldPrefix,
-    )
-  }
-  const obj = /** @type {Record<string, unknown>} */ (raw)
-  assertAllowedKeys(obj, ['agent', 'harness', 'model', 'effort'], fieldPrefix)
-
-  /** @type {Record<string, string>} */
-  const normalized = {}
-  if ('agent' in obj) {
-    const agentField = `${fieldPrefix}.agent`
-    if (typeof obj.agent !== 'string' || !ALLOWED_AGENTS.includes(obj.agent)) {
-      throw new SdlcConfigError(
-        `Invalid config field ${agentField}: must be one of ${ALLOWED_AGENTS.join(', ')}`,
-        agentField,
-      )
-    }
-    normalized.agent = obj.agent
-  }
-  if ('harness' in obj) {
-    const harnessField = `${fieldPrefix}.harness`
-    if (typeof obj.harness !== 'string' || !ALLOWED_AGENTS.includes(obj.harness)) {
-      throw new SdlcConfigError(
-        `Invalid config field ${harnessField}: must be one of ${ALLOWED_AGENTS.join(', ')}`,
-        harnessField,
-      )
-    }
-    normalized.harness = obj.harness
-  }
-  if ('model' in obj) {
-    const modelField = `${fieldPrefix}.model`
-    if (typeof obj.model !== 'string' || !obj.model.trim()) {
-      throw new SdlcConfigError(
-        `Invalid config field ${modelField}: must be a non-empty string`,
-        modelField,
-      )
-    }
-    if (/^opencode-go(\/|$)/i.test(obj.model)) {
-      throw new SdlcConfigError(
-        `Invalid config field ${modelField}: opencode-go models are forbidden`,
-        modelField,
-      )
-    }
-    assertNoHighEffortModelVariant(obj.model, modelField)
-    normalized.model = obj.model
-  }
-  if ('effort' in obj) {
-    const effortField = `${fieldPrefix}.effort`
-    assertAllowedEffort(obj.effort, effortField)
-    const chosenAgent = normalized.agent ?? normalized.harness
-    if (chosenAgent === 'claude' && obj.effort !== 'medium') {
-      throw new SdlcConfigError(
-        `Invalid config field ${effortField}: claude is restricted to effort "medium"`,
-        effortField,
-      )
-    }
-    normalized.effort = /** @type {string} */ (obj.effort)
-  }
-  return normalized
 }
 
 /**
@@ -493,12 +424,35 @@ export function validateSdlcConfig(raw) {
         'roles',
       )
     }
-    const rolesObj = /** @type {Record<string, unknown>} */ (obj.roles)
-    assertAllowedKeys(rolesObj, [...ALLOWED_ROLES], 'roles')
-    /** @type {Record<string, Record<string, string>>} */
+    const roles = /** @type {Record<string, unknown>} */ (obj.roles)
+    assertAllowedKeys(roles, [...ALLOWED_ROLES], 'roles')
+    /** @type {Record<string, { harness?: string, model?: string, effort?: string }>} */
     const normalizedRoles = {}
-    for (const [role, entry] of Object.entries(rolesObj)) {
-      normalizedRoles[role] = validateRoleEntry(entry, role)
+    for (const [role, entry] of Object.entries(roles)) {
+      const rolePrefix = `roles.${role}`
+      if (!isPlainObject(entry)) {
+        throw new SdlcConfigError(
+          `Invalid config field ${rolePrefix}: expected an object`,
+          rolePrefix,
+        )
+      }
+      const roleObj = /** @type {Record<string, unknown>} */ (entry)
+      assertAllowedKeys(roleObj, ['harness', 'agent', 'model', 'effort'], rolePrefix)
+      if ('model' in roleObj) {
+        if (typeof roleObj.model !== 'string' || !roleObj.model.trim()) {
+          throw new SdlcConfigError(
+            `Invalid config field ${rolePrefix}.model: must be a non-empty string`,
+            `${rolePrefix}.model`,
+          )
+        }
+        assertNoHighEffortModelVariant(roleObj.model, `${rolePrefix}.model`)
+      }
+      if ('effort' in roleObj) {
+        assertAllowedEffort(roleObj.effort, `${rolePrefix}.effort`)
+      }
+      normalizedRoles[role] = /** @type {{ harness?: string, model?: string, effort?: string }} */ ({
+        ...roleObj,
+      });
     }
     /** @type {any} */ (config).roles = normalizedRoles;
     /** @type {any} */ (sources).roles = 'file';

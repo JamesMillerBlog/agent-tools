@@ -93,31 +93,21 @@ export async function readHostModelState(path) {
 // host-model-state word ("codex" or "sonnet") when config file is absent.
 // Claude is allowlisted only as claude-sonnet-5-5 at medium effort.
 export function hostPlacement(hostState, config = DEFAULT_SDLC_CONFIG) {
-  let placement;
-  let fieldPrefix;
   if (hostState === undefined || hostState === null) {
     const resolved = resolveHostPlacement(config);
-    fieldPrefix =
-      resolved.source === "primary"
-        ? "host.workers"
-        : `host.${resolved.source}`;
-    placement = {
+    assertNoHighEffortModelVariant(resolved.model, "host.workers.model");
+    assertAllowedEffort(resolved.effort, "host.workers.effort");
+    return {
       agent: resolved.agent,
       model: resolved.model,
       effort: resolved.effort,
     };
-  } else if (hostState === "sonnet") {
-    fieldPrefix = "host.deprecated.sonnet";
-    placement = { ...DEPRECATED_HOST_MODEL_PLACEMENTS.sonnet };
-  } else if (hostState === "codex") {
-    fieldPrefix = "host.deprecated.codex";
-    placement = { ...DEPRECATED_HOST_MODEL_PLACEMENTS.codex };
-  } else {
-    throw new Error("Host model state must be codex or sonnet");
   }
-  assertNoHighEffortModelVariant(placement.model, `${fieldPrefix}.model`);
-  assertAllowedEffort(placement.effort, `${fieldPrefix}.effort`);
-  return placement;
+  if (hostState === "sonnet")
+    return { ...DEPRECATED_HOST_MODEL_PLACEMENTS.sonnet };
+  if (hostState === "codex")
+    return { ...DEPRECATED_HOST_MODEL_PLACEMENTS.codex };
+  throw new Error("Host model state must be codex or sonnet");
 }
 export const RETIRED_SDLC_COMPUTER_MESSAGE =
   "sdlc-computer is retired; use `node bin/workspace-agent.mjs --ticket <JAM-n> --repo <owner/repo> --harness <pi|antigravity>` with `--spec-file <path>` (or `--spec-stdin`) to pass the task (claude is unsupported until JAM-432; --target workspace is unavailable while WORKSPACE_RECIPE_ARGS is null)";

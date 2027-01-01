@@ -1,21 +1,28 @@
 // @ts-check
 import { randomBytes } from "node:crypto";
+import { lstat, readFile } from "node:fs/promises";
 import { repository } from "../commands/recipe.js";
 
 const TICKET_RE = /^[A-Z]+-\d+$/;
 const CONTAINER_ID_RE = /^[a-f0-9]{64}$/;
 const PROJECT_ROOT_RE = /^\/work\/[\w.-]+$/;
+const SPEC_PATH_RE = /^\/run\/sdlc\/[A-Za-z0-9._-]+$/;
+
+export const MAX_SPEC_BYTES = 262144;
+export const SPEC_CONTAINER_PATH = "/run/sdlc/task-spec.md";
 
 export const HARNESS_DEFAULTS = Object.freeze({
   pi: Object.freeze({
     bin: "pi",
     defaultModel: "opencode/glm-5.3",
     models: new Set(["opencode/glm-5.3"]),
+    specFlag: "--spec-file",
   }),
   antigravity: Object.freeze({
     bin: "agy",
     defaultModel: "gemini-helium",
     models: new Set(["gemini-neon", "gemini-helium"]),
+    specFlag: "--prompt-file",
   }),
 });
 
@@ -70,6 +77,9 @@ export function parseWorkspaceAgentArgs(argv) {
   let harness;
   /** @type {string | undefined} */
   let model;
+  /** @type {string | undefined} */
+  let specFile;
+  let specStdin = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -97,9 +107,25 @@ export function parseWorkspaceAgentArgs(argv) {
       case "--model":
         model = readValue();
         break;
+      case "--spec-file":
+        specFile = readValue();
+        break;
+      case "--spec-stdin":
+        if (eq !== -1) {
+          throw new WorkspaceAgentError("--spec-stdin does not accept a value", 2);
+        }
+        specStdin = true;
+        break;
       default:
         throw new WorkspaceAgentError(`Unknown or unsupported flag: ${flag}`, 2);
     }
+  }
+
+  if (specFile !== undefined && specStdin) {
+    throw new WorkspaceAgentError("Cannot combine --spec-file and --spec-stdin", 2);
+  }
+  if (specFile !== undefined && specFile.trim() === "") {
+    throw new WorkspaceAgentError("Invalid or empty --spec-file value", 2);
   }
 
   if (!ticket || !TICKET_RE.test(ticket)) {
@@ -132,7 +158,101 @@ export function parseWorkspaceAgentArgs(argv) {
     repo: normalizedRepo,
     harness: /** @type {keyof typeof HARNESS_DEFAULTS} */ (harness),
     model: resolvedModel,
+    specFile,
+    specStdin,
   };
+}
+
+/**
+ * @param {string | Buffer | Uint8Array} raw
+ * @returns {Buffer}
+ */
+export function validateTaskSpec(raw) {
+  /** @type {Buffer} */
+  let bytes;
+  if (typeof raw === "string") {
+    bytes = Buffer.from(raw, "utf8");
+  } else if (Buffer.isBuffer(raw)) {
+    bytes = raw;
+  } else if (raw instanceof Uint8Array) {
+    bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  } else {
+    throw new WorkspaceAgentError("Task spec must be a string or Buffer", 2);
+  }
+
+  if (bytes.length === 0 || bytes.toString("utf8").trim().length === 0) {
+    throw new WorkspaceAgentError("Task spec must not be empty or whitespace-only", 2);
+  }
+  if (bytes.length > MAX_SPEC_BYTES) {
+    throw new WorkspaceAgentError(
+      `Task spec exceeds maximum size of ${MAX_SPEC_BYTES} bytes`,
+      2,
+    );
+  }
+  if (bytes.includes(0x00)) {
+    throw new WorkspaceAgentError("Task spec must not contain NUL bytes", 2);
+  }
+  return bytes;
+}
+
+/**
+ * @param {{ specFile?: string, specStdin?: boolean }} opts
+ * @param {{
+ *   stdin?: AsyncIterable<Buffer | Uint8Array | string>,
+ *   lstatFn?: typeof lstat,
+ *   readFileFn?: typeof readFile,
+ * }} [deps={}]
+ * @returns {Promise<Buffer | null>}
+ */
+export async function readTaskSpec(opts, deps = {}) {
+  const { specFile, specStdin } = opts ?? {};
+  if (specFile !== undefined && specStdin) {
+    throw new WorkspaceAgentError("Cannot combine --spec-file and --spec-stdin", 2);
+  }
+
+  if (specFile !== undefined) {
+    if (typeof specFile !== "string" || specFile.trim() === "") {
+      throw new WorkspaceAgentError("Invalid or empty --spec-file value", 2);
+    }
+    const statFn = deps.lstatFn ?? lstat;
+    const readFn = deps.readFileFn ?? readFile;
+    const info = await statFn(specFile);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      throw new WorkspaceAgentError(
+        `--spec-file must be a regular file (not a symlink, directory, or device): ${specFile}`,
+        2,
+      );
+    }
+    if (info.size > MAX_SPEC_BYTES) {
+      throw new WorkspaceAgentError(
+        `Task spec exceeds maximum size of ${MAX_SPEC_BYTES} bytes`,
+        2,
+      );
+    }
+    const raw = await readFn(specFile);
+    return validateTaskSpec(raw);
+  }
+
+  if (specStdin) {
+    const stream = deps.stdin ?? process.stdin;
+    /** @type {Buffer[]} */
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of stream) {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
+      total += buf.length;
+      if (total > MAX_SPEC_BYTES) {
+        throw new WorkspaceAgentError(
+          `Task spec exceeds maximum size of ${MAX_SPEC_BYTES} bytes`,
+          2,
+        );
+      }
+      chunks.push(buf);
+    }
+    return validateTaskSpec(Buffer.concat(chunks, total));
+  }
+
+  return null;
 }
 
 /**
@@ -155,10 +275,10 @@ export function buildWorkspaceEnv({ ticket, repo, harness, model }, baseEnv = {}
 }
 
 /**
- * @param {{ harness: string, model: string }} opts
+ * @param {{ harness: string, model: string, specPath?: string }} opts
  * @returns {string[]}
  */
-export function harnessCommandFor({ harness, model }) {
+export function harnessCommandFor({ harness, model, specPath }) {
   const spec = resolveHarnessSpec(harness);
   if (!spec.models.has(model)) {
     throw new WorkspaceAgentError(
@@ -166,7 +286,24 @@ export function harnessCommandFor({ harness, model }) {
       2,
     );
   }
-  return [spec.bin, "--model", model];
+  const cmd = [spec.bin, "--model", model];
+  if (specPath !== undefined) {
+    if (typeof specPath !== "string" || !SPEC_PATH_RE.test(specPath)) {
+      throw new WorkspaceAgentError(
+        `Invalid specPath "${specPath}" (must match /run/sdlc/<name>)`,
+        2,
+      );
+    }
+    const basename = specPath.slice("/run/sdlc/".length);
+    if (basename === "." || basename === "..") {
+      throw new WorkspaceAgentError(
+        `Invalid specPath "${specPath}" (must match /run/sdlc/<name>)`,
+        2,
+      );
+    }
+    cmd.push(spec.specFlag, specPath);
+  }
+  return cmd;
 }
 
 /**
@@ -199,16 +336,22 @@ export function parseRecipeResult(stdout) {
 }
 
 /**
- * @param {{ ticket: string, repo: string, harness: string, model: string }} opts
+ * @param {{ ticket: string, repo: string, harness: string, model: string, spec?: Buffer | null }} opts
  * @param {{
  *   runRecipe: (args: string[], ctx: { env: Record<string, string> }) => Promise<{ exitCode: number, stdout: string }>,
+ *   deliverSpec?: (ctx: { containerId: string, projectRoot: string, specPath: string, bytes: Buffer, env: Record<string, string> }) => Promise<void>,
  *   runHarness: (ctx: { containerId: string, projectRoot: string, argv: string[], env: Record<string, string> }) => Promise<any>,
  *   env?: Record<string, string | undefined>,
  * }} deps
  */
-export async function launchWorkspaceAgent(opts, { runRecipe, runHarness, env = {} }) {
+export async function launchWorkspaceAgent(
+  opts,
+  { runRecipe, deliverSpec, runHarness, env = {} },
+) {
+  const specBytes = opts.spec != null ? validateTaskSpec(opts.spec) : null;
+  const specPath = specBytes ? SPEC_CONTAINER_PATH : undefined;
   const wsEnv = buildWorkspaceEnv(opts, env);
-  const argv = harnessCommandFor(opts);
+  const argv = harnessCommandFor({ harness: opts.harness, model: opts.model, specPath });
   let created = false;
   let destroyed = false;
   let hasPrimaryError = false;
@@ -223,6 +366,21 @@ export async function launchWorkspaceAgent(opts, { runRecipe, runHarness, env = 
       );
     }
     const { containerId, projectRoot } = parseRecipeResult(res.stdout);
+    if (specBytes) {
+      if (typeof deliverSpec !== "function") {
+        throw new WorkspaceAgentError(
+          "Spec delivery handler is required when a task spec is provided",
+          1,
+        );
+      }
+      await deliverSpec({
+        containerId,
+        projectRoot,
+        specPath: SPEC_CONTAINER_PATH,
+        bytes: specBytes,
+        env: wsEnv,
+      });
+    }
     return await runHarness({ containerId, projectRoot, argv, env: wsEnv });
   } catch (err) {
     hasPrimaryError = true;

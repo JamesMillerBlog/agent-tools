@@ -70,8 +70,10 @@ SDLC_GH_TOKEN="$(...)" node bin/planner-sign.mjs sign \
 
 - `--post` authenticates with `Authorization: Bearer <token>` using `SDLC_GH_TOKEN`.
 - `--ledger-issue <n>` is required with `--post` for any repository other than
-  `JamesMillerBlog/agent-tools` because the checkout's `rules/contract-grants.json` applies only to
-  `JamesMillerBlog/agent-tools` (for example, `--ledger-issue 150` for `JamesMillerBlog/blog`).
+  `JamesMillerBlog/agent-tools` because `rules/contract-grants.json` (read from the
+  `agent-tools` checkout containing `bin/planner-sign.mjs`, not the current working directory)
+  applies only to `JamesMillerBlog/agent-tools` (for example, `--ledger-issue 150` for
+  `JamesMillerBlog/blog`).
 - Missing `SDLC_GH_TOKEN` exits non-zero before making any request.
 - Errors and HTTP failures (such as 401 or 5xx) never echo `SDLC_GH_TOKEN` or private key material.
 

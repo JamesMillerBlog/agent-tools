@@ -2,7 +2,8 @@
 // @ts-check
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseContract } from "../src/lib/proof-contract.js";
 import {
   DEFAULT_KEY_ID,
@@ -13,6 +14,8 @@ import {
   resolveLedgerIssue,
   signPlanRecordFromKeychain,
 } from "../src/lib/planner-signer.js";
+
+const SCRIPT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
  * Default command runner for `/usr/bin/security` with optional stdin.
@@ -116,7 +119,6 @@ export async function runCli(argv, deps = {}) {
   const fetcher = deps.fetcher ?? globalThis.fetch;
   const stdout = deps.stdout ?? ((t) => process.stdout.write(t));
   const stderr = deps.stderr ?? ((t) => process.stderr.write(t));
-  const cwd = deps.cwd ?? process.cwd();
 
   const hostOpts = { platform, env, exists };
 
@@ -178,7 +180,7 @@ export async function runCli(argv, deps = {}) {
         typeof flags["ledger-issue"] === "string"
           ? Number(flags["ledger-issue"])
           : shouldPost
-            ? resolveLedgerIssue(cwd, repo)
+            ? resolveLedgerIssue(SCRIPT_REPO_ROOT, repo)
             : undefined;
       if (
         ledgerIssue !== undefined &&
@@ -200,7 +202,7 @@ export async function runCli(argv, deps = {}) {
         hash: parsed.hash,
         plannerTests,
         ttlSeconds,
-        now: now(),
+        now,
       });
 
       /** @type {Record<string, unknown>} */

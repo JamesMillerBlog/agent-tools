@@ -6,7 +6,8 @@ import {
   sign,
 } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ALLOWED_REPOS, MAX_GRANT_LIFETIME_MS } from "./grant.js";
 import {
   TICKET,
@@ -22,6 +23,7 @@ export const DEFAULT_TTL_SECONDS = 24 * 3600;
 export const MAX_TTL_SECONDS = Math.floor(MAX_GRANT_LIFETIME_MS / 1000);
 export const DEFAULT_LEDGER_ISSUE = 115;
 export const CHECKOUT_REPO = "JamesMillerBlog/agent-tools";
+const CHECKOUT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const SECURITY = "/usr/bin/security";
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -350,7 +352,7 @@ export function signPlanRecordWithPem(privatePem, input) {
  *   plannerTests: Array<{ path: string, sha256: string }>,
  *   keyId?: string,
  *   ttlSeconds?: number,
- *   now?: number,
+ *   now?: number | (() => number),
  *   service?: string,
  *   account?: string,
  *   platform?: string,
@@ -360,19 +362,21 @@ export function signPlanRecordWithPem(privatePem, input) {
  */
 export async function signPlanRecordFromKeychain(execute, opts) {
   const privatePem = await readPlannerPem(execute, opts);
-  return signPlanRecordWithPem(privatePem, opts);
+  const now = typeof opts.now === "function" ? opts.now() : opts.now;
+  return signPlanRecordWithPem(privatePem, { ...opts, now });
 }
 
 /**
  * Resolve the GitHub ledger issue number from `rules/contract-grants.json`.
- * Local checkout configuration applies only to `JamesMillerBlog/agent-tools`;
- * other repositories fail closed and require an explicit `--ledger-issue`.
+ * Configuration is read from the `agent-tools` checkout (not the caller's cwd)
+ * and applies only to `JamesMillerBlog/agent-tools`; other repositories fail
+ * closed and require an explicit `--ledger-issue`.
  * Defaults to `115` if the file is absent for the checkout repository.
  * @param {string} [repoRoot]
  * @param {string} [repo]
  */
 export function resolveLedgerIssue(
-  repoRoot = process.cwd(),
+  repoRoot = CHECKOUT_ROOT,
   repo = CHECKOUT_REPO,
 ) {
   if (repo !== CHECKOUT_REPO) {

@@ -232,7 +232,7 @@ describe("REQ-WLA-3: recipe invocation, container identity validation, in-contai
     expect(seenContainers[0]).toMatchObject({
       containerId: CONTAINER_ID,
       projectRoot: PROJECT_ROOT,
-      argv: ["agy", "--model", "gemini-helium"],
+      argv: ["agy", "--model", "gemini-helium", "--effort", "medium"],
     });
   });
 });

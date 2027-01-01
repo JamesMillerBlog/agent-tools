@@ -15,6 +15,12 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
+  ALLOWED_EFFORTS,
+  SdlcConfigError,
+  assertAllowedEffort,
+  assertNoHighEffortModelVariant,
+} from "../lib/sdlc-config.js";
+import {
   repository,
   run as recipe,
   runProcess,
@@ -96,13 +102,30 @@ function parse(args) {
   const model = values.model || "opencode/big-pickle";
   if (!/^opencode\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model))
     throw new WorkerError("Model must be opencode/<id>", 2);
-  if (
-    values.effort &&
-    !["off", "minimal", "low", "medium", "high", "xhigh"].includes(
-      values.effort,
-    )
-  )
-    throw new WorkerError("Invalid Pi effort", 2);
+  try {
+    assertNoHighEffortModelVariant(model, "model");
+  } catch (err) {
+    throw new WorkerError(
+      err instanceof SdlcConfigError ? err.message : "Invalid Pi model",
+      2,
+    );
+  }
+  if (values.effort !== undefined) {
+    if (!ALLOWED_EFFORTS.includes(values.effort)) {
+      throw new WorkerError(
+        `Invalid Pi effort "${values.effort}" (allowed: ${ALLOWED_EFFORTS.join(", ")}; hard cap is medium)`,
+        2,
+      );
+    }
+    try {
+      assertAllowedEffort(values.effort, "effort");
+    } catch (err) {
+      throw new WorkerError(
+        err instanceof SdlcConfigError ? err.message : "Invalid Pi effort",
+        2,
+      );
+    }
+  }
   if (values.notify && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(values.notify))
     throw new WorkerError("Invalid notification bot", 2);
   if (
@@ -425,7 +448,8 @@ async function start(options, context, dependencies) {
       testCommand ? "sdlc-test-command" : "sdlc-pi",
       ...(testCommand ? [testCommand] : ["--model", options.model]),
     ];
-    if (options.effort) args.push("--thinking", options.effort);
+    if (options.effort)
+      args.push("--thinking", options.effort === "none" ? "off" : options.effort);
     let pending = "",
       assistant = false,
       providerError = false;

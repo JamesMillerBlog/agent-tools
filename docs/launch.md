@@ -73,7 +73,7 @@ see [recipe.md](recipe.md) and [worker-token.md](worker-token.md).
 
 ```sh
 sdlc worker start --repo JamesMillerBlog/blog --task-file /tmp/task.md \
-  --model opencode/big-pickle --effort off --notify patricia
+  --model opencode/big-pickle --effort none --notify patricia
 sdlc worker stop worker-<id>
 ```
 
@@ -85,7 +85,7 @@ worker ID, container ID, log/result paths, model, ISO timestamps and exit code.
 there; private worker state remains under `~/.sdlc/workers/` for stop.
 
 `--model` defaults to `opencode/big-pickle`; only `opencode/<id>` is accepted.
-`--effort` maps to Pi `--thinking` (off, minimal, low, medium, high, xhigh).
+`--effort` accepts `none`, `minimal`, `low`, or `medium` (capped at `medium`; `high`, `xhigh`, and `max` are rejected) and maps `none` to Pi `--thinking off`.
 Unknown/duplicate flags and missing/empty task files fail before provisioning.
 Tasks must fit within 512 KiB and travel only through Docker stdin to private
 `/run/sdlc/worker-task` tmpfs, never host mounts or command-line prompt text.

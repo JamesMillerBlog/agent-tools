@@ -124,6 +124,12 @@ describe("round-4 review fixes", () => {
               credentials: { get: credsGet },
               fetch: async (url) => {
                 const u = String(url);
+                if (u.includes("/pulls/98/files")) return jsonRes([]);
+                if (u.includes("/contents/.sdlc/protected-paths"))
+                  return jsonRes({
+                    encoding: "base64",
+                    content: Buffer.from(".github/workflows/**\n.sdlc/**\n").toString("base64"),
+                  });
                 if (u.includes("/pulls/98")) return jsonRes(st.pull);
                 if (u.includes(`/commits/${HEAD}/check-runs`)) return jsonRes(st.checkRuns);
                 if (u.includes(`/commits/${HEAD}`))

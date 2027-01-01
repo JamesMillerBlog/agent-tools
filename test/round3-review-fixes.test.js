@@ -242,6 +242,12 @@ describe("round-3 review fixes", () => {
         const urls = [];
         const { app, doc } = makeApp(async (url) => {
           urls.push(String(url));
+          if (String(url).includes("/pulls/98/files")) return jsonRes([]);
+          if (String(url).includes("/contents/.sdlc/protected-paths"))
+            return jsonRes({
+              encoding: "base64",
+              content: Buffer.from(".github/workflows/**\n.sdlc/**\n").toString("base64"),
+            });
           if (String(url).includes("/pulls/98")) return jsonRes(pull);
           if (String(url).includes(`/commits/${HEAD}/check-runs`)) return jsonRes(checkRuns);
           if (String(url).includes(`/commits/${HEAD}`))

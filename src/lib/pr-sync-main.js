@@ -1,6 +1,8 @@
 // @ts-check
-import { readFile } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { ALLOWED_REPOS } from "./grant.js";
 import { failure, success } from "./json.js";
 import { parseContract } from "./proof-contract.js";
@@ -10,6 +12,7 @@ import {
   resolveTrustedTicket,
 } from "./contract-binding.js";
 import { machineAttachment, verifyRecord } from "./proof-record.js";
+import { safeSourcePath } from "./proof-layout.js";
 import { loadAnchor } from "./attest.js";
 
 export const BOT_NAME = "agent-sdlc-tools[bot]";
@@ -36,13 +39,99 @@ async function isUpToDate(runGit, baseRef, ctx) {
 }
 
 /**
- * Default in-process proof runner invoking `src/commands/proof.js`.
- * @param {{req:any, head:string, repo:string, ticket:string, contractHash:string, ctx:import('../cli.js').CommandContext}} args
+ * Build a deterministic temp-file path for tracking interrupted sync-main publication.
+ * @param {string} repoName
+ * @param {number} prNumber
  */
-async function defaultRunProof({ req, head, ctx }) {
+function pendingStatePath(repoName, prNumber) {
+  const key = createHash("sha256").update(`${repoName}#${prNumber}`).digest("hex");
+  return join(tmpdir(), "sdlc-sync-main-pending", `${key}.json`);
+}
+
+/** @param {string} filePath */
+async function readPendingState(filePath) {
+  try {
+    return JSON.parse(await readFile(filePath, "utf8"));
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") return null;
+    return null;
+  }
+}
+
+/** @param {string} filePath @param {any} state */
+async function writePendingState(filePath, state) {
+  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
+  await writeFile(filePath, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
+}
+
+/** @param {string} filePath */
+async function clearPendingState(filePath) {
+  try {
+    await rm(filePath, { force: true });
+  } catch {
+    /* best effort */
+  }
+}
+
+/**
+ * Resolve valid repo-relative `--source` references (`path#Lstart-Lend`) for `defaultRunProof`.
+ * Checks `req.check` arguments first, then planner tests, literal `allowed-files`, and `contractPath`.
+ * @param {{ req: any, contract?: any, contractPath?: string, cwd: string }} args
+ * @returns {Promise<string[]>}
+ */
+async function resolveProofSources({ req, contract, contractPath, cwd }) {
+  /** @type {string[]} */
+  const candidates = [];
+  const addCandidate = (/** @type {unknown} */ raw) => {
+    if (typeof raw !== "string") return;
+    const normalized = raw.replace(/^\.\//, "");
+    if (!normalized || normalized.startsWith("-") || !safeSourcePath(normalized)) return;
+    if (!candidates.includes(normalized)) candidates.push(normalized);
+  };
+
+  if (Array.isArray(req?.check)) {
+    for (const arg of req.check) addCandidate(arg);
+  }
+  if (Array.isArray(contract?.plannerTests)) {
+    for (const pt of contract.plannerTests) addCandidate(pt?.path);
+  }
+  if (Array.isArray(contract?.["allowed-files"])) {
+    for (const glob of contract["allowed-files"]) {
+      if (typeof glob === "string" && !/[*?[\]{}]/.test(glob)) addCandidate(glob);
+    }
+  }
+  if (typeof contractPath === "string" && contractPath) {
+    const rel = relative(cwd, resolve(cwd, contractPath)).replace(/\\/g, "/");
+    if (rel && !rel.startsWith("..")) addCandidate(rel);
+  }
+
+  /** @type {string[]} */
+  const sources = [];
+  for (const rel of candidates) {
+    if (sources.length >= 8) break;
+    try {
+      const content = await readFile(resolve(cwd, rel), "utf8");
+      if (content.length > 0) sources.push(`${rel}#L1-L1`);
+    } catch {
+      /* not a readable file in cwd */
+    }
+  }
+  return sources;
+}
+
+/**
+ * Default in-process proof runner invoking `src/commands/proof.js`.
+ * @param {{req:any, head:string, repo:string, ticket:string, contractHash:string, contract?:any, contractPath?:string, ctx:import('../cli.js').CommandContext}} args
+ */
+async function defaultRunProof({ req, head, contract, contractPath, ctx }) {
   const { run: proofRun } = await import("../commands/proof.js");
   const argv = Array.isArray(req?.check) ? req.check : [];
   if (!argv.length) return { ok: false, message: `Requirement ${req?.id ?? "unknown"} has no check argv` };
+  const sources = await resolveProofSources({ req, contract, contractPath, cwd: ctx.cwd });
+  if (!sources.length) {
+    return { ok: false, message: `Cannot determine valid --source reference for ${req?.id ?? "unknown"}` };
+  }
+  const sourceArgs = sources.flatMap((spec) => ["--source", spec]);
   const res = await proofRun(
     [
       "run",
@@ -51,6 +140,7 @@ async function defaultRunProof({ req, head, ctx }) {
       "--evidence", `Synced head ${head.slice(0, 7)}`,
       "--why", "Re-ran contract requirement check after merging origin/main",
       "--not-covered", "External network checks outside contract command",
+      ...sourceArgs,
       "--", ...argv,
     ],
     ctx,
@@ -82,7 +172,7 @@ async function defaultRunProof({ req, head, ctx }) {
  *   validateTicketConventions: Function,
  *   attestationBlock: (repo:string, head:string, read:any)=>Promise<string>,
  *   buildAttestation?: (repo:string, head:string)=>Promise<string|null>,
- *   runProof?: (args:{req:any, head:string, repo:string, ticket:string, contractHash:string, ctx:import('../cli.js').CommandContext})=>Promise<{ok:boolean, path?:string|null, message?:string}>,
+ *   runProof?: (args:{req:any, head:string, repo:string, ticket:string, contractHash:string, contract?:any, contractPath?:string, ctx:import('../cli.js').CommandContext})=>Promise<{ok:boolean, path?:string|null, message?:string}>,
  *   now?: ()=>number,
  * }} deps
  */
@@ -212,10 +302,170 @@ export async function runSyncMain({
     );
   }
 
+  // Refuse to reset if the working tree has tracked edits or the local branch has unpublished commits.
+  const dirtyStatus = (await runGit(["status", "--porcelain", "--untracked-files=no"], ctx)).trim();
+  if (dirtyStatus) {
+    return failure(
+      `Refusing to reset branch '${branch}': working tree has uncommitted tracked changes. Commit, stash, or discard your changes (git status) and re-run sdlc pr sync-main.`,
+      1,
+      { number: options.number, status: "DIRTY_WORKTREE", prevHead: expectedHead },
+    );
+  }
+  let localBranchHead = "";
+  try {
+    localBranchHead = (
+      await runGit(["for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`], ctx)
+    ).trim();
+  } catch {
+    localBranchHead = "";
+  }
+  if (HEX40.test(localBranchHead) && localBranchHead !== expectedHead) {
+    let localIsPublished = false;
+    try {
+      await runGit(["merge-base", "--is-ancestor", localBranchHead, expectedHead], ctx);
+      localIsPublished = true;
+    } catch {
+      localIsPublished = false;
+    }
+    if (!localIsPublished) {
+      return failure(
+        `Refusing to reset local branch '${branch}' from ${localBranchHead.slice(0, 7)} to ${expectedHead.slice(0, 7)}: local branch has unpublished commits. Push, rebase, or save them (git branch backup/${ticket} ${branch}) and re-run sdlc pr sync-main.`,
+        1,
+        { number: options.number, status: "LOCAL_AHEAD", prevHead: expectedHead },
+      );
+    }
+  }
+
   await runGit(["checkout", "-B", branch, expectedHead], ctx);
 
-  // Idempotent no-op when origin/<baseRef> is already an ancestor of HEAD.
+  const reqs = parsed.contract.requirements ?? [];
+  const reqIds = reqs.map((r) => r.id);
+  const statePath = pendingStatePath(repo.repo, options.number);
+
+  /**
+   * Publish proofs and update the PR body/attestation for a pushed head.
+   * Persists links before PATCH so retries after a PATCH failure do not re-upload proofs.
+   * @param {{ newHead: string, prevHead: string, newMsg: string, proofs: {name:string, content:Buffer, record?:any}[], existingLinks?: string[] | null, attemptCount?: number, resumed?: boolean }} pub
+   */
+  async function publishPushedHead({ newHead, prevHead, newMsg, proofs, existingLinks = null, attemptCount = 1, resumed = false }) {
+    const attestation = await getAttestation(repo.repo, newHead);
+    if (!attestation) {
+      return failure(
+        "No container attestation key or certificate; run inside an sdlc recipe container",
+        1,
+        { number: options.number, prevHead, head: newHead },
+      );
+    }
+    let links = existingLinks;
+    if (!Array.isArray(links)) {
+      links = await uploadProofs(api, repo.repo, options.number, proofs);
+      await writePendingState(statePath, {
+        repo: repo.repo,
+        number: options.number,
+        head: newHead,
+        prevHead,
+        branch,
+        ticket,
+        commitMsg: newMsg,
+        proofs: proofs.map((p) => ({
+          name: p.name,
+          contentBase64: p.content.toString("base64"),
+          ...(p.record ? { record: p.record } : {}),
+        })),
+        links,
+      });
+    }
+    const records = proofs.flatMap((proof, index) =>
+      proof.record
+        ? [{ ...proof.record, url: links[index], signatureVerified: true }]
+        : [],
+    );
+    const filled = renderBody(
+      typeof pr.body === "string" ? pr.body : "",
+      ticket,
+      reqIds,
+      links,
+      attestation,
+      {},
+      records.length ? { records } : {},
+    );
+    const verdict = checkBody(filled);
+    if (!verdict.ok) {
+      return failure(`PR body would fail the gate: ${verdict.problems.join("; ")}`, 1, {
+        number: options.number,
+        prevHead,
+        head: newHead,
+      });
+    }
+    const ticketCheck = resolveTrustedTicket(
+      { body: filled, head: { ref: branch } },
+      { headCommitMessage: newMsg },
+    );
+    if (!ticketCheck.ok) {
+      return failure(ticketCheck.reason, 1, {
+        number: options.number,
+        prevHead,
+        head: newHead,
+      });
+    }
+    await privacy(ctx, { body: filled });
+    await api.request("PATCH", `/repos/${repo.repo}/pulls/${options.number}`, {
+      body: filled,
+    });
+    await clearPendingState(statePath);
+
+    return success({
+      number: options.number,
+      status: "UPDATED",
+      updated: true,
+      prevHead,
+      head: newHead,
+      attested: true,
+      proofs: links,
+      ...(resumed ? { resumed: true } : { attempts: attemptCount }),
+    });
+  }
+
+  // Idempotent no-op when origin/<baseRef> is already an ancestor of HEAD,
+  // unless an earlier sync pushed this head and failed before completing publication.
   if (await isUpToDate(runGit, baseRef, ctx)) {
+    const pending = await readPendingState(statePath);
+    if (
+      pending &&
+      pending.repo === repo.repo &&
+      pending.number === options.number &&
+      pending.head === expectedHead &&
+      Array.isArray(pending.proofs)
+    ) {
+      if (options.dryRun) {
+        return success({
+          number: options.number,
+          status: "DRY_RUN",
+          updated: false,
+          prevHead: pending.prevHead ?? expectedHead,
+          head: expectedHead,
+          attested: false,
+          resumed: true,
+        });
+      }
+      const savedProofs = pending.proofs.map((/** @type {any} */ p) => ({
+        name: String(p.name),
+        content: Buffer.from(String(p.contentBase64 ?? ""), "base64"),
+        ...(p.record ? { record: p.record } : {}),
+      }));
+      const savedMsg =
+        typeof pending.commitMsg === "string"
+          ? pending.commitMsg
+          : await runGit(["log", "-1", "--format=%B"], ctx);
+      return publishPushedHead({
+        newHead: expectedHead,
+        prevHead: typeof pending.prevHead === "string" ? pending.prevHead : expectedHead,
+        newMsg: savedMsg,
+        proofs: savedProofs,
+        existingLinks: Array.isArray(pending.links) ? pending.links : null,
+        resumed: true,
+      });
+    }
     return success({
       number: options.number,
       status: "UP_TO_DATE",
@@ -225,9 +475,6 @@ export async function runSyncMain({
       attested: false,
     });
   }
-
-  const reqs = parsed.contract.requirements ?? [];
-  const reqIds = reqs.map((r) => r.id);
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0) {
@@ -274,6 +521,8 @@ export async function runSyncMain({
         repo: repo.repo,
         ticket,
         contractHash: parsed.hash,
+        contract: parsed.contract,
+        contractPath: options.contract,
         ctx,
       });
       if (!pRes?.ok) {
@@ -356,10 +605,28 @@ export async function runSyncMain({
     );
     await privacy(ctx, { body: previewBody, proofs, revs: [`origin/${baseRef}..HEAD`] });
 
+    // Persist pending publication state before pushing so retries can resume if upload/PATCH fails.
+    await writePendingState(statePath, {
+      repo: repo.repo,
+      number: options.number,
+      head: newHead,
+      prevHead: expectedHead,
+      branch,
+      ticket,
+      commitMsg: newMsg,
+      proofs: proofs.map((p) => ({
+        name: p.name,
+        contentBase64: p.content.toString("base64"),
+        ...(p.record ? { record: p.record } : {}),
+      })),
+      links: null,
+    });
+
     // Non-force fast-forward push only.
     try {
       await runGit(["push", "--", "origin", `HEAD:refs/heads/${branch}`], ctx);
     } catch {
+      await clearPendingState(statePath);
       return failure(
         "Push rejected (non-fast-forward concurrent update); aborting without force-push",
         1,
@@ -367,54 +634,12 @@ export async function runSyncMain({
       );
     }
 
-    const links = await uploadProofs(api, repo.repo, options.number, proofs);
-    const records = proofs.flatMap((proof, index) =>
-      proof.record
-        ? [{ ...proof.record, url: links[index], signatureVerified: true }]
-        : [],
-    );
-    const filled = renderBody(
-      typeof pr.body === "string" ? pr.body : "",
-      ticket,
-      reqIds,
-      links,
-      attestation,
-      {},
-      records.length ? { records } : {},
-    );
-    const verdict = checkBody(filled);
-    if (!verdict.ok) {
-      return failure(`PR body would fail the gate: ${verdict.problems.join("; ")}`, 1, {
-        number: options.number,
-        prevHead: expectedHead,
-        head: newHead,
-      });
-    }
-    const ticketCheck = resolveTrustedTicket(
-      { body: filled, head: { ref: branch } },
-      { headCommitMessage: newMsg },
-    );
-    if (!ticketCheck.ok) {
-      return failure(ticketCheck.reason, 1, {
-        number: options.number,
-        prevHead: expectedHead,
-        head: newHead,
-      });
-    }
-    await privacy(ctx, { body: filled });
-    await api.request("PATCH", `/repos/${repo.repo}/pulls/${options.number}`, {
-      body: filled,
-    });
-
-    return success({
-      number: options.number,
-      status: "UPDATED",
-      updated: true,
+    return publishPushedHead({
+      newHead,
       prevHead: expectedHead,
-      head: newHead,
-      attested: true,
-      proofs: links,
-      attempts: attempt + 1,
+      newMsg,
+      proofs,
+      attemptCount: attempt + 1,
     });
   }
 

@@ -215,3 +215,231 @@ esac
     expect(readFileSync(log, 'utf8')).toMatch(/pr merge 7 -R JamesMillerBlog\/agent-tools --squash --match-head-commit a{40}/);
   });
 });
+
+describe('pr-sync-main regression fixes', () => {
+  const TICKET = 'JAM-459';
+  const BRANCH = 'sdlc/JAM-459/sync-main-fixes';
+  const H2 = 'b'.repeat(40);
+
+  function writeTestContract(dir, checkArgv = ['node', '-e', 'process.exit(0)']) {
+    const file = join(dir, 'contract.md');
+    const contract = {
+      v: 1,
+      'allowed-files': ['README.md'],
+      requirements: [
+        {
+          id: 'REQ-FIX-1',
+          claim: 'Regression check',
+          check: checkArgv,
+        },
+      ],
+    };
+    writeFileSync(
+      file,
+      `Contract for ${TICKET}.\n\n## Proof contract\n\n\`\`\`json\n${JSON.stringify(contract, null, 2)}\n\`\`\`\n`,
+    );
+    return file;
+  }
+
+  function makeSyncDeps({ dir, contractPath, git, prBody = BODY, apiRequest, uploadProofs, runProof }) {
+    const defaultApi = async (method, path, body) => {
+      if (method === 'GET' && path.includes('/pulls/')) {
+        return {
+          state: 'open',
+          draft: false,
+          body: prBody,
+          head: { sha: H1, ref: BRANCH, repo: { full_name: REPO } },
+          base: { ref: 'main', repo: { full_name: REPO } },
+        };
+      }
+      if (method === 'PATCH') return { ok: true, body };
+      throw new Error(`unexpected ${method} ${path}`);
+    };
+    return {
+      api: { request: apiRequest ?? defaultApi },
+      repo: { owner: 'JamesMillerBlog', name: 'agent-tools', repo: REPO },
+      options: { number: 901, contract: contractPath, base: 'main', lease: '', maxRetries: 1, dryRun: false },
+      ctx: { cwd: dir, env: {}, json: true, stdout: () => {}, stderr: () => {} },
+      runGit: git,
+      readAttest: async () => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      privacy: async () => {},
+      renderBody: (tpl, _t, _r, links, attest) => `${tpl}\n${attest}\n${links.join('\n')}`,
+      uploadProofs: uploadProofs ?? (async () => []),
+      validateTicketConventions: () => ({ ok: true }),
+      attestationBlock: async () => '',
+      buildAttestation: async (_r, h) => `<!-- sdlc:attestation repo=${REPO} head=${h} -->`,
+      ...(runProof ? { runProof } : {}),
+    };
+  }
+
+  it('defaultRunProof supplies --source to src/commands/proof.js without failing parseRun', async () => {
+    const { runSyncMain } = await import('../src/lib/pr-sync-main.js');
+    const dir = mkdtempSync(join(tmpdir(), 'sync-src-'));
+    writeFileSync(join(dir, 'README.md'), 'hello\nworld\n');
+    const contractPath = writeTestContract(dir, ['node', 'README.md']);
+    let localHead = H1;
+    let lastFetch = '';
+    const git = async (args) => {
+      if (args[0] === 'fetch') { lastFetch = args.at(-1); return ''; }
+      if (args[0] === 'rev-parse') {
+        if (args.at(-1) === 'FETCH_HEAD') return lastFetch === BRANCH ? H1 : 'c'.repeat(40);
+        return localHead;
+      }
+      if (args[0] === 'status') return '';
+      if (args[0] === 'for-each-ref') return '';
+      if (args[0] === 'merge-base') throw new Error('not ancestor');
+      if (args.includes('merge')) { localHead = H2; return ''; }
+      if (args[0] === 'log') return `Merge main into ${BRANCH}\n\nTicket: ${TICKET}\n`;
+      return '';
+    };
+    const res = await runSyncMain(makeSyncDeps({ dir, contractPath, git }));
+    expect(res.exitCode).toBe(1);
+    expect(res.data?.status).toBe('PROOF_FAILED');
+    expect(res.errors.join(' ')).not.toMatch(/--source is required/);
+  });
+
+  it('refuses dirty working tree and unpublished local branch commits before resetting', async () => {
+    const { runSyncMain } = await import('../src/lib/pr-sync-main.js');
+    const dir = mkdtempSync(join(tmpdir(), 'sync-dirty-'));
+    const remoteDir = join(dir, 'remote.git');
+    const workDir = join(dir, 'work');
+    const runRealGit = (args, cwd) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout;
+    };
+    runRealGit(['init', '--bare', '-b', 'main', remoteDir], dir);
+    runRealGit(['clone', remoteDir, workDir], dir);
+    runRealGit(['config', 'user.name', 'Test'], workDir);
+    runRealGit(['config', 'user.email', 'test@example.com'], workDir);
+    writeFileSync(join(workDir, 'README.md'), 'base\n');
+    runRealGit(['add', 'README.md'], workDir);
+    runRealGit(['commit', '-m', 'base'], workDir);
+    runRealGit(['push', 'origin', 'main'], workDir);
+    runRealGit(['checkout', '-b', BRANCH], workDir);
+    writeFileSync(join(workDir, 'feature.txt'), 'v1\n');
+    runRealGit(['add', 'feature.txt'], workDir);
+    runRealGit(['commit', '-m', `feat\n\nTicket: ${TICKET}`], workDir);
+    const remotePrHead = runRealGit(['rev-parse', 'HEAD'], workDir).trim();
+    runRealGit(['push', 'origin', BRANCH], workDir);
+
+    const contractPath = writeTestContract(dir);
+    const realGit = async (args, ctx) => runRealGit(args, ctx.cwd);
+    const api = async (method, path) => {
+      if (method === 'GET' && path.includes('/pulls/')) {
+        return {
+          state: 'open',
+          draft: false,
+          body: BODY,
+          head: { sha: remotePrHead, ref: BRANCH, repo: { full_name: REPO } },
+          base: { ref: 'main', repo: { full_name: REPO } },
+        };
+      }
+      return { ok: true };
+    };
+
+    // Dirty tracked file must be refused and preserved
+    writeFileSync(join(workDir, 'README.md'), 'uncommitted edit\n');
+    const dirtyRes = await runSyncMain(makeSyncDeps({ dir: workDir, contractPath, git: realGit, apiRequest: api }));
+    expect(dirtyRes.exitCode).toBe(1);
+    expect(dirtyRes.data?.status).toBe('DIRTY_WORKTREE');
+    expect(dirtyRes.errors.join(' ')).toMatch(/uncommitted tracked changes/i);
+    expect(readFileSync(join(workDir, 'README.md'), 'utf8')).toBe('uncommitted edit\n');
+
+    // Commit the change locally (unpublished ahead commit) -> must be refused and preserved
+    runRealGit(['add', 'README.md'], workDir);
+    runRealGit(['commit', '-m', 'local unpublished'], workDir);
+    const localAheadSha = runRealGit(['rev-parse', 'HEAD'], workDir).trim();
+    const aheadRes = await runSyncMain(makeSyncDeps({ dir: workDir, contractPath, git: realGit, apiRequest: api }));
+    expect(aheadRes.exitCode).toBe(1);
+    expect(aheadRes.data?.status).toBe('LOCAL_AHEAD');
+    expect(aheadRes.errors.join(' ')).toMatch(/unpublished commits/i);
+    expect(runRealGit(['rev-parse', 'HEAD'], workDir).trim()).toBe(localAheadSha);
+  });
+
+  it('resumes interrupted proof upload and PATCH before returning UP_TO_DATE', async () => {
+    const { runSyncMain } = await import('../src/lib/pr-sync-main.js');
+    const dir = mkdtempSync(join(tmpdir(), 'sync-resume-'));
+    const contractPath = writeTestContract(dir);
+    let remoteHead = H1;
+    let uploadAttempts = 0;
+    let patchAttempts = 0;
+    let lastFetch = '';
+    const git = async (args) => {
+      if (args[0] === 'fetch') { lastFetch = args.at(-1); return ''; }
+      if (args[0] === 'rev-parse') {
+        if (args.at(-1) === 'FETCH_HEAD') return lastFetch === BRANCH ? remoteHead : 'c'.repeat(40);
+        return remoteHead;
+      }
+      if (args[0] === 'status') return '';
+      if (args[0] === 'for-each-ref') return '';
+      if (args[0] === 'merge-base') {
+        if (remoteHead === H1) throw new Error('not ancestor');
+        return '';
+      }
+      if (args.includes('merge')) { remoteHead = H2; return ''; }
+      if (args[0] === 'push') return '';
+      if (args[0] === 'log') return `Merge main into ${BRANCH}\n\nTicket: ${TICKET}\n`;
+      return '';
+    };
+    const prNumber = 999881;
+    const validPrBody =
+      `## Summary\nSyncs PR branch with main for ${TICKET}.\n\n` +
+      `## Verification\nRan npx vitest run test/merge-pr.test.js; exited 0.\n\n` +
+      `## Risks\nBounded retry and non-force push only.\n\nTicket: [${TICKET}]\n`;
+    const apiRequest = async (method, path) => {
+      if (method === 'GET' && path.includes('/pulls/')) {
+        return {
+          state: 'open',
+          draft: false,
+          body: validPrBody,
+          head: { sha: remoteHead, ref: BRANCH, repo: { full_name: REPO } },
+          base: { ref: 'main', repo: { full_name: REPO } },
+        };
+      }
+      if (method === 'PATCH') {
+        patchAttempts++;
+        if (patchAttempts === 1) throw new Error('transient patch failure');
+        return { ok: true };
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    };
+    const uploadProofs = async () => {
+      uploadAttempts++;
+      if (uploadAttempts === 1) throw new Error('transient upload failure');
+      return ['https://example.invalid/proof-1.txt'];
+    };
+    const makeOpts = () => ({
+      ...makeSyncDeps({ dir, contractPath, git, prBody: validPrBody, apiRequest, uploadProofs, runProof: async () => ({ ok: true, path: null }) }),
+      options: { number: prNumber, contract: contractPath, base: 'main', lease: '', maxRetries: 1, dryRun: false },
+    });
+
+    // 1. Push succeeds, uploadProofs fails
+    await expect(runSyncMain(makeOpts())).rejects.toThrow('transient upload failure');
+    expect(remoteHead).toBe(H2);
+    expect(uploadAttempts).toBe(1);
+    expect(patchAttempts).toBe(0);
+
+    // 2. Retry resumes uploadProofs (succeeds), PATCH fails once (links persisted)
+    await expect(runSyncMain(makeOpts())).rejects.toThrow('transient patch failure');
+    expect(uploadAttempts).toBe(2);
+    expect(patchAttempts).toBe(1);
+
+    // 3. Retry skips re-upload and completes PATCH
+    const resumed = await runSyncMain(makeOpts());
+    expect(resumed.exitCode).toBe(0);
+    expect(resumed.data?.status).toBe('UPDATED');
+    expect(resumed.data?.resumed).toBe(true);
+    expect(uploadAttempts).toBe(2);
+    expect(patchAttempts).toBe(2);
+
+    // 4. Subsequent run with no pending state returns UP_TO_DATE
+    const noop = await runSyncMain(makeOpts());
+    expect(noop.exitCode).toBe(0);
+    expect(noop.data?.status).toBe('UP_TO_DATE');
+    expect(uploadAttempts).toBe(2);
+    expect(patchAttempts).toBe(2);
+  });
+});

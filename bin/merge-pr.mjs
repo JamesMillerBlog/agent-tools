@@ -511,7 +511,8 @@ export async function checkBranchUpToDate({ gh, repo, pr, head }) {
   if (pr?.mergeStateStatus === 'BEHIND') {
     return { ok: false, why: `branch is behind ${baseRef}; run sdlc pr sync-main ${prNumber} and re-request a grant` };
   }
-  const r = await gh(['api', `repos/${repo}/compare/${baseRef}...${head}`]);
+  const encodedBaseRef = encodeURIComponent(baseRef);
+  const r = await gh(['api', `repos/${repo}/compare/${encodedBaseRef}...${head}`]);
   if (r.code !== 0) {
     return { ok: false, why: `cannot read compare ${baseRef}...${String(head).slice(0, 7)} to verify branch is up to date; run sdlc pr sync-main ${prNumber} if behind` };
   }

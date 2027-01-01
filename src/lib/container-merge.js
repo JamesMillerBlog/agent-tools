@@ -23,7 +23,6 @@ const ALLOWED_REST_PATTERNS = [
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/rules\/branches\/main$/,
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/check-runs\/[1-9]\d*\/annotations$/,
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pulls\/[1-9]\d*\/files$/,
-  /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/compare\/[A-Za-z0-9_.-]+\.\.\.[0-9a-f]{40}$/i,
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/rulesets\/rule-suites$/,
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/rulesets\/rule-suites\/[1-9]\d*$/,
 ];
@@ -118,6 +117,11 @@ export function isAllowedReadEndpoint(endpoint) {
   const pathname = qIdx === -1 ? endpoint : endpoint.slice(0, qIdx);
   if (pathname.includes('//')) return false;
   if (pathname.split('/').some(seg => seg === '..' || seg === '.' || /%2e/i.test(seg))) return false;
+  const cmpMatch = /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/compare\/([^/]+)\.\.\.[0-9a-f]{40}$/i.exec(pathname);
+  if (cmpMatch) {
+    const parts = cmpMatch[1].split(/%2F/i);
+    return parts.every(p => p.length > 0 && p !== '.' && p !== '..' && !p.includes('..') && /^[A-Za-z0-9_.-]+$/.test(p));
+  }
   return ALLOWED_REST_PATTERNS.some(re => re.test(pathname));
 }
 

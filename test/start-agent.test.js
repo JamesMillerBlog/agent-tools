@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  main,
   planWorkerStart,
   parseOptions,
   launcherEnv,
@@ -10,6 +11,7 @@ import {
   hostPlacement,
   readHostModelState,
   resolveHostConfigSelection,
+  RETIRED_SDLC_COMPUTER_MESSAGE,
 } from "../bin/lib/start-agent.mjs";
 import { DEFAULT_SDLC_CONFIG } from "../src/lib/sdlc-config.js";
 import {
@@ -159,16 +161,33 @@ describe("deterministic worker placement", () => {
     expect(model(args)).toBe("opencode/glm-5.3");
     expect(effortAt(args)).toBe("medium");
   });
-  it("refuses retired sdlc-computer and points to workspace-agent.mjs with --spec-file", () => {
+  it("refuses retired sdlc-computer and points to workspace-agent.mjs with --spec-file", async () => {
     expect(() =>
       planWorkerStart(
         { ...options, target: "sdlc-computer", ticket: "JAM-433" },
         proof,
         "abc",
       ),
-    ).toThrow(
-      /sdlc-computer is retired.*node bin\/workspace-agent\.mjs --ticket <JAM-n> --repo <owner\/repo> --harness <pi\|antigravity>.*--spec-file <path>/,
-    );
+    ).toThrow(RETIRED_SDLC_COMPUTER_MESSAGE);
+    await expect(
+      main(
+        [
+          "--target",
+          "sdlc-computer",
+          "--repo",
+          "JamesMillerBlog/agent-tools",
+          "--item",
+          "66",
+          "--spec-file",
+          "/tmp/does-not-need-to-exist.md",
+        ],
+        {
+          approveContract: async () => {
+            throw new Error("approveContract should not be called");
+          },
+        },
+      ),
+    ).rejects.toThrow(RETIRED_SDLC_COMPUTER_MESSAGE);
   });
   it("refuses unknown and unproven computer targets", () => {
     expect(() =>

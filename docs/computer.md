@@ -5,9 +5,9 @@
 `sdlc-computer` (the legacy shared persistent container) is retired and replaced
 by the per-workspace launcher: `node bin/workspace-agent.mjs --ticket <JAM-n> --repo <owner/repo> --harness <pi|antigravity> --spec-file <path>` (`claude` is unsupported until JAM-432; `bin/start-agent.mjs --target workspace` is currently unavailable because `WORKSPACE_RECIPE_ARGS` is `null`).
 - `bin/computer-bridge-supervise.mjs` no longer supervises `sdlc-computer` (it keeps `keith-computer`).
-- `bin/lib/start-agent.mjs` (`planWorkerStart`) refuses `--target sdlc-computer` with an error pointing to `bin/workspace-agent.mjs` (with `--ticket <JAM-n> --repo <owner/repo> --harness <pi|antigravity>` and `--spec-file <path>`) and noting that `--target workspace` is unavailable while `WORKSPACE_RECIPE_ARGS` is `null`.
+- `bin/lib/start-agent.mjs` (`main` and `planWorkerStart`) refuses `--target sdlc-computer` before reading the proof marker or inspecting containers, with an error pointing to `node bin/workspace-agent.mjs --ticket <JAM-n> --repo <owner/repo> --harness <pi|antigravity>` with `--spec-file <path>` (or `--spec-stdin`) and noting that `--target workspace` is unavailable while `WORKSPACE_RECIPE_ARGS` is `null`.
 - `keith-computer`, `authtest-computer`, and the contained publish route (`src/commands/push-from-container.js`) remain intact.
-- After merge, any host worker or operator can stop the running container with `docker stop orca-mac-docker-computer || true`.
+- Stopping the retired container (`docker stop orca-mac-docker-computer || true`) depends on [JAM-438](https://linear.app/james-miller-home-lab/issue/JAM-438) for Keith's contained-worker check.
 
 Host workers build this route; `opencode/glm-5.3` workers execute inside the
 paired computer. This is an explicit placement default, not a restriction on
@@ -127,9 +127,9 @@ bin/start-agent --target host --repo JamesMillerBlog/agent-tools \
   --item 66 --spec-file /path/to/task.md   # defaults to antigravity gemini-helium medium
 ```
 
-`bin/start-agent --target sdlc-computer` is refused, and
-`bin/start-agent --target workspace` is currently unavailable because
-`WORKSPACE_RECIPE_ARGS` is `null`.
+Targeting the retired `sdlc-computer` via `bin/start-agent` is refused, and
+`--target workspace` is currently unavailable because `WORKSPACE_RECIPE_ARGS`
+is `null`.
 
 ## Host model config and fallback
 

@@ -547,6 +547,13 @@ async function create(env, dependencies, stderr) {
       );
   }
   const execute = dependencies.processRunner || runProcess;
+  // Validate harness/model before any credential access or container creation.
+  const antigravityMode = antigravityModeFromEnv(env, config.instance);
+  const harness = antigravityMode
+    ? "antigravity"
+    : env.SDLC_AGENT_HARNESS?.trim() || undefined;
+  const plan = credentialPlan(config.instance, { harness });
+  const noProviderKey = !plan.providerKey;
   // Ephemeral workspace containers (every non-persistent instance) are capped before any
   // credential is minted or Docker is started; persistent computer profiles are exempt.
   const workspaceContainer = !PERSISTENT_INSTANCES.includes(config.instance);
@@ -600,9 +607,6 @@ async function create(env, dependencies, stderr) {
   let opencode;
   let antigravityCredential;
   let privateTerms;
-  const harness = env.SDLC_AGENT_HARNESS?.trim() || undefined;
-  const plan = credentialPlan(config.instance, { harness });
-  const noProviderKey = !plan.providerKey;
   if (!publicOnly) {
     // Validate permissions/content before minting credentials. Never log contents.
     await loadDenylist(env);
@@ -703,6 +707,9 @@ async function create(env, dependencies, stderr) {
       )
     )
       throw new RecipeError("Expected tmpfs and zero host bind mounts");
+    if (workspaceContainer) {
+      validateWorkspaceContainer(info, { expectedId: id, harness });
+    }
     const host = info.HostConfig || {};
     if (
       host.Privileged ||

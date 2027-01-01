@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // check-contract-tests.mjs --contract <path> [--repo-root <dir>]
-// Scans test/**/*.{js,mjs} under --repo-root for references to non-glob
+// Scans test/**/*.{js,mjs} and relay/*.acceptance.mjs under --repo-root for references to non-glob
 // entries in the contract's allowed-files. Exits 1 listing each uncovered test
 // file on stderr unless it is covered by allowed-files, plannerTests, or
 // forbidden-files. Exits 0 when all referencing tests are covered, 2 on usage
 // errors.
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -158,7 +158,26 @@ export async function main(argv = [], deps = {}) {
       return { relPath, matchers };
     });
 
-  const testFiles = collectTestFiles(join(repoRoot, "test"), repoRoot).sort();
+  try {
+    if (!statSync(repoRoot).isDirectory()) throw new Error("not a directory");
+  } catch {
+    err(`check-contract-tests: --repo-root ${repoRoot} is not an existing directory`);
+    return 2;
+  }
+
+  const relayAcceptance = (() => {
+    try {
+      return readdirSync(join(repoRoot, "relay"), { withFileTypes: true })
+        .filter((e) => e.isFile() && e.name.endsWith(".acceptance.mjs"))
+        .map((e) => `relay/${e.name}`);
+    } catch {
+      return [];
+    }
+  })();
+  const testFiles = [
+    ...collectTestFiles(join(repoRoot, "test"), repoRoot),
+    ...relayAcceptance,
+  ].sort();
   const uncovered = [];
 
   for (const testRelPath of testFiles) {

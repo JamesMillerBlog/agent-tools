@@ -76,12 +76,13 @@ function validateContainerId(id) {
  */
 
 /**
- * Resolves the immutable `sha256:<64-hex>` image digest for a recipe image ref.
+ * Resolves both the full repository-qualified `repo@sha256:<64-hex>` image reference
+ * and its bare `sha256:<64-hex>` digest for a recipe image ref.
  * @param {Execute} execute
  * @param {string} imageRef
- * @returns {Promise<string>}
+ * @returns {Promise<{ ref: string, digest: string }>}
  */
-export async function resolvePinnedImage(execute, imageRef) {
+async function resolvePinnedImageRef(execute, imageRef) {
   if (typeof imageRef !== 'string' || !imageRef.trim()) {
     throw new Error('image reference is required');
   }
@@ -99,11 +100,23 @@ export async function resolvePinnedImage(execute, imageRef) {
       `failed to inspect image ${redactTokens(imageRef)}: ${redactTokens(err instanceof Error ? err.message : err)}`,
     );
   }
-  const match = String(raw ?? '').trim().match(DIGEST_RE);
+  const ref = String(raw ?? '').trim();
+  const match = ref.match(DIGEST_RE);
   if (!match) {
     throw new Error(`image is not pinned to a sha256 digest: ${redactTokens(imageRef)}`);
   }
-  return match[0];
+  return { ref, digest: match[0] };
+}
+
+/**
+ * Resolves the immutable `sha256:<64-hex>` image digest for a recipe image ref.
+ * @param {Execute} execute
+ * @param {string} imageRef
+ * @returns {Promise<string>}
+ */
+export async function resolvePinnedImage(execute, imageRef) {
+  const { digest } = await resolvePinnedImageRef(execute, imageRef);
+  return digest;
 }
 
 /**
@@ -285,6 +298,7 @@ export async function sweepStaleContainers({
  *   sdlcBin: string,
  *   provisionAttestationFn: (input: any) => Promise<{ issued: boolean, reason?: string, exp?: number }>,
  *   provisionProofContextFn: (input: any) => Promise<any>,
+ *   onContainerCreated?: (id: string) => void,
  *   now?: number,
  *   env?: NodeJS.ProcessEnv,
  * }} input
@@ -299,6 +313,7 @@ export async function createWorkspaceContainer({
   sdlcBin,
   provisionAttestationFn,
   provisionProofContextFn,
+  onContainerCreated,
   now = Date.now(),
   env,
 }) {
@@ -306,7 +321,7 @@ export async function createWorkspaceContainer({
   validateTicket(ticket);
   validateBase(base);
 
-  const image = await resolvePinnedImage(execute, imageRef);
+  const { ref: pinnedImageRef, digest: image } = await resolvePinnedImageRef(execute, imageRef);
   const repoSlug = repo.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const name = `sdlc-${repoSlug}-${ticket.toLowerCase()}-${randomBytes(4).toString('hex')}`;
 
@@ -324,12 +339,18 @@ export async function createWorkspaceContainer({
     '--mount',
     'type=tmpfs,destination=/run/sdlc,tmpfs-size=16m,tmpfs-mode=0700',
     '--cap-drop=ALL',
+    '--cap-add=CHOWN',
+    '--cap-add=DAC_OVERRIDE',
+    '--cap-add=FOWNER',
     '--security-opt=no-new-privileges',
-    imageRef,
+    pinnedImageRef,
     'sleep',
     'infinity',
   ]);
   const cid = validateContainerId(String(cidRaw ?? '').trim());
+  if (typeof onContainerCreated === 'function') {
+    onContainerCreated(cid);
+  }
 
   try {
     await execute('docker', [

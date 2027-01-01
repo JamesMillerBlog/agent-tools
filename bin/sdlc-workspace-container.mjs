@@ -100,27 +100,59 @@ async function main() {
     const imageRef = requireFlag(flags, 'image');
     const sdlcBin = flags['sdlc-bin'] || DEFAULT_SDLC_BIN;
 
-    const created = await createWorkspaceContainer({
-      execute: hostExecute,
-      repo,
-      ticket,
-      base,
-      imageRef,
-      sdlcBin,
-      provisionAttestationFn: provisionAttestation,
-      provisionProofContextFn: (input) =>
-        provisionContractProofContext({
-          id: input.id,
-          repo: input.repo,
-          base: input.base,
-          ticket: input.ticket,
-          image: input.image,
-          githubToken: input.githubToken,
-          env: input.env ?? process.env,
-          now: typeof input.now === 'function' ? input.now : () => input.now,
-        }),
-    });
-    process.stdout.write(`${JSON.stringify(created)}\n`);
+    /** @type {string | null} */
+    let activeCid = null;
+    let tearingDown = false;
+    const handleSignal = async (/** @type {'SIGINT' | 'SIGTERM'} */ sig) => {
+      if (tearingDown) return;
+      tearingDown = true;
+      const code = sig === 'SIGINT' ? 130 : 143;
+      if (activeCid) {
+        try {
+          await teardownWorkspaceContainer({ execute: hostExecute, id: activeCid });
+        } catch (err) {
+          process.stderr.write(
+            `sdlc-workspace-container: teardown on ${sig} failed: ${redactTokens(err instanceof Error ? err.message : err)}\n`,
+          );
+        }
+      }
+      process.exit(code);
+    };
+    const onSigint = () => { void handleSignal('SIGINT'); };
+    const onSigterm = () => { void handleSignal('SIGTERM'); };
+    process.on('SIGINT', onSigint);
+    process.on('SIGTERM', onSigterm);
+
+    try {
+      const created = await createWorkspaceContainer({
+        execute: hostExecute,
+        repo,
+        ticket,
+        base,
+        imageRef,
+        sdlcBin,
+        provisionAttestationFn: provisionAttestation,
+        provisionProofContextFn: (input) =>
+          provisionContractProofContext({
+            id: input.id,
+            repo: input.repo,
+            base: input.base,
+            ticket: input.ticket,
+            image: input.image,
+            githubToken: input.githubToken,
+            env: input.env ?? process.env,
+            now: typeof input.now === 'function' ? input.now : () => input.now,
+          }),
+        onContainerCreated: (cid) => {
+          activeCid = cid;
+        },
+      });
+      activeCid = null;
+      process.stdout.write(`${JSON.stringify(created)}\n`);
+    } finally {
+      process.removeListener('SIGINT', onSigint);
+      process.removeListener('SIGTERM', onSigterm);
+    }
     return;
   }
 

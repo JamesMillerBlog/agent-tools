@@ -21,9 +21,22 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_WORKSPACE_HELPER = str(REPO_ROOT / 'bin' / 'sdlc-workspace-container.mjs')
-DEFAULT_IMAGE = os.environ.get('SDLC_RECIPE_IMAGE', 'ghcr.io/jamesmillerblog/sdlc-recipe:latest')
+IMAGE_REPO = 'ghcr.io/jamesmillerblog/agent-tools/sdlc'
 DEFAULT_REPO = 'JamesMillerBlog/blog'
 TOKEN_RE = re.compile(r'\b(?:ghs_|github_pat_|gho_|ghu_)[A-Za-z0-9_]+')
+
+
+def resolve_default_image() -> str | None:
+    env_image = os.environ.get('SDLC_RECIPE_IMAGE', '').strip()
+    if env_image:
+        return env_image
+    lock_path = REPO_ROOT / 'image.lock'
+    if lock_path.is_file():
+        text = lock_path.read_text(encoding='utf-8')
+        match = re.search(r'^\s*digest:\s*(sha256:[a-f0-9]{64})\s*$', text, re.MULTILINE)
+        if match:
+            return f'{IMAGE_REPO}@{match.group(1)}'
+    return None
 
 
 def redact(text: str) -> str:
@@ -88,7 +101,7 @@ def collect_worktree_changes(worktree: Path):
                 i += 1
                 if 'R' in code:
                     deleted.append(old_rel)
-        if 'D' in code and code.strip() == 'D':
+        if code[1] == 'D' or (code[0] == 'D' and not (worktree / rel).exists()):
             deleted.append(rel)
         else:
             changed.append(rel)
@@ -128,29 +141,50 @@ def verify_container_repo_binding(cid: str, repo: str) -> None:
         )
 
 
-def create_workspace_container(workspace_helper: str, repo: str, ticket: str, base: str, image: str) -> dict:
-    proc = run_cmd(
-        [
-            'node',
-            workspace_helper,
-            'create',
-            '--repo',
-            repo,
-            '--ticket',
-            ticket,
-            '--base',
-            base,
-            '--image',
-            image,
-        ]
+def create_workspace_container(
+    workspace_helper: str,
+    repo: str,
+    ticket: str,
+    base: str,
+    image: str,
+    *,
+    on_proc=None,
+) -> dict:
+    argv = [
+        'node',
+        workspace_helper,
+        'create',
+        '--repo',
+        repo,
+        '--ticket',
+        ticket,
+        '--base',
+        base,
+        '--image',
+        image,
+    ]
+    proc = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
-    return json.loads(proc.stdout.decode('utf-8'))
+    if on_proc is not None:
+        on_proc(proc)
+    try:
+        stdout_bytes, stderr_bytes = proc.communicate()
+    finally:
+        if on_proc is not None:
+            on_proc(None)
+    if proc.returncode != 0:
+        stderr = redact(stderr_bytes.decode('utf-8', errors='replace').strip())
+        raise RuntimeError(f"command failed ({proc.returncode}): {' '.join(argv)}\n{stderr}")
+    return json.loads(stdout_bytes.decode('utf-8'))
 
 
 def teardown_workspace_container(workspace_helper: str, cid: str) -> None:
     if not cid:
         return
-    run_cmd(['node', workspace_helper, 'teardown', '--id', cid], check=False)
+    run_cmd(['node', workspace_helper, 'teardown', '--id', cid])
 
 
 def build_driver_js(payload: dict) -> str:
@@ -236,7 +270,8 @@ function main() {{
   run('git', ['config', 'user.name', 'agent-sdlc-tools[bot]'], {{ cwd: repoDir }});
   run('git', ['config', 'user.email', 'agent-sdlc-tools[bot]@users.noreply.github.com'], {{ cwd: repoDir }});
   run('git', ['add', '-A'], {{ cwd: repoDir }});
-  run('git', ['commit', '-m', cfg.prText.title], {{ cwd: repoDir }});
+  const commitMsg = `${{cfg.prText.title.trimEnd()}}\\n\\nTicket: ${{cfg.ticket}}`;
+  run('git', ['commit', '-m', commitMsg], {{ cwd: repoDir }});
 
   if (cfg.mode === 'enrolled') {{
     if (!hasEnrolmentMarker(repoDir)) {{
@@ -256,8 +291,11 @@ function main() {{
     const reqIds = [];
     for (const req of cfg.contract.requirements) {{
       reqIds.push(req.id);
-      const reqDir = path.join(proofRoot, req.id);
-      fs.mkdirSync(reqDir, {{ recursive: true }});
+      const sources = Array.isArray(req.sources) && req.sources.length
+        ? req.sources
+        : (typeof req.source === 'string' && req.source.trim()
+            ? [req.source.trim()]
+            : [cfg.defaultSource]);
       const proofArgs = [
         'proof', 'run',
         '--req', req.id,
@@ -265,11 +303,11 @@ function main() {{
         '--evidence', `automated check for ${{req.id}}`,
         '--why', `verifies contract requirement ${{req.id}}`,
         '--not-covered', 'none',
-        '--source', `contract:${{cfg.ticket}}`,
-        '--out', path.join(reqDir, `${{req.id}}.json`),
-        '--',
-        ...req.check,
       ];
+      for (const src of sources) {{
+        proofArgs.push('--source', src);
+      }}
+      proofArgs.push('--', ...req.check);
       run(sdlc, proofArgs, {{ cwd: repoDir, env: gitEnv }});
     }}
 
@@ -316,7 +354,7 @@ def main() -> int:
     parser.add_argument('pr_text', help='Path to PR text JSON file')
     parser.add_argument('--repo', default=DEFAULT_REPO, help='Target GitHub repo (owner/name)')
     parser.add_argument('--container', default=None, help='Existing container ID (must match repo cert)')
-    parser.add_argument('--image', default=DEFAULT_IMAGE, help='Pinned recipe image reference')
+    parser.add_argument('--image', default=None, help='Pinned recipe image reference (defaults to SDLC_RECIPE_IMAGE or image.lock)')
     parser.add_argument('--workspace-helper', default=DEFAULT_WORKSPACE_HELPER, help='Path to sdlc-workspace-container.mjs')
     parser.add_argument('--mode', choices=['enrolled', 'direct'], default='enrolled', help='Publish mode (default: enrolled)')
     parser.add_argument('--allow-direct', action='store_true', help='Explicit opt-in required for --mode direct')
@@ -328,17 +366,25 @@ def main() -> int:
         sys.stderr.write('error: --mode direct requires explicit --allow-direct opt-in\n')
         return 1
 
+    image = (args.image or '').strip() or resolve_default_image()
+    if not image:
+        sys.stderr.write('error: no pinned recipe image configured; pass --image, set SDLC_RECIPE_IMAGE, or provide image.lock\n')
+        return 1
+
     worktree = Path(args.worktree).resolve()
     contract_path = Path(args.contract).resolve()
     pr_text_path = Path(args.pr_text).resolve()
 
-    actual_sha = sha256_file(worktree / args.planner_test)
+    planner_test_path = worktree / args.planner_test
+    actual_sha = sha256_file(planner_test_path)
     if actual_sha != args.planner_test_sha256:
         sys.stderr.write(
             f'error: planner test SHA-256 mismatch for {args.planner_test}: '
             f'expected {args.planner_test_sha256}, got {actual_sha}\n'
         )
         return 1
+    planner_lines = max(1, len(planner_test_path.read_text(encoding='utf-8').splitlines()))
+    default_source = f'{args.planner_test}#L1-L{planner_lines}'
 
     base = args.base or run_cmd(['git', '-C', str(worktree), 'rev-parse', 'HEAD']).stdout.decode('utf-8').strip()
     contract = parse_contract_json(contract_path)
@@ -348,22 +394,42 @@ def main() -> int:
 
     created_cid = None
     active_cid = args.container
+    active_helper_proc = None
+
+    def set_helper_proc(proc):
+        nonlocal active_helper_proc
+        active_helper_proc = proc
 
     def handle_signal(signum, _frame):
         if created_cid:
-            teardown_workspace_container(args.workspace_helper, created_cid)
+            try:
+                teardown_workspace_container(args.workspace_helper, created_cid)
+            except Exception as exc:
+                sys.stderr.write(f'error: teardown failed on signal {signum}: {redact(str(exc))}\n')
+        elif active_helper_proc is not None and active_helper_proc.poll() is None:
+            try:
+                active_helper_proc.send_signal(signal.SIGTERM)
+                active_helper_proc.wait(timeout=30)
+            except Exception as exc:
+                sys.stderr.write(f'error: helper cleanup failed on signal {signum}: {redact(str(exc))}\n')
         sys.exit(128 + signum)
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
 
+    primary_error = None
     try:
         if active_cid:
             if args.mode == 'enrolled':
                 verify_container_repo_binding(active_cid, args.repo)
         else:
             created = create_workspace_container(
-                args.workspace_helper, args.repo, args.ticket, base, args.image
+                args.workspace_helper,
+                args.repo,
+                args.ticket,
+                base,
+                image,
+                on_proc=set_helper_proc,
             )
             created_cid = created['id']
             active_cid = created_cid
@@ -384,6 +450,7 @@ def main() -> int:
                 'deleted': deleted,
                 'contract': contract,
                 'prText': pr_text,
+                'defaultSource': default_source,
             }
         )
         run_cmd(
@@ -391,9 +458,17 @@ def main() -> int:
             input_bytes=driver_js.encode('utf-8'),
         )
         return 0
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
         if created_cid:
-            teardown_workspace_container(args.workspace_helper, created_cid)
+            try:
+                teardown_workspace_container(args.workspace_helper, created_cid)
+            except Exception as teardown_exc:
+                sys.stderr.write(f'error: teardown failed for {created_cid[:12]}: {redact(str(teardown_exc))}\n')
+                if primary_error is None:
+                    raise
 
 
 if __name__ == '__main__':

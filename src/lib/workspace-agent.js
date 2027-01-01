@@ -1,41 +1,65 @@
 // @ts-check
 import { createHash } from "node:crypto";
+import { repository } from "../commands/recipe.js";
 
-/** @typedef {"pi" | "antigravity" | "claude"} WorkspaceHarness */
+const TICKET_RE = /^[A-Z]+-\d+$/;
+const CONTAINER_ID_RE = /^[a-f0-9]{64}$/;
+const PROJECT_ROOT_RE = /^\/work\/[\w.-]+$/;
 
 export const HARNESS_DEFAULTS = Object.freeze({
   pi: Object.freeze({
+    bin: "pi",
     defaultModel: "opencode/glm-5.3",
-    allowedModels: new Set(["opencode/glm-5.3"]),
+    models: new Set(["opencode/glm-5.3"]),
   }),
   antigravity: Object.freeze({
+    bin: "agy",
     defaultModel: "gemini-helium",
-    allowedModels: new Set(["gemini-neon", "gemini-helium"]),
-  }),
-  claude: Object.freeze({
-    defaultModel: "claude-sonnet-5-5",
-    allowedModels: new Set(["claude-sonnet-5-5"]),
+    models: new Set(["gemini-neon", "gemini-helium"]),
   }),
 });
 
-const TICKET_RE = /^[A-Z][A-Z0-9]+-\d+$/;
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-
-/**
- * Deterministic instance ID for an ephemeral child-workspace container.
- * @param {string} ticket
- * @returns {string}
- */
-export function workspaceInstanceId(ticket) {
-  const hash = createHash("sha256").update(String(ticket)).digest("hex").slice(0, 8);
-  return `ws-${String(ticket).toLowerCase()}-${hash}`;
+export class WorkspaceAgentError extends Error {
+  /**
+   * @param {string} message
+   * @param {number} [exitCode=2]
+   */
+  constructor(message, exitCode = 2) {
+    super(message);
+    this.name = "WorkspaceAgentError";
+    this.exitCode = exitCode;
+  }
 }
 
 /**
- * Parse and validate CLI arguments for the child-workspace launcher.
- * Fails closed on unknown/bind/mount flags, invalid ticket/repo, or unsupported harness/model.
+ * @param {string | undefined} harness
+ */
+function resolveHarnessSpec(harness) {
+  if (harness === "claude") {
+    throw new WorkspaceAgentError(
+      'Harness "claude" is unsupported until JAM-432 provisions Claude CLI and sdlc-claude-credential',
+      2,
+    );
+  }
+  if (!harness || !Object.hasOwn(HARNESS_DEFAULTS, harness)) {
+    throw new WorkspaceAgentError(
+      `Unsupported --harness "${harness ?? ""}" (expected pi or antigravity)`,
+      2,
+    );
+  }
+  return HARNESS_DEFAULTS[/** @type {keyof typeof HARNESS_DEFAULTS} */ (harness)];
+}
+
+/**
+ * @param {string} ticket
+ */
+export function workspaceInstanceId(ticket) {
+  const hash = createHash("sha256").update(ticket).digest("hex").slice(0, 8);
+  return `ws-${ticket.toLowerCase()}-${hash}`;
+}
+
+/**
  * @param {string[]} argv
- * @returns {{ ticket: string, repo: string, harness: WorkspaceHarness, model: string }}
  */
 export function parseWorkspaceAgentArgs(argv) {
   /** @type {string | undefined} */
@@ -47,63 +71,78 @@ export function parseWorkspaceAgentArgs(argv) {
   /** @type {string | undefined} */
   let model;
 
-  for (let i = 0; i < argv.length; i += 1) {
+  for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    const next = argv[i + 1];
-    switch (arg) {
+    const eq = arg.indexOf("=");
+    const flag = eq === -1 ? arg : arg.slice(0, eq);
+
+    const readValue = () => {
+      if (eq !== -1) return arg.slice(eq + 1);
+      if (i + 1 >= argv.length) {
+        throw new WorkspaceAgentError(`Missing value for ${flag}`, 2);
+      }
+      return argv[++i];
+    };
+
+    switch (flag) {
       case "--ticket":
-        if (!next || next.startsWith("-")) throw new Error("Missing value for --ticket");
-        ticket = next;
-        i += 1;
+        ticket = readValue();
         break;
       case "--repo":
-        if (!next || next.startsWith("-")) throw new Error("Missing value for --repo");
-        repo = next;
-        i += 1;
+        repo = readValue();
         break;
       case "--harness":
-        if (!next || next.startsWith("-")) throw new Error("Missing value for --harness");
-        harness = next;
-        i += 1;
+        harness = readValue();
         break;
       case "--model":
-        if (!next || next.startsWith("-")) throw new Error("Missing value for --model");
-        model = next;
-        i += 1;
+        model = readValue();
         break;
       default:
-        throw new Error(`Unknown flag: ${arg}`);
+        throw new WorkspaceAgentError(`Unknown or unsupported flag: ${flag}`, 2);
     }
   }
 
   if (!ticket || !TICKET_RE.test(ticket)) {
-    throw new Error(`Invalid ticket: ${ticket ?? ""}`);
-  }
-  if (!repo || !REPO_RE.test(repo) || repo.includes("..")) {
-    throw new Error(`Invalid repo: ${repo ?? ""}`);
-  }
-  if (!harness || !Object.hasOwn(HARNESS_DEFAULTS, harness)) {
-    throw new Error(`Unsupported harness: ${harness ?? ""}`);
+    throw new WorkspaceAgentError(
+      `Invalid or missing --ticket "${ticket ?? ""}" (expected e.g. JAM-431)`,
+      2,
+    );
   }
 
-  const typedHarness = /** @type {WorkspaceHarness} */ (harness);
-  const spec = HARNESS_DEFAULTS[typedHarness];
+  /** @type {string} */
+  let normalizedRepo;
+  try {
+    normalizedRepo = repository(repo);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new WorkspaceAgentError(`Invalid --repo: ${detail}`, 2);
+  }
+
+  const spec = resolveHarnessSpec(harness);
   const resolvedModel = model ?? spec.defaultModel;
-  if (!spec.allowedModels.has(resolvedModel)) {
-    throw new Error(`Unsupported model "${resolvedModel}" for harness "${typedHarness}"`);
+  if (!spec.models.has(resolvedModel)) {
+    throw new WorkspaceAgentError(
+      `Invalid --model "${resolvedModel}" for harness "${harness}"`,
+      2,
+    );
   }
 
-  return { ticket, repo, harness: typedHarness, model: resolvedModel };
+  return {
+    ticket,
+    repo: normalizedRepo,
+    harness: /** @type {keyof typeof HARNESS_DEFAULTS} */ (harness),
+    model: resolvedModel,
+  };
 }
 
 /**
- * Build a fresh, minimal container environment, stripping all host credentials and ORCA_* vars.
- * @param {{ ticket: string, repo: string, harness: WorkspaceHarness, model: string }} opts
- * @param {Record<string, string | undefined>} [baseEnv]
+ * @param {{ ticket: string, repo: string, harness: string, model: string }} opts
+ * @param {Record<string, string | undefined>} [baseEnv={}]
  * @returns {Record<string, string>}
  */
 export function buildWorkspaceEnv({ ticket, repo, harness, model }, baseEnv = {}) {
-  return {
+  /** @type {Record<string, string>} */
+  const env = {
     PATH: baseEnv.PATH || "/usr/bin",
     SDLC_TICKET: ticket,
     SDLC_REPO: repo,
@@ -111,40 +150,83 @@ export function buildWorkspaceEnv({ ticket, repo, harness, model }, baseEnv = {}
     SDLC_AGENT_HARNESS: harness,
     SDLC_AGENT_MODEL: model,
   };
+  if (baseEnv.HOME) env.HOME = baseEnv.HOME;
+  return env;
 }
 
 /**
- * Return deterministic non-shell argv for the selected harness and model.
- * @param {{ harness: WorkspaceHarness, model: string }} opts
+ * @param {{ harness: string, model: string }} opts
  * @returns {string[]}
  */
 export function harnessCommandFor({ harness, model }) {
-  if (!Object.hasOwn(HARNESS_DEFAULTS, harness)) {
-    throw new Error(`Unsupported harness: ${harness}`);
+  const spec = resolveHarnessSpec(harness);
+  if (!spec.models.has(model)) {
+    throw new WorkspaceAgentError(
+      `Invalid model "${model}" for harness "${harness}"`,
+      2,
+    );
   }
-  const spec = HARNESS_DEFAULTS[harness];
-  if (!spec.allowedModels.has(model)) {
-    throw new Error(`Unsupported model "${model}" for harness "${harness}"`);
-  }
-  const bin = harness === "antigravity" ? "agy" : harness;
-  return [bin, "--model", model];
+  return [spec.bin, "--model", model];
 }
 
 /**
- * Create an ephemeral container, run the harness, and always destroy the container on exit.
- * @param {{ ticket: string, repo: string, harness: WorkspaceHarness, model: string }} opts
+ * @param {string} stdout
+ * @returns {{ containerId: string, projectRoot: string }}
+ */
+export function parseRecipeResult(stdout) {
+  /** @type {any} */
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new WorkspaceAgentError("Invalid recipe result: output is not valid JSON", 1);
+  }
+  const containerId = parsed?.userData?.containerId;
+  const projectRoot = parsed?.connection?.projectRoot;
+  if (typeof containerId !== "string" || !CONTAINER_ID_RE.test(containerId)) {
+    throw new WorkspaceAgentError(
+      "Invalid recipe result: userData.containerId must be 64 lowercase hex characters",
+      1,
+    );
+  }
+  if (typeof projectRoot !== "string" || !PROJECT_ROOT_RE.test(projectRoot)) {
+    throw new WorkspaceAgentError(
+      "Invalid recipe result: connection.projectRoot must match /work/<name>",
+      1,
+    );
+  }
+  return { containerId, projectRoot };
+}
+
+/**
+ * @param {{ ticket: string, repo: string, harness: string, model: string }} opts
  * @param {{
- *   runRecipe: (args: string[], options: { env: Record<string, string> }) => Promise<any>,
- *   runHarness: (argv: string[], options: { env: Record<string, string>, container: any }) => Promise<any>,
+ *   runRecipe: (args: string[], ctx: { env: Record<string, string> }) => Promise<{ exitCode: number, stdout: string }>,
+ *   runHarness: (ctx: { containerId: string, projectRoot: string, argv: string[], env: Record<string, string> }) => Promise<any>,
  *   env?: Record<string, string | undefined>,
  * }} deps
  */
 export async function launchWorkspaceAgent(opts, { runRecipe, runHarness, env = {} }) {
   const wsEnv = buildWorkspaceEnv(opts, env);
-  const created = await runRecipe(["create"], { env: wsEnv });
+  const argv = harnessCommandFor(opts);
+  let created = false;
+  let destroyed = false;
+
   try {
-    return await runHarness(harnessCommandFor(opts), { env: wsEnv, container: created });
+    created = true;
+    const res = await runRecipe(["create", "mac-docker"], { env: wsEnv });
+    if (res?.exitCode !== 0) {
+      throw new WorkspaceAgentError(
+        `recipe create mac-docker failed (exit ${res?.exitCode ?? "unknown"})`,
+        1,
+      );
+    }
+    const { containerId, projectRoot } = parseRecipeResult(res.stdout);
+    return await runHarness({ containerId, projectRoot, argv, env: wsEnv });
   } finally {
-    await runRecipe(["destroy"], { env: wsEnv });
+    if (created && !destroyed) {
+      destroyed = true;
+      await runRecipe(["destroy", "mac-docker", "--json"], { env: wsEnv });
+    }
   }
 }

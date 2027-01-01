@@ -20,6 +20,9 @@ import {
   metadataFailureText,
 } from "../lib/contract-authority.js";
 import { ALLOWED_REPOS } from "../lib/grant.js";
+import { SHORT_LINK_ID_RE, hashCanonicalPayload } from "../lib/short-link.js";
+const APPROVAL_ORIGIN = "https://grant.jamesmiller.blog";
+const SHORT_LINK_TIMEOUT_MS = 10_000;
 export const MAX_BATCH_FRAGMENT_LENGTH = 160000;
 // Relay POST /grant rejects bodies > 16384 bytes (HTTP 413, relay/worker.js MAX_BODY_BYTES),
 // and parseContractBatchGrant / parseContractGrant reject lines > MAX_CONTRACT_GRANT_LINE_BYTES.
@@ -76,49 +79,96 @@ export async function createShortLink({
     );
   }
   const baseUrl = parsedRelayUrl.href.replace(/\/+$/, "");
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error("Relay short-link request timed out");
+      controller.abort(err);
+      reject(err);
+    }, SHORT_LINK_TIMEOUT_MS);
+  });
   let res;
-  try {
-    res = await fetchFn(`${baseUrl}/api/short-link/create`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "CF-Access-Client-Id": clientId,
-        "CF-Access-Client-Secret": clientSecret,
-      },
-      body: JSON.stringify({ mode, payload }),
-      redirect: "manual",
-    });
-  } catch {
-    if (allowFallbackFragment) return null;
-    throw new Error(
-      "Relay short-link request failed (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
-    );
-  }
-  if (!res || (res.status >= 300 && res.status < 400)) {
-    if (allowFallbackFragment) return null;
-    throw new Error(
-      "Relay refused short-link request with a redirect/Access challenge (check service token or pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
-    );
-  }
-  if (!res.ok) {
-    if (allowFallbackFragment) return null;
-    throw new Error(
-      `Relay short-link creation failed with HTTP ${res.status} (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)`,
-    );
-  }
   let data;
   try {
-    data = await res.json();
-  } catch {
-    if (allowFallbackFragment) return null;
-    throw new Error(
-      "Relay short-link response was not valid JSON (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
-    );
+    try {
+      res = await Promise.race([
+        fetchFn(`${baseUrl}/api/short-link/create`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "CF-Access-Client-Id": clientId,
+            "CF-Access-Client-Secret": clientSecret,
+          },
+          body: JSON.stringify({ mode, payload }),
+          redirect: "manual",
+          signal: controller.signal,
+        }),
+        deadline,
+      ]);
+    } catch {
+      if (allowFallbackFragment) return null;
+      throw new Error(
+        controller.signal.aborted
+          ? "Relay short-link request timed out (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)"
+          : "Relay short-link request failed (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+      );
+    }
+    if (!res || (res.status >= 300 && res.status < 400)) {
+      if (allowFallbackFragment) return null;
+      throw new Error(
+        "Relay refused short-link request with a redirect/Access challenge (check service token or pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+      );
+    }
+    if (!res.ok) {
+      if (allowFallbackFragment) return null;
+      throw new Error(
+        `Relay short-link creation failed with HTTP ${res.status} (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)`,
+      );
+    }
+    try {
+      data = await Promise.race([res.json(), deadline]);
+    } catch {
+      if (allowFallbackFragment) return null;
+      throw new Error(
+        controller.signal.aborted
+          ? "Relay short-link request timed out (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)"
+          : "Relay short-link response was not valid JSON (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+      );
+    }
+  } finally {
+    clearTimeout(timer);
   }
   if (typeof data?.url !== "string" || !data.url) {
     if (allowFallbackFragment) return null;
     throw new Error(
       "Relay short-link response omitted url (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+    );
+  }
+  const expectedKind = mode === "batch" ? "contract-batch" : "contract";
+  let returnedUrl;
+  try {
+    returnedUrl = new URL(data.url);
+  } catch {
+    returnedUrl = null;
+  }
+  const expectedHash = await hashCanonicalPayload(payload);
+  const validReturnedUrl =
+    returnedUrl !== null &&
+    returnedUrl.origin === APPROVAL_ORIGIN &&
+    returnedUrl.pathname === "/" &&
+    returnedUrl.hash === "" &&
+    returnedUrl.searchParams.size === 3 &&
+    returnedUrl.searchParams.getAll("kind").length === 1 &&
+    returnedUrl.searchParams.getAll("id").length === 1 &&
+    returnedUrl.searchParams.getAll("h").length === 1 &&
+    returnedUrl.searchParams.get("kind") === expectedKind &&
+    SHORT_LINK_ID_RE.test(returnedUrl.searchParams.get("id") ?? "") &&
+    returnedUrl.searchParams.get("h") === expectedHash;
+  if (!validReturnedUrl) {
+    if (allowFallbackFragment) return null;
+    throw new Error(
+      "Relay short-link response url did not match the submitted payload (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
     );
   }
   return data.url;

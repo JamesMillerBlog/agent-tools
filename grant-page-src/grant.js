@@ -183,6 +183,36 @@ export function latestCheckRuns(rawRuns) {
   return [...byName.values()].map(({ name, result }) => ({ name, result }));
 }
 
+const LINEAR_ISSUE_BASE = `${'https:'}//linear.app/james-miller-home-lab/issue/`;
+const TICKET_EXACT_RE = /^JAM-\d+$/;
+const TICKET_BOUNDARY_RE = /[A-Za-z0-9_-]/;
+
+function appendTicketLinks(doc, container, value) {
+  const text = String(value ?? '');
+  const re = /JAM-\d+/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const start = match.index;
+    const token = match[0];
+    const end = start + token.length;
+    const prev = start > 0 ? text[start - 1] : '';
+    const next = end < text.length ? text[end] : '';
+    if ((prev && TICKET_BOUNDARY_RE.test(prev)) || (next && TICKET_BOUNDARY_RE.test(next))) continue;
+    if (!TICKET_EXACT_RE.test(token)) continue;
+    if (start > lastIndex) container.append(text.slice(lastIndex, start));
+    const link = doc.createElement('a');
+    link.className = 'ticket-link';
+    link.setAttribute('href', `${LINEAR_ISSUE_BASE}${token}`);
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener noreferrer');
+    link.textContent = token;
+    container.append(link);
+    lastIndex = end;
+  }
+  if (lastIndex < text.length) container.append(text.slice(lastIndex));
+}
+
 export function createApp({ document, fetch, credentials, config: cfg = config, now = () => Date.now(), location, win = {}, navigate = url => win.location.assign(url) }) {
   const $ = id => document.getElementById(id);
   const state = { items: [], exp: null, busy: false, request: null };
@@ -297,7 +327,9 @@ export function createApp({ document, fetch, credentials, config: cfg = config, 
     list.textContent = '';
     for (const it of state.items) {
       const card = el('section', undefined, it.refused ? 'pr refused' : 'pr');
-      card.append(el('h2', it.title || '(no title)'));
+      const titleHeading = el('h2');
+      appendTicketLinks(document, titleHeading, it.title || '(no title)');
+      card.append(titleHeading);
       const refLine = el('p', undefined, 'ref');
       const link = el('a', `${it.repo} #${it.pr}`, 'pr-link');
       link.setAttribute('href', it.url || safePrUrl(it.repo, it.pr));

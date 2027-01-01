@@ -212,6 +212,7 @@ function fakeApi({ db, credential = auth.credential } = {}) {
   return async (path, accept) => {
     const pr = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(path);
     if (pr) { const p = db[`${pr[1]}#${pr[2]}`]; if (!p) throw new Error('HTTP 404'); return p; }
+    if (/^\/repos\/[^/]+\/[^/]+\/compare\/.+/.test(path)) return { status: 'ahead', behind_by: 0 };
     if (/\/contents\/rules\/grant-credential\.json\?ref=main$/.test(path)) { expect(accept).toContain('raw'); return JSON.stringify(credential); }
     throw new Error(`unexpected path ${path}`);
   };

@@ -37,6 +37,7 @@ function fakeGh({ prs, runs = [[run(1)]], comments = [], credential = auth.crede
     if (j.includes('grant-credential.json')) return ok(credential);
     if (j.includes('.sdlc/protected-paths')) return ok('.github/workflows/**\n.sdlc/**\nbin/grant-valid.mjs\n');
     if (j.includes('/pulls/') && j.includes('/files')) return ok([]);
+    if (j.includes('/compare/')) return ok({ status: 'ahead', behind_by: 0 });
     if (j.includes('/issues/') && j.includes('/comments')) return ok(comments);
     if (j.includes('/rules/branches/main')) return ok([{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }, { context: 'sdlc / grant-valid' }] } }]);
     if (j.includes('/commits?sha=main')) return ok([{}, {}]);
@@ -201,6 +202,7 @@ case "$1 $2" in
   "pr merge") ;;
   "api repos/"*grant-credential.json*) cat "${dir}/cred.json";;
   "api repos/"*/comments*) cat "${dir}/comments.json";;
+  "api repos/"*/compare/*) echo '{"status":"ahead","behind_by":0}';;
   "api repos/"*/check-runs*) echo '{"check_runs":[]}';;
   "api repos/"*.sdlc/protected-paths*) printf '%s\n' '.github/workflows/**' '.sdlc/**' 'bin/grant-valid.mjs';;
   *) echo '[]';;

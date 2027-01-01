@@ -24,10 +24,33 @@ export function publicApi(_fetchImpl = fetch) {
   };
 }
 
-export async function fetchHead(api, repo, pr) {
+export async function fetchPull(api, repo, pr) {
   const p = await api(`/repos/${repo}/pulls/${pr}`);
   if (p?.state !== 'open') throw new Error(`${repo}#${pr} is not open`);
-  return p.head?.sha;
+  return p;
+}
+
+export async function fetchHead(api, repo, pr) {
+  return (await fetchPull(api, repo, pr)).head?.sha;
+}
+
+export async function checkUpToDateWithBase(api, repo, pr, pull, head) {
+  const baseRef = pull?.base?.ref || 'main';
+  if (pull?.mergeable_state === 'behind') {
+    throw new Error(`${repo}#${pr} is behind ${baseRef}; run sdlc pr sync-main ${pr} first`);
+  }
+  let cmp;
+  try {
+    cmp = await api(`/repos/${repo}/compare/${baseRef}...${head}`);
+  } catch {
+    throw new Error(`cannot verify ${repo}#${pr} is up to date with ${baseRef}; run sdlc pr sync-main ${pr} first`);
+  }
+  if (!cmp || typeof cmp.behind_by !== 'number' || !Number.isFinite(cmp.behind_by)) {
+    throw new Error(`cannot verify ${repo}#${pr} is up to date with ${baseRef} (invalid compare response); run sdlc pr sync-main ${pr} first`);
+  }
+  if (cmp.behind_by > 0) {
+    throw new Error(`${repo}#${pr} is behind ${baseRef} by ${cmp.behind_by} commit(s); run sdlc pr sync-main ${pr} first`);
+  }
 }
 
 export async function fetchCredential(api, repo) {
@@ -84,7 +107,12 @@ export async function main(argv, deps = {}) {
   let entries; let credentials;
   try {
     entries = [];
-    for (const r of list) entries.push(resolveEntry(r, await fetchHead(api, r.repo, r.pr)));
+    for (const r of list) {
+      const pull = await fetchPull(api, r.repo, r.pr);
+      const entry = resolveEntry(r, pull.head?.sha);
+      await checkUpToDateWithBase(api, r.repo, r.pr, pull, entry.sha);
+      entries.push(entry);
+    }
   } catch (e) { err(`grant-request: ${e.message}`); return 1; }
 
   // Readiness (checks green, no unresolved threads), everything except grant-valid itself.
@@ -115,7 +143,15 @@ export async function main(argv, deps = {}) {
     timeoutMs: deps.timeoutMs,
     check: async line => {
       const heads = new Map();
-      for (const e of request.entries) heads.set(`${e.repo}#${e.pr}`, await fetchHead(api, e.repo, e.pr));
+      for (const e of request.entries) {
+        const pull = await fetchPull(api, e.repo, e.pr);
+        try {
+          await checkUpToDateWithBase(api, e.repo, e.pr, pull, pull.head?.sha);
+        } catch (behindErr) {
+          return { ok: false, reason: behindErr instanceof Error ? behindErr.message : String(behindErr) };
+        }
+        heads.set(`${e.repo}#${e.pr}`, pull.head?.sha);
+      }
       return checkGrantForRequest({ line, request, heads, credentials, now: now() });
     },
     save: line => saveGrant(line, dir),

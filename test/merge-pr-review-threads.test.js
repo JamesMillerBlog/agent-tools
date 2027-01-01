@@ -99,6 +99,7 @@ function fakeGh({ prs, extraPages = [], comments = [{ id: 1, body: `<!-- ${grant
     if (j.includes("grant-credential.json")) return ok(auth.credential);
     if (j.includes(".sdlc/protected-paths")) return ok(".github/workflows/**\n.sdlc/**\nbin/merge-pr.mjs\n");
     if (j.includes("/pulls/") && j.includes("/files")) return ok([]);
+    if (j.includes("/compare/")) return ok({ status: "ahead", behind_by: 0 });
     if (j.includes("/issues/") && j.includes("/comments")) return ok(comments);
     if (j.includes("/rules/branches/main"))
       return ok([

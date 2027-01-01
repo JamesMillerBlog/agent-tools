@@ -193,6 +193,9 @@ function makeFakeFetch({
         { filename: "src/lib/b.js", status: "modified", sha: "2".repeat(40) },
       ]);
     }
+    if (url.includes("/compare/")) {
+      return ok({ status: "ahead", behind_by: 0 });
+    }
     if (url.includes("/issues/183/comments")) {
       return ok(comments);
     }

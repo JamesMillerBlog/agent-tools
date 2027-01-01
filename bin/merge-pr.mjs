@@ -502,6 +502,32 @@ export async function checkReviewThreads({ gh, owner, name, number, pr }) {
   return { ok: false, why: `review threads pagination truncated after ${MAX_REVIEW_THREAD_PAGES} pages` };
 }
 
+export async function checkBranchUpToDate({ gh, repo, pr, head }) {
+  const baseRef = pr?.baseRefName || 'main';
+  const prNumber = pr?.number ?? '<pr>';
+  if (pr?.mergeable === 'CONFLICTING' || pr?.mergeStateStatus === 'DIRTY') {
+    return { ok: false, why: `PR has merge conflicts with ${baseRef}; resolve conflicts with sdlc pr sync-main ${prNumber} and re-request a grant` };
+  }
+  if (pr?.mergeStateStatus === 'BEHIND') {
+    return { ok: false, why: `branch is behind ${baseRef}; run sdlc pr sync-main ${prNumber} and re-request a grant` };
+  }
+  const r = await gh(['api', `repos/${repo}/compare/${baseRef}...${head}`]);
+  if (r.code !== 0) {
+    return { ok: false, why: `cannot read compare ${baseRef}...${String(head).slice(0, 7)} to verify branch is up to date; run sdlc pr sync-main ${prNumber} if behind` };
+  }
+  let cmp;
+  try { cmp = JSON.parse(r.stdout); } catch {
+    return { ok: false, why: `compare ${baseRef}...${String(head).slice(0, 7)} response is not valid JSON` };
+  }
+  if (!cmp || typeof cmp.behind_by !== 'number' || !Number.isFinite(cmp.behind_by)) {
+    return { ok: false, why: `compare ${baseRef}...${String(head).slice(0, 7)} response is missing behind_by` };
+  }
+  if (cmp.behind_by > 0) {
+    return { ok: false, why: `branch is behind ${baseRef} by ${cmp.behind_by} commit(s); run sdlc pr sync-main ${prNumber} and re-request a grant` };
+  }
+  return { ok: true };
+}
+
 export async function main(argv, deps = {}) {
   const out = deps.out ?? (s => process.stdout.write(`${s}\n`));
   const err = deps.err ?? (s => process.stderr.write(`${s}\n`));
@@ -598,9 +624,13 @@ export async function main(argv, deps = {}) {
     }
     const rt0 = await checkReviewThreads({ gh, owner, name, number, pr });
     if (!rt0.ok) { err(`merge-pr: BLOCKED: ${rt0.why}`); return 1; }
+    const upToDate0 = await checkBranchUpToDate({ gh, repo, pr, head });
+    if (!upToDate0.ok) { err(`merge-pr: BLOCKED: ${upToDate0.why}`); return 1; }
 
     const doMerge = async cur => {
       if (cur.headRefOid !== head) { err('merge-pr: BLOCKED: head changed, aborting'); return 1; }
+      const upToDateNow = await checkBranchUpToDate({ gh, repo, pr: cur, head });
+      if (!upToDateNow.ok) return await blocked(cur, summarize(cur), [upToDateNow.why]);
       const runsNow = await grantRuns(head);
       const competing = hasCompetingGrantRuns(runsNow, number, head);
       if (competing) return await blocked(cur, summarize(cur), [competing]);

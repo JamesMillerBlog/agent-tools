@@ -23,6 +23,7 @@ const ALLOWED_REST_PATTERNS = [
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/rules\/branches\/main$/,
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/check-runs\/[1-9]\d*\/annotations$/,
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pulls\/[1-9]\d*\/files$/,
+  /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/compare\/[A-Za-z0-9_.-]+\.\.\.[0-9a-f]{40}$/i,
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/rulesets\/rule-suites$/,
   /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/rulesets\/rule-suites\/[1-9]\d*$/,
 ];

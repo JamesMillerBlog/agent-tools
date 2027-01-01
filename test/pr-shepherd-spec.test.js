@@ -164,6 +164,7 @@ function grantFixture({ status = 'CURRENT', grantReady = true, updated = false, 
   })
   const api = vi.fn(async (/** @type {string} */ path) => {
     if (path === '/repos/JamesMillerBlog/agent-tools/pulls/7') { order.push('head'); return { state: 'open', head: { sha: head }, base: { sha: MAIN } } }
+    if (path.includes('/compare/')) return { status: 'ahead', behind_by: 0 }
     // Synthetic public registration metadata only; no actual key or credential is read.
     if (path.includes('/contents/rules/grant-credential.json')) return JSON.stringify({ origin: 'https://approval.example', rpId: 'approval.example' })
     throw new Error(`Unexpected grant fixture read: ${path}`)

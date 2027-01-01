@@ -151,14 +151,22 @@ describe("REQ-WTD-3: per-harness command construction with specPath", () => {
         model: "opencode/glm-5.3",
         specPath: SPEC_CONTAINER_PATH,
       }),
-    ).toEqual(["pi", "--model", "opencode/glm-5.3", "--spec-file", SPEC_CONTAINER_PATH]);
+    ).toEqual(["pi", "--model", "opencode/glm-5.3", "-p", `@${SPEC_CONTAINER_PATH}`]);
     expect(
       harnessCommandFor({
         harness: "antigravity",
         model: "gemini-helium",
         specPath: SPEC_CONTAINER_PATH,
       }),
-    ).toEqual(["agy", "--model", "gemini-helium", "--prompt-file", SPEC_CONTAINER_PATH]);
+    ).toEqual([
+      "agy",
+      "--model",
+      "gemini-helium",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+    ]);
 
     expect(() =>
       harnessCommandFor({
@@ -208,7 +216,7 @@ describe("REQ-WTD-4: launchWorkspaceAgent delivers spec and always cleans up", (
         events.push(["harness", argv, env]);
         expect(argv.join(" ")).not.toContain(secretMarker);
         expect(JSON.stringify(env)).not.toContain(secretMarker);
-        expect(argv).toContain(SPEC_CONTAINER_PATH);
+        expect(argv).toContain(`@${SPEC_CONTAINER_PATH}`);
         return { exitCode: 0 };
       },
     });

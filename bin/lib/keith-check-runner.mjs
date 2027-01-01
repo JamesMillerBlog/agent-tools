@@ -82,7 +82,10 @@ const expect = entry.expectStdout ? new RegExp(sub(entry.expectStdout)) : undefi
 const matched = expect ? expect.test(out) : true;
 const evidence = { command: argv[0], matched };
 if (check === "patricia-roundtrip") evidence.correlationId = correlationId && out.includes(correlationId) ? correlationId : null;
-if (check === "contained-worker") evidence.target = /"target"\s*:\s*"sdlc-computer"/.test(out) ? "sdlc-computer" : "host";
+if (check === "contained-worker") {
+  const reported = /"target"\s*:\s*"([^"]+)"/.exec(out);
+  evidence.target = reported ? reported[1] : "host";
+}
 emit({
   exitCode: result.status ?? null,
   assertions: { verified: result.status === 0 && matched },

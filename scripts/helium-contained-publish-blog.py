@@ -80,6 +80,10 @@ def parse_contract_json(contract_path: Path) -> dict:
     raise ValueError(f'no valid proof contract JSON with requirements in {contract_path}')
 
 
+def is_real_dir(path: Path) -> bool:
+    return not path.is_symlink() and path.is_dir()
+
+
 def collect_worktree_changes(worktree: Path):
     status = run_cmd(
         ['git', '-C', str(worktree), 'status', '--porcelain', '-z', '--untracked-files=all']
@@ -101,7 +105,8 @@ def collect_worktree_changes(worktree: Path):
                 i += 1
                 if 'R' in code:
                     deleted.append(old_rel)
-        if code[1] == 'D' or (code[0] == 'D' and not (worktree / rel).exists()):
+        target = worktree / rel
+        if code[1] == 'D' or (code[0] == 'D' and (not os.path.lexists(target) or is_real_dir(target))):
             deleted.append(rel)
         else:
             changed.append(rel)
@@ -109,7 +114,8 @@ def collect_worktree_changes(worktree: Path):
     deleted = [
         rel
         for rel in dict.fromkeys(deleted)
-        if rel not in changed_set and not os.path.lexists(worktree / rel)
+        if rel not in changed_set
+        and (not os.path.lexists(worktree / rel) or is_real_dir(worktree / rel))
     ]
     return changed, deleted
 
@@ -438,7 +444,14 @@ def main() -> int:
     planner_lines = max(1, len(planner_test_path.read_text(encoding='utf-8').splitlines()))
     default_source = f'{args.planner_test}#L1-L{planner_lines}'
 
-    base = args.base or run_cmd(['git', '-C', str(worktree), 'rev-parse', 'HEAD']).stdout.decode('utf-8').strip()
+    head = run_cmd(['git', '-C', str(worktree), 'rev-parse', 'HEAD']).stdout.decode('utf-8').strip()
+    if args.base and args.base != head:
+        sys.stderr.write(
+            f'error: --base ({args.base}) does not match worktree HEAD ({head}); '
+            'worktree transfer is relative to HEAD\n'
+        )
+        return 1
+    base = args.base or head
     contract = parse_contract_json(contract_path)
     pr_text = json.loads(pr_text_path.read_text(encoding='utf-8'))
     changed, deleted = collect_worktree_changes(worktree)

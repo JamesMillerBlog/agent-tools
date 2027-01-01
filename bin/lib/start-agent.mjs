@@ -167,7 +167,9 @@ export function planWorkerStart(
       "--model",
       placement.model,
       "--effort",
-      placement.effort,
+      placement.agent === "pi" && placement.effort === "none"
+        ? "off"
+        : placement.effort,
       "--item",
       options.item,
       "--spec-file",
@@ -199,7 +201,9 @@ export function planWorkerStart(
     "--model",
     placement.model,
     "--effort",
-    placement.effort,
+    placement.agent === "pi" && placement.effort === "none"
+      ? "off"
+      : placement.effort,
     // Orca rejects --item with --on: the caller comments results on the item.
     ...(host ? ["--item", options.item] : []),
     "--spec-file",

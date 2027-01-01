@@ -14,6 +14,7 @@ import {
   resolveHostPlacement,
 } from '../src/lib/sdlc-config.js'
 import { runCli } from '../src/cli.js'
+import { WORKSPACE_RECIPE_ID, planWorkerStart } from '../bin/lib/start-agent.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const directories = []
@@ -741,5 +742,135 @@ describe('sdlc config CLI command', () => {
     })
     expect(bad.status).toBe(1)
     expect(bad.stderr).toMatch(/opencode-go/)
+  })
+})
+
+describe('start-agent Pi effort none-to-off mapping', () => {
+  const proof = {
+    schemaVersion: 1,
+    computer: 'keith-computer',
+    containerId: 'a'.repeat(64),
+    environmentId: 'paired-environment',
+    model: 'opencode/glm-5.3',
+    effort: 'medium',
+    recordedAt: '2026-12-20T00:00:00.000Z',
+    evidence: { restartExit: 0, modelExit: 0, probesExit: 0, manifestExit: 0 },
+  }
+  const effortArg = (argv) => argv[argv.indexOf('--effort') + 1]
+
+  it('maps effort none to off for Pi in workspace, host, and computer branches', () => {
+    const piNoneConfig = {
+      ...DEFAULT_SDLC_CONFIG,
+      host: {
+        ...DEFAULT_SDLC_CONFIG.host,
+        workers: {
+          agent: 'pi',
+          model: 'openai-codex/gpt-6.1-sol',
+          effort: 'none',
+        },
+      },
+      container: {
+        workers: {
+          agent: 'pi',
+          model: 'opencode/glm-5.3',
+          effort: 'none',
+        },
+      },
+    }
+
+    const wsArgs = planWorkerStart(
+      {
+        target: 'workspace',
+        repo: 'JamesMillerBlog/agent-tools',
+        ticket: 'JAM-453',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      undefined,
+      undefined,
+      null,
+      piNoneConfig,
+      ['--recipe', WORKSPACE_RECIPE_ID],
+    )
+    expect(effortArg(wsArgs)).toBe('off')
+
+    const hostArgs = planWorkerStart(
+      {
+        target: 'host',
+        repo: 'agent-tools',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      undefined,
+      undefined,
+      null,
+      piNoneConfig,
+    )
+    expect(effortArg(hostArgs)).toBe('off')
+
+    const computerArgs = planWorkerStart(
+      {
+        target: 'keith-computer',
+        repo: 'agent-tools',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      proof,
+      'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+      null,
+      piNoneConfig,
+    )
+    expect(effortArg(computerArgs)).toBe('off')
+  })
+
+  it('passes non-Pi none and other Pi effort values through unchanged', () => {
+    const agNoneConfig = {
+      ...DEFAULT_SDLC_CONFIG,
+      host: {
+        ...DEFAULT_SDLC_CONFIG.host,
+        workers: {
+          agent: 'antigravity',
+          model: 'gemini-helium',
+          effort: 'none',
+        },
+      },
+      container: {
+        workers: {
+          agent: 'pi',
+          model: 'opencode/glm-5.3',
+          effort: 'low',
+        },
+      },
+    }
+
+    const hostArgs = planWorkerStart(
+      {
+        target: 'host',
+        repo: 'agent-tools',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      undefined,
+      undefined,
+      null,
+      agNoneConfig,
+    )
+    expect(effortArg(hostArgs)).toBe('none')
+
+    const wsArgs = planWorkerStart(
+      {
+        target: 'workspace',
+        repo: 'JamesMillerBlog/agent-tools',
+        ticket: 'JAM-453',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      undefined,
+      undefined,
+      null,
+      agNoneConfig,
+      ['--recipe', WORKSPACE_RECIPE_ID],
+    )
+    expect(effortArg(wsArgs)).toBe('low')
   })
 })

@@ -434,6 +434,7 @@ describe("REQ-GPL-3: display-only byte-identity for signed payload, contract has
       hash: e2.hash,
       approvedAt: "<approvedAt>",
       exp: EXP,
+      mergeGrant: true,
     })}\n\nCanonical contract JSON:\n${e2.canonical}`;
     const singleCode = [...singleExact.descendants()].find((d) => d.tag === "code");
     expect(singleCode.textContent).toBe(expectedSinglePreview);
@@ -502,8 +503,8 @@ describe("REQ-GPL-3: display-only byte-identity for signed payload, contract has
       scope: { kind: "tickets", label: "JAM-441, JAM-443" },
       permissions: {
         approvePlans: true,
-        plannerAmendments: false,
-        mergeWhenReady: false,
+        plannerAmendments: true,
+        mergeWhenReady: true,
       },
       entries: [
         { repo: REPO, ticket: "JAM-441", hash: e1.hash },

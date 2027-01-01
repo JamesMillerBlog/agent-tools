@@ -91,7 +91,7 @@ describe("REQ-AGO-2: authenticated command-level credential ordering fails befor
       /Unsupported SDLC_AGENT_HARNESS:\s*unknown/,
     );
     expect(
-      unknownHarness.calls.some((c) => c.command === "docker" && c.args[0] === "run"),
+      unknownHarness.calls.some((c) => c.command === "docker"),
     ).toBe(false);
     expect(
       unknownHarness.calls.some((c) => c.command === "/usr/bin/security"),
@@ -115,7 +115,7 @@ describe("REQ-AGO-2: authenticated command-level credential ordering fails befor
       /Unsupported Antigravity model:\s*opencode\/glm-5\.3/,
     );
     expect(
-      badModel.calls.some((c) => c.command === "docker" && c.args[0] === "run"),
+      badModel.calls.some((c) => c.command === "docker"),
     ).toBe(false);
     expect(
       badModel.calls.some((c) => c.command === "/usr/bin/security"),

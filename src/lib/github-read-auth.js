@@ -3,11 +3,14 @@
 // Never reads GH_TOKEN/GITHUB_TOKEN or host keychain, never falls back to anonymous requests,
 // and redacts the token from all thrown error messages.
 import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { ghTokenFromEnv, sdlcGhToken } from "./contract-authority.js";
 
 const API = "https://api.github.com";
 const execFileAsync = promisify(execFile);
+// The checkout-local entry point (same checkout this file lives in), so minting works without sdlc on PATH.
+const SDLC_BIN = fileURLToPath(new URL("../../bin/sdlc", import.meta.url));
 
 async function defaultMintToken(repo) {
   if (!repo) {
@@ -16,8 +19,8 @@ async function defaultMintToken(repo) {
     );
   }
   const { stdout } = await execFileAsync(
-    "sdlc",
-    ["token", "mint", "--repo", repo, "--raw"],
+    process.execPath,
+    [SDLC_BIN, "token", "mint", "--repo", repo, "--raw"],
     { timeout: 30_000, maxBuffer: 64 * 1024 },
   );
   return stdout.trim();

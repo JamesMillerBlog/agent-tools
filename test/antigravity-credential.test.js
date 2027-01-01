@@ -1,6 +1,6 @@
 // @ts-check
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ import {
   ANTIGRAVITY_WRITE,
   restoreRuntimeSecrets,
 } from "../src/commands/recipe.js";
+import { ANTIGRAVITY_BOOTSTRAP_WRITE } from "../src/lib/antigravity-provider.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const REPO = "JamesMillerBlog/agent-tools";
@@ -34,7 +35,19 @@ describe("REQ-AGB-1: dedicated 64m tmpfs and exclusive credentialPlan for antigr
       ticket: "JAM-396",
       harness: "antigravity",
     });
-    expect(agArgs.join(" ")).toMatch(/--tmpfs\s+\/run\/sdlc\/antigravity:.*size=64m/);
+    const agTmpfsIdx = agArgs.findIndex(
+      (arg, i) => arg === "--tmpfs" && agArgs[i + 1]?.startsWith("/run/sdlc/antigravity:"),
+    );
+    expect(agTmpfsIdx).toBeGreaterThanOrEqual(0);
+    const agTmpfsSpec = agArgs[agTmpfsIdx + 1];
+    expect(agTmpfsSpec).toContain("size=64m");
+    const agTmpfsOpts = new Set(agTmpfsSpec.slice("/run/sdlc/antigravity:".length).split(","));
+    expect(agTmpfsOpts.has("uid=1001")).toBe(true);
+    expect(agTmpfsOpts.has("gid=1001")).toBe(true);
+    expect(agTmpfsOpts.has("mode=0700")).toBe(true);
+    expect(agTmpfsOpts.has("noexec")).toBe(true);
+    expect(agTmpfsOpts.has("nosuid")).toBe(true);
+    expect(agTmpfsOpts.has("nodev")).toBe(true);
 
     const piWsArgs = dockerRunArgs({
       name: WS_CONTAINER,
@@ -73,7 +86,10 @@ describe("REQ-AGB-2: stdin-only tmpfs-checked ANTIGRAVITY_WRITE and Keychain iso
     expect(ANTIGRAVITY_WRITE).toContain("0400");
     expect(ANTIGRAVITY_WRITE).toContain("1001:1001");
 
-    const secret = "fixture-ag-token-value-1234";
+    const secret = JSON.stringify({
+      token: { refresh_token: "fixture-ag-token-value-1234", token_type: "Bearer" },
+      auth_method: "consumer",
+    });
     const calls = [];
     const processRunner = vi.fn(async (cmd, args, stdin) => {
       calls.push({ cmd, args, stdin });
@@ -118,6 +134,9 @@ describe("REQ-AGB-2: stdin-only tmpfs-checked ANTIGRAVITY_WRITE and Keychain iso
 
     const writeCall = calls.find((c) => c.stdin === secret);
     expect(writeCall).toBeTruthy();
+    expect(writeCall.args).toContain("-u");
+    expect(writeCall.args[writeCall.args.indexOf("-u") + 1]).toBe("agent");
+    expect(writeCall.args).not.toContain("root");
     expect(JSON.stringify(writeCall.args)).not.toContain(secret);
 
     const emptyRunner = vi.fn(async (cmd, args) => {
@@ -189,5 +208,33 @@ describe("REQ-AGB-5: scanBotHome rejects exact credential filename and Google/An
 
     writeFileSync(join(bot, "oauth.txt"), `ya29.${"a".repeat(40)}`);
     expect(await scanBotHome(bot)).toBe(false);
+  });
+});
+
+describe("REQ-AGB-6: ANTIGRAVITY_WRITE and ANTIGRAVITY_BOOTSTRAP_WRITE run unprivileged with exclusive staging", () => {
+  it("REQ-AGB-6 passes sh -n, uses mktemp instead of $$, avoids install -o/-g, and runs both docker exec sites as agent", () => {
+    for (const [label, script] of [
+      ["ANTIGRAVITY_WRITE", ANTIGRAVITY_WRITE],
+      ["ANTIGRAVITY_BOOTSTRAP_WRITE", ANTIGRAVITY_BOOTSTRAP_WRITE],
+    ]) {
+      const check = spawnSync("sh", ["-n"], { input: script, encoding: "utf8" });
+      expect(check.status, `${label} failed sh -n: ${check.stderr}`).toBe(0);
+      expect(script, label).toMatch(/mktemp\s+"?\$?\{?mountpoint\}?\/antigravity-cli\/\.antigravity-oauth-token\.XXXXXX"?/);
+      expect(script, label).not.toContain("$$");
+      expect(script, label).toContain("0400");
+      expect(script, label).toContain("1001:1001");
+      expect(script, label).not.toMatch(/install\s+-d\s+.*-o\s+1001/);
+      expect(script, label).not.toMatch(/install\s+-d\s+.*-g\s+1001/);
+    }
+
+    const recipeSrc = readFileSync(join(REPO_ROOT, "src/commands/recipe.js"), "utf8");
+    const execLines = recipeSrc
+      .split("\n")
+      .filter((line) => line.includes("ANTIGRAVITY_WRITE") && line.includes('"exec"'));
+    expect(execLines).toHaveLength(2);
+    for (const line of execLines) {
+      expect(line).toContain('"-u", "agent"');
+      expect(line).not.toContain('"-u", "root"');
+    }
   });
 });

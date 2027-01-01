@@ -172,7 +172,7 @@ function fixture() {
     evidence: {
       correlationId: "fixture-correlation",
       head: "a".repeat(40),
-      target: "sdlc-computer",
+      target: "workspace",
     },
   }));
   const execute = vi.fn(async (command) => {
@@ -512,7 +512,7 @@ describe("REQ-KEITH-04: keith-in-container-checks machine records (JAM-359 shape
         .map(([command]) => command)
         .find((command) => command.check === "contained-worker");
       expect(worker.argv).toEqual(
-        expect.arrayContaining(["--on", "sdlc-computer"]),
+        expect.arrayContaining(["--on", "workspace"]),
       );
       expect(worker.argv).not.toContain("--environment");
       expect(worker.environment).toBe("keith-computer");

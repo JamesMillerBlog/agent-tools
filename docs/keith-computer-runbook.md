@@ -226,7 +226,7 @@ Checks that depend on Keith's own tooling read argv from `keith-checks.json` in 
   "item-list": { "argv": ["<list items>"] },
   "item-add": { "argv": ["<add item>"] },
   "item-comment": { "argv": ["<comment on item>"] },
-  "contained-worker": { "argv": ["orca", "orchestration", "worker-start", "--on", "{{on}}", "..."], "expectStdout": "\"target\"\\s*:\\s*\"sdlc-computer\"" }
+  "contained-worker": { "argv": ["orca", "orchestration", "worker-start", "--on", "{{on}}", "..."], "expectStdout": "\"target\"\\s*:\\s*\"workspace\"" }
 }
 ```
 

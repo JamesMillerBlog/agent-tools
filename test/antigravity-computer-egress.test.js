@@ -79,7 +79,6 @@ function makeCreateHarness(extraEnv) {
     ORCA_VM_INSTANCE_ID: WS_INSTANCE,
     SDLC_IMAGE: "sdlc-local",
     SDLC_REPO: "JamesMillerBlog/blog",
-    SDLC_PUBLIC_CLONE: "1",
     ...extraEnv,
   };
   const mint = async () => {
@@ -171,6 +170,7 @@ describe("REQ-AGC-1: per-workspace antigravity placement decision (no shared nam
     expect(unknownRes.exitCode).not.toBe(0);
     expect(unknownRes.data).toBeNull();
     expect(unknownRes.errors.length).toBeGreaterThan(0);
+    expect(unknownRes.errors.join("\n")).toMatch(/Unsupported SDLC_AGENT_HARNESS:\s*unknown/);
     expect(
       unknownHarness.calls.some((c) => c.command === "docker" && c.args[0] === "run"),
     ).toBe(false);
@@ -192,6 +192,7 @@ describe("REQ-AGC-1: per-workspace antigravity placement decision (no shared nam
     expect(badModelRes.exitCode).not.toBe(0);
     expect(badModelRes.data).toBeNull();
     expect(badModelRes.errors.length).toBeGreaterThan(0);
+    expect(badModelRes.errors.join("\n")).toMatch(/Unsupported Antigravity model:\s*opencode\/glm-5\.3/);
     expect(
       badModel.calls.some((c) => c.command === "docker" && c.args[0] === "run"),
     ).toBe(false);

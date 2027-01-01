@@ -1,5 +1,14 @@
 # Container computer (JAM-351)
 
+## Retirement of sdlc-computer
+
+`sdlc-computer` (the legacy shared persistent container) is retired and replaced
+by the per-workspace launcher: `node bin/workspace-agent.mjs --ticket <JAM-n> --repo <owner/repo> --harness <pi|antigravity> --spec-file <path>` (`claude` is unsupported until JAM-432; `bin/start-agent.mjs --target workspace` is currently unavailable because `WORKSPACE_RECIPE_ARGS` is `null`).
+- `bin/computer-bridge-supervise.mjs` no longer supervises `sdlc-computer` (it keeps `keith-computer`).
+- `bin/lib/start-agent.mjs` (`main` and `planWorkerStart`) refuses `--target sdlc-computer` before reading the proof marker or inspecting containers, with an error pointing to `node bin/workspace-agent.mjs --ticket <JAM-n> --repo <owner/repo> --harness <pi|antigravity>` with `--spec-file <path>` (or `--spec-stdin`) and noting that `--target workspace` is unavailable while `WORKSPACE_RECIPE_ARGS` is `null`.
+- `keith-computer`, `authtest-computer`, and the contained publish route (`src/commands/push-from-container.js`) remain intact.
+- Stopping the retired container (`docker stop orca-mac-docker-computer || true`) depends on [JAM-438](https://linear.app/james-miller-home-lab/issue/JAM-438) for Keith's contained-worker check.
+
 Host workers build this route; `opencode/glm-5.3` workers execute inside the
 paired computer. This is an explicit placement default, not a restriction on
 other Mac workers. No live bots, projects, or existing setups are changed.
@@ -101,27 +110,26 @@ this bootstrap does not broaden the existing token to cover multiple repos.
 
 ## Default remote worker command
 
-The coordinator, not a dispatched worker, places work on another computer.
-Discover computer-local repo IDs first:
+`sdlc-computer` is retired. The coordinator, not a dispatched worker, launches
+ephemeral per-workspace containers with `bin/workspace-agent.mjs`, passing the
+task via `--spec-file`:
 
 ```sh
-orca repo list --environment sdlc-computer --json
-orca orchestration worker-start --on sdlc-computer \
-  --worktree new-child --repo id:<computer-repo-id> \
-  --agent pi --model opencode/glm-5.3 --effort medium \
-  --item <n> --spec-file /path/to/task.md
+node bin/workspace-agent.mjs \
+  --ticket <JAM-n> --repo JamesMillerBlog/agent-tools \
+  --harness <pi|antigravity> --spec-file /path/to/task.md
 ```
 
-Scripted default (Keith and every bot), resolving the remote repo ID, requiring
-the lifecycle proof marker and refusing any model/agent/effort override or
-local fallback:
+For host workers (defaulting to `antigravity gemini-helium medium`):
 
 ```sh
-bin/start-agent --target sdlc-computer --repo JamesMillerBlog/agent-tools \
-  --item 66 --spec-file /path/to/task.md
 bin/start-agent --target host --repo JamesMillerBlog/agent-tools \
   --item 66 --spec-file /path/to/task.md   # defaults to antigravity gemini-helium medium
 ```
+
+Targeting the retired `sdlc-computer` via `bin/start-agent` is refused, and
+`--target workspace` is currently unavailable because `WORKSPACE_RECIPE_ARGS`
+is `null`.
 
 ## Host model config and fallback
 

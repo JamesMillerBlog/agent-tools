@@ -1160,7 +1160,7 @@ describe("REQ-SCOPE-6: batch page hash verification, 3 permission checkboxes, co
       return { doc, credentials, postedBodies, app };
     };
 
-    // 1. Default state: plans-only (approvePlans=true, plannerAmendments=false, mergeWhenReady=false)
+    // 1. Default state: all three permissions ticked (approvePlans=true, plannerAmendments=true, mergeWhenReady=true)
     const hDef = makeHarness();
     await hDef.app.start();
     const findInput = (doc, cls) =>
@@ -1171,8 +1171,8 @@ describe("REQ-SCOPE-6: batch page hash verification, 3 permission checkboxes, co
     const cbAmend = findInput(hDef.doc, "perm-planner-amendments");
     const cbMerge = findInput(hDef.doc, "perm-merge-when-ready");
     expect(cbPlans?.checked).toBe(true);
-    expect(cbAmend?.checked).toBe(false);
-    expect(cbMerge?.checked).toBe(false);
+    expect(cbAmend?.checked).toBe(true);
+    expect(cbMerge?.checked).toBe(true);
     expect(hDef.doc.byId.list.textContent).toContain("Batch Approval");
     expect(hDef.doc.byId.list.textContent).toContain(e1.hash);
 
@@ -1185,34 +1185,34 @@ describe("REQ-SCOPE-6: batch page hash verification, 3 permission checkboxes, co
     expect(vDef.valid).toBe(true);
     expect(vDef.batch.permissions).toEqual({
       approvePlans: true,
-      plannerAmendments: false,
-      mergeWhenReady: false,
+      plannerAmendments: true,
+      mergeWhenReady: true,
     });
 
-    // 2. Toggle plannerAmendments + mergeWhenReady ON -> both signed into payload
-    const hAll = makeHarness();
-    await hAll.app.start();
-    const aAmend = findInput(hAll.doc, "perm-planner-amendments");
-    const aMerge = findInput(hAll.doc, "perm-merge-when-ready");
-    aAmend.checked = true;
+    // 2. Toggle plannerAmendments + mergeWhenReady OFF -> both signed false into payload
+    const hOff = makeHarness();
+    await hOff.app.start();
+    const aAmend = findInput(hOff.doc, "perm-planner-amendments");
+    const aMerge = findInput(hOff.doc, "perm-merge-when-ready");
+    aAmend.checked = false;
     for (const fn of aAmend.listeners.change ?? []) await fn({ target: aAmend });
-    aMerge.checked = true;
+    aMerge.checked = false;
     for (const fn of aMerge.listeners.change ?? []) await fn({ target: aMerge });
-    expect(hAll.doc.byId.list.textContent).toContain('"plannerAmendments":true');
-    expect(hAll.doc.byId.list.textContent).toContain('"mergeWhenReady":true');
+    expect(hOff.doc.byId.list.textContent).toContain('"plannerAmendments":false');
+    expect(hOff.doc.byId.list.textContent).toContain('"mergeWhenReady":false');
 
-    await hAll.app.sign();
-    expect(hAll.credentials.get).toHaveBeenCalledTimes(1);
-    const vAll = contractGrant.verifyContractBatchGrant(
-      hAll.postedBodies[0].line,
+    await hOff.app.sign();
+    expect(hOff.credentials.get).toHaveBeenCalledTimes(1);
+    const vOff = contractGrant.verifyContractBatchGrant(
+      hOff.postedBodies[0].line,
       { ...auth.credential, credentialId: synthCredId },
       NOW,
     );
-    expect(vAll.valid).toBe(true);
-    expect(vAll.batch.permissions).toEqual({
+    expect(vOff.valid).toBe(true);
+    expect(vOff.batch.permissions).toEqual({
       approvePlans: true,
-      plannerAmendments: true,
-      mergeWhenReady: true,
+      plannerAmendments: false,
+      mergeWhenReady: false,
     });
 
     // Single-ticket fallback (?kind=contract) unchanged

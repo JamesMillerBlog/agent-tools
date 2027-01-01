@@ -20,6 +20,7 @@ const check = (name, conclusion = 'SUCCESS', over = {}) => ({ __typename: 'Check
 const gql = ({ number = 7, state = 'CLEAN', head = H1, body = BODY, checks, prState = 'OPEN', draft = false } = {}) => ({ data: { repository: { pullRequest: {
   number, state: prState, isDraft: draft, body, mergeable: 'MERGEABLE', mergeStateStatus: state, headRefOid: head, baseRefName: 'main', baseRefOid: 'c'.repeat(40),
   mergeCommit: prState === 'MERGED' ? { oid: 'd'.repeat(40) } : null,
+  reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { nodes: checks ?? [check('test'), check('sdlc / grant-valid')] } } } }] } } } } });
 const run = (id, status = 'completed', conclusion = 'success', t = '2026-12-20T11:55:00Z') => ({ id, status, conclusion, completed_at: status === 'completed' ? t : null });
 

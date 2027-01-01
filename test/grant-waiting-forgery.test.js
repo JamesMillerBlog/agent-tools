@@ -165,6 +165,7 @@ describe('REQ-GVF-1: single producer, workflow permissions, competing runs, and 
       headRefOid: SHA,
       baseRefName: 'main',
       baseRefOid: 'b'.repeat(40),
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
       commits: { nodes: [{ commit: { oid: SHA, statusCheckRollup: { contexts: { nodes: [] } } } }] },
     };
     const gh = async args => {

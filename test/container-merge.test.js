@@ -99,6 +99,7 @@ function makeFakePr({
           author: { login: "agent-sdlc-tools", __typename: "Bot" },
           headRepository: { nameWithOwner: headRepo },
           baseRepository: { nameWithOwner: baseRepo },
+          reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
           commits: {
             nodes: [
               {

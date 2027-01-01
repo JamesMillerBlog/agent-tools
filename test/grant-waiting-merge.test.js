@@ -50,6 +50,7 @@ describe('REQ-GVM-1: merge-pr exits 1 immediately while grant-valid is pending',
       headRefOid: SHA,
       baseRefName: 'main',
       baseRefOid: 'b'.repeat(40),
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
       commits: {
         nodes: [{
           commit: {

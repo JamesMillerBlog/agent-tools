@@ -21,13 +21,64 @@ const SHA40_RE = /^[a-f0-9]{40}$/;
 const SHA64_RE = /^[a-f0-9]{64}$/;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const OUTPUT_KEYS = ['allowedFiles', 'hash', 'head', 'repo', 'ticket', 'v'];
+const OUTPUT_KEYS_WITH_RESTRICTED = [
+  'allowedFiles',
+  'hash',
+  'head',
+  'repo',
+  'restrictedFiles',
+  'ticket',
+  'v',
+];
+const MAX_RESTRICTED_FILES = 256;
 const MULTIPART_KEYS = ['d', 'i', 'n', 'p', 'v'];
 const IS_CANONICAL_ISO = (value) =>
   typeof value === 'string' &&
   /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
   new Date(value).toISOString() === value;
 
-export function formatContractGateAnnotations({ repo, ticket, head, hash, allowedFiles }) {
+function isLiteralRepoPath(p) {
+  if (typeof p !== 'string' || !p || p.startsWith('/') || p.includes('\\') || /[*?]/.test(p)) {
+    return false;
+  }
+  if (p.startsWith('test/plan-')) return false;
+  const parts = p.split('/');
+  if (parts.some((seg) => !seg || seg === '.' || seg === '..')) return false;
+  return true;
+}
+
+function validateRestrictedFiles(restrictedFiles, allowedFiles, locked = LOCKED) {
+  if (!Array.isArray(restrictedFiles) || restrictedFiles.length === 0 || restrictedFiles.length > MAX_RESTRICTED_FILES) {
+    throw new Error('restrictedFiles must be a non-empty array of 1..256 entries');
+  }
+  const seen = new Set();
+  for (const p of restrictedFiles) {
+    if (!isLiteralRepoPath(p)) {
+      throw new Error(`restrictedFiles entry must be a literal repo-relative path: ${String(p)}`);
+    }
+    if (seen.has(p)) {
+      throw new Error(`duplicate restrictedFiles entry: ${p}`);
+    }
+    if (!locked.some((lock) => matchesContractGlob(lock, p))) {
+      throw new Error(`restrictedFiles entry does not match any locked pattern: ${p}`);
+    }
+    if (!Array.isArray(allowedFiles) || !allowedFiles.includes(p)) {
+      throw new Error(`restrictedFiles entry must be explicitly listed in allowedFiles: ${p}`);
+    }
+    seen.add(p);
+  }
+  return [...seen].sort();
+}
+
+export function formatContractGateAnnotations({
+  repo,
+  ticket,
+  head,
+  hash,
+  allowedFiles,
+  restrictedFiles,
+  locked = LOCKED,
+}) {
   if (typeof repo !== 'string' || !repo.trim()) {
     throw new Error('invalid repo for contract gate annotation');
   }
@@ -43,7 +94,13 @@ export function formatContractGateAnnotations({ repo, ticket, head, hash, allowe
   if (!Array.isArray(allowedFiles) || allowedFiles.length === 0) {
     throw new Error('allowedFiles must be a non-empty array');
   }
-  const validated = allowedFiles.map((glob) => validateContractGlob(glob, LOCKED));
+  const validatedRestricted =
+    restrictedFiles !== undefined
+      ? validateRestrictedFiles(restrictedFiles, allowedFiles, locked)
+      : undefined;
+  const validated = allowedFiles.map((glob) =>
+    validateContractGlob(glob, locked, [], validatedRestricted ?? []),
+  );
   const payload = canonicalContract({
     v: 1,
     repo,
@@ -51,6 +108,7 @@ export function formatContractGateAnnotations({ repo, ticket, head, hash, allowe
     head,
     hash,
     allowedFiles: validated,
+    ...(validatedRestricted !== undefined ? { restrictedFiles: validatedRestricted } : {}),
   });
   if (Buffer.byteLength(payload, 'utf8') <= MAX_ANNOTATION_MESSAGE_LENGTH) {
     return [`::notice title=${CONTRACT_GATE_OUTPUT_TITLE}::${payload}`];
@@ -85,7 +143,8 @@ function validateContractGatePayload(parsed, expected = {}) {
     return { ok: false, code: 'contract_gate_output_invalid', reason: 'annotation payload is not an object' };
   }
   const keys = Object.keys(parsed).sort();
-  if (keys.join(',') !== OUTPUT_KEYS.join(',')) {
+  const keyStr = keys.join(',');
+  if (keyStr !== OUTPUT_KEYS.join(',') && keyStr !== OUTPUT_KEYS_WITH_RESTRICTED.join(',')) {
     return { ok: false, code: 'contract_gate_output_invalid', reason: 'annotation payload has unexpected keys' };
   }
   if (parsed.v !== 1) {
@@ -106,9 +165,23 @@ function validateContractGatePayload(parsed, expected = {}) {
   if (!Array.isArray(parsed.allowedFiles) || parsed.allowedFiles.length === 0) {
     return { ok: false, code: 'contract_gate_output_invalid', reason: 'annotation allowedFiles must be non-empty' };
   }
+  let restrictedFiles;
+  if (parsed.restrictedFiles !== undefined) {
+    try {
+      restrictedFiles = validateRestrictedFiles(parsed.restrictedFiles, parsed.allowedFiles, LOCKED);
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'contract_gate_output_invalid',
+        reason: `annotation restrictedFiles invalid: ${err instanceof Error ? err.message : 'invalid restrictedFiles'}`,
+      };
+    }
+  }
   let allowedFiles;
   try {
-    allowedFiles = parsed.allowedFiles.map((glob) => validateContractGlob(glob, LOCKED));
+    allowedFiles = parsed.allowedFiles.map((glob) =>
+      validateContractGlob(glob, LOCKED, [], restrictedFiles ?? []),
+    );
   } catch (err) {
     return {
       ok: false,
@@ -132,9 +205,11 @@ function validateContractGatePayload(parsed, expected = {}) {
     head: parsed.head,
     hash: parsed.hash,
     allowedFiles,
+    ...(restrictedFiles !== undefined ? { restrictedFiles } : {}),
     contract: {
       hash: parsed.hash,
       'allowed-files': allowedFiles,
+      ...(restrictedFiles !== undefined ? { 'restricted-files': restrictedFiles } : {}),
     },
   };
 }
@@ -320,9 +395,26 @@ export async function verifyPlannerTestsUnchanged(plannerTests, readFileAtHead) 
   return { ok: true, verifiedPlannerTests };
 }
 
-export function checkNoLockedPaths(files, lockedPatterns = LOCKED) {
+export function checkNoLockedPaths(
+  files,
+  lockedPatterns = LOCKED,
+  { restrictedGrantVerified = false, restrictedFiles = [] } = {},
+) {
   if (!Array.isArray(files)) {
     return { ok: false, code: 'locked_path_changed', reason: 'PR changed files unavailable' };
+  }
+  const restrictedSet = new Set();
+  if (restrictedGrantVerified === true && Array.isArray(restrictedFiles)) {
+    for (const p of restrictedFiles) {
+      if (!isLiteralRepoPath(p)) {
+        return {
+          ok: false,
+          code: 'locked_path_changed',
+          reason: `invalid non-literal restrictedFiles entry: ${String(p)}`,
+        };
+      }
+      restrictedSet.add(p);
+    }
   }
   for (const file of files) {
     const paths = [file?.filename, ...(file?.previous_filename ? [file.previous_filename] : [])];
@@ -330,6 +422,9 @@ export function checkNoLockedPaths(files, lockedPatterns = LOCKED) {
       if (typeof p !== 'string' || !p) continue;
       for (const pattern of lockedPatterns) {
         if (matchesContractGlob(pattern, p)) {
+          if (restrictedGrantVerified === true && restrictedSet.has(p)) {
+            continue;
+          }
           return {
             ok: false,
             code: 'locked_path_changed',
@@ -354,6 +449,7 @@ export async function evaluateContractAsGrant({
   lockedPatterns = LOCKED,
   contractGateResult,
   readFileAtHead,
+  restrictedGrantVerified = false,
   now = Date.now(),
 }) {
   if (!contractGateResult?.ok) {
@@ -439,7 +535,12 @@ export async function evaluateContractAsGrant({
     };
   }
 
-  const lockCheck = checkNoLockedPaths(files, lockedPatterns);
+  const lockCheck = checkNoLockedPaths(files, lockedPatterns, {
+    restrictedGrantVerified: restrictedGrantVerified === true,
+    restrictedFiles: Array.isArray(contract?.['restricted-files'])
+      ? contract['restricted-files']
+      : [],
+  });
   if (!lockCheck.ok) {
     return {
       valid: false,

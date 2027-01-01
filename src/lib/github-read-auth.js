@@ -1,5 +1,5 @@
 // Authenticated read-only GitHub API helper (JAM-451).
-// Uses SDLC_GH_TOKEN (app installation token) or mintToken / `sdlc token mint --repo <repo> --raw`.
+// Uses SDLC_GH_TOKEN (app installation token) or mintToken / `sdlc token mint --repo <repo> --raw --read-only`.
 // Never reads GH_TOKEN/GITHUB_TOKEN or host keychain, never falls back to anonymous requests,
 // and redacts the token from all thrown error messages.
 import { execFile } from "node:child_process";
@@ -20,7 +20,7 @@ async function defaultMintToken(repo) {
   }
   const { stdout } = await execFileAsync(
     process.execPath,
-    [SDLC_BIN, "token", "mint", "--repo", repo, "--raw"],
+    [SDLC_BIN, "token", "mint", "--repo", repo, "--raw", "--read-only"],
     { timeout: 30_000, maxBuffer: 64 * 1024 },
   );
   return stdout.trim();

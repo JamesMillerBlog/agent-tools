@@ -461,6 +461,92 @@ describe('SDLC config validation and hard rules', () => {
       },
       /host\.unavailable/,
     ],
+    [
+      'dot-delimited high-effort variant on host.workers.model',
+      {
+        version: 1,
+        host: {
+          workers: {
+            agent: 'antigravity',
+            model: 'gemini-neon.high',
+            effort: 'medium',
+          },
+        },
+      },
+      /host\.workers\.model/,
+    ],
+    [
+      'colon-delimited high-effort variant on host.workers.model',
+      {
+        version: 1,
+        host: {
+          workers: {
+            agent: 'antigravity',
+            model: 'gemini-neon:high',
+            effort: 'medium',
+          },
+        },
+      },
+      /host\.workers\.model/,
+    ],
+    [
+      'invalid role harness string',
+      {
+        version: 1,
+        roles: { planner: { harness: 'bogus' } },
+      },
+      /roles\.planner\.harness/,
+    ],
+    [
+      'non-string role agent',
+      {
+        version: 1,
+        roles: { planner: { agent: 17 } },
+      },
+      /roles\.planner\.agent/,
+    ],
+    [
+      'opencode-go model in role',
+      {
+        version: 1,
+        roles: {
+          planner: {
+            harness: 'pi',
+            model: 'opencode-go/glm-5.3',
+            effort: 'medium',
+          },
+        },
+      },
+      /opencode-go/,
+    ],
+    [
+      'low effort for claude role (harness)',
+      {
+        version: 1,
+        roles: {
+          planner: {
+            harness: 'claude',
+            model: 'claude-sonnet-5-5',
+            effort: 'low',
+          },
+        },
+      },
+      /roles\.planner\.effort/,
+    ],
+    [
+      'low effort for claude role (agent)',
+      {
+        version: 1,
+        roles: {
+          planner: {
+            agent: 'claude',
+            model: 'claude-sonnet-5-5',
+            effort: 'low',
+          },
+        },
+      },
+      /roles\.planner\.effort/,
+    ],
   ])('refuses %s and names the field', (_, raw, pattern) => {
     expect(() => validateSdlcConfig(raw)).toThrow(SdlcConfigError)
     expect(() => validateSdlcConfig(raw)).toThrow(pattern)

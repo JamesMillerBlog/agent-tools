@@ -22,7 +22,7 @@ export const ALLOWED_ROLES = Object.freeze([
   'fix-builder',
 ])
 
-const HIGH_EFFORT_MODEL_VARIANT_RE = /(?:^|[\s(_/-])(x?high|max)(?:$|[\s)_/-])/i
+const HIGH_EFFORT_MODEL_VARIANT_RE = /(?:^|[\s(_/:.-])(x?high|max)(?:$|[\s)_/:.-])/i
 
 export const HOST_MODEL_ALLOWLIST = Object.freeze({
   antigravity: /^gemini-[a-z0-9._-]+$/,
@@ -438,6 +438,28 @@ export function validateSdlcConfig(raw) {
       }
       const roleObj = /** @type {Record<string, unknown>} */ (entry)
       assertAllowedKeys(roleObj, ['harness', 'agent', 'model', 'effort'], rolePrefix)
+      if ('agent' in roleObj) {
+        if (
+          typeof roleObj.agent !== 'string' ||
+          !ALLOWED_AGENTS.includes(roleObj.agent)
+        ) {
+          throw new SdlcConfigError(
+            `Invalid config field ${rolePrefix}.agent: must be one of ${ALLOWED_AGENTS.join(', ')}`,
+            `${rolePrefix}.agent`,
+          )
+        }
+      }
+      if ('harness' in roleObj) {
+        if (
+          typeof roleObj.harness !== 'string' ||
+          !ALLOWED_AGENTS.includes(roleObj.harness)
+        ) {
+          throw new SdlcConfigError(
+            `Invalid config field ${rolePrefix}.harness: must be one of ${ALLOWED_AGENTS.join(', ')}`,
+            `${rolePrefix}.harness`,
+          )
+        }
+      }
       if ('model' in roleObj) {
         if (typeof roleObj.model !== 'string' || !roleObj.model.trim()) {
           throw new SdlcConfigError(
@@ -446,9 +468,24 @@ export function validateSdlcConfig(raw) {
           )
         }
         assertNoHighEffortModelVariant(roleObj.model, `${rolePrefix}.model`)
+        if (/^opencode-go(\/|$)/i.test(roleObj.model)) {
+          throw new SdlcConfigError(
+            `Invalid config field ${rolePrefix}.model: opencode-go models are forbidden`,
+            `${rolePrefix}.model`,
+          )
+        }
       }
       if ('effort' in roleObj) {
         assertAllowedEffort(roleObj.effort, `${rolePrefix}.effort`)
+        if (
+          (roleObj.agent === 'claude' || roleObj.harness === 'claude') &&
+          roleObj.effort !== 'medium'
+        ) {
+          throw new SdlcConfigError(
+            `Invalid config field ${rolePrefix}.effort: claude is restricted to effort "medium"`,
+            `${rolePrefix}.effort`,
+          )
+        }
       }
       normalizedRoles[role] = /** @type {{ harness?: string, model?: string, effort?: string }} */ ({
         ...roleObj,

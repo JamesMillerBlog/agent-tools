@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -12,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  run as recipeRun,
   dockerRunArgs,
   credentialPlan,
   antigravityModeFromEnv,
@@ -50,8 +52,83 @@ function getImageDir() {
   return imageDirCache;
 }
 
+function makeCreateHarness(extraEnv) {
+  const home = mkdtempSync(join(tmpdir(), "jam397-create-"));
+  cleanups.push(home);
+  mkdirSync(join(home, ".config/sdlc/ssh"), { recursive: true });
+  mkdirSync(join(home, ".ssh"), { recursive: true });
+  writeFileSync(join(home, ".config/sdlc/ssh/id_ed25519"), "fixture-only");
+  writeFileSync(join(home, ".config/sdlc/private-terms"), "SENTINEL\n", { mode: 0o600 });
+  writeFileSync(join(home, ".ssh/known_hosts"), "");
+
+  const calls = [];
+  let mintCalls = 0;
+  const processRunner = async (command, args) => {
+    calls.push({ command, args });
+    if (command === "docker" && args[0] === "ps") return "";
+    if (command === "docker" && args[0] === "info") return "27.0.0";
+    if (command === "docker" && args[0] === "image")
+      return '["/usr/local/bin/sdlc-entrypoint"]';
+    if (command === "ssh-keygen")
+      return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest machine";
+    if (command === "docker" && args[0] === "run") return "a".repeat(64);
+    throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+  };
+  const env = {
+    HOME: home,
+    ORCA_VM_INSTANCE_ID: WS_INSTANCE,
+    SDLC_IMAGE: "sdlc-local",
+    SDLC_REPO: "JamesMillerBlog/blog",
+    SDLC_PUBLIC_CLONE: "1",
+    ...extraEnv,
+  };
+  const mint = async () => {
+    mintCalls++;
+    return { token: "fixture-tok", expiresAt: "2099-01-01T00:00:00Z" };
+  };
+  return {
+    env,
+    calls,
+    getMintCalls: () => mintCalls,
+    deps: { platform: "darwin", processRunner, mint },
+  };
+}
+
+function runEgressIpsSelector(entrypointPath, egressBaseValue) {
+  const ep = readFileSync(entrypointPath, "utf8");
+  const match = /^egress_ips\(\)\s*\{[\s\S]*?^\}/m.exec(ep);
+  if (!match) {
+    throw new Error(`Could not locate egress_ips() function in ${entrypointPath}`);
+  }
+  const scratch = mkdtempSync(join(tmpdir(), "jam397-egress-"));
+  cleanups.push(scratch);
+  const recordFile = join(scratch, "selected-base.txt");
+  const script = [
+    "set -eu",
+    `RECORD_FILE=${JSON.stringify(recordFile)}`,
+    'sed() { eval "last=\\$$#"; printf "%s" "$last" > "$RECORD_FILE"; printf "%s\\n" "api.github.com"; }',
+    'getent() { printf "%s\\n" "192.0.2.1 STREAM api.github.com"; }',
+    match[0],
+    "egress_ips",
+  ].join("\n");
+  const env = { PATH: process.env.PATH || "/usr/bin:/bin" };
+  if (egressBaseValue !== undefined) {
+    env.SDLC_EGRESS_BASE = egressBaseValue;
+  }
+  const res = spawnSync("sh", ["-c", script], { env, encoding: "utf8" });
+  const selectedBase = existsSync(recordFile)
+    ? readFileSync(recordFile, "utf8")
+    : null;
+  return {
+    status: res.status,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    selectedBase,
+  };
+}
+
 describe("REQ-AGC-1: per-workspace antigravity placement decision (no shared named computer)", () => {
-  it("REQ-AGC-1 enables antigravity mode only for workspace placements with SDLC_AGENT_HARNESS=antigravity and gemini-neon/gemini-helium, failing closed on invalid values or persistent profiles", () => {
+  it("REQ-AGC-1 enables antigravity mode only for workspace placements with SDLC_AGENT_HARNESS=antigravity and gemini-neon/gemini-helium, failing closed on invalid values or persistent profiles", async () => {
     expect(typeof antigravityModeFromEnv).toBe("function");
     expect(
       antigravityModeFromEnv(
@@ -83,6 +160,45 @@ describe("REQ-AGC-1: per-workspace antigravity placement decision (no shared nam
         "computer",
       ),
     ).toThrow(/persistent|workspace/i);
+
+    // Command-level create() enforcement: rejects unknown harness before starting Docker or minting secrets
+    const unknownHarness = makeCreateHarness({ SDLC_AGENT_HARNESS: "unknown" });
+    const unknownRes = await recipeRun(
+      ["create", "mac-docker"],
+      { env: unknownHarness.env, stdout: () => {}, stderr: () => {} },
+      unknownHarness.deps,
+    );
+    expect(unknownRes.exitCode).not.toBe(0);
+    expect(unknownRes.data).toBeNull();
+    expect(unknownRes.errors.length).toBeGreaterThan(0);
+    expect(
+      unknownHarness.calls.some((c) => c.command === "docker" && c.args[0] === "run"),
+    ).toBe(false);
+    expect(
+      unknownHarness.calls.some((c) => c.command === "/usr/bin/security"),
+    ).toBe(false);
+    expect(unknownHarness.getMintCalls()).toBe(0);
+
+    // Command-level create() enforcement: rejects antigravity with opencode/glm-5.3 before starting Docker
+    const badModel = makeCreateHarness({
+      SDLC_AGENT_HARNESS: "antigravity",
+      SDLC_AGENT_MODEL: "opencode/glm-5.3",
+    });
+    const badModelRes = await recipeRun(
+      ["create", "mac-docker"],
+      { env: badModel.env, stdout: () => {}, stderr: () => {} },
+      badModel.deps,
+    );
+    expect(badModelRes.exitCode).not.toBe(0);
+    expect(badModelRes.data).toBeNull();
+    expect(badModelRes.errors.length).toBeGreaterThan(0);
+    expect(
+      badModel.calls.some((c) => c.command === "docker" && c.args[0] === "run"),
+    ).toBe(false);
+    expect(
+      badModel.calls.some((c) => c.command === "/usr/bin/security"),
+    ).toBe(false);
+    expect(badModel.getMintCalls()).toBe(0);
   });
 });
 
@@ -214,17 +330,40 @@ describe("REQ-AGC-3: validateWorkspaceContainer enforces per-workspace egress, t
 });
 
 describe("REQ-AGC-4: entrypoint.sh enforces closed SDLC_EGRESS_BASE whitelist", () => {
-  it("REQ-AGC-4 accepts only /etc/sdlc/egress-allow or /etc/sdlc/egress-allow-antigravity and fails closed on any other value", () => {
-    const ep = readFileSync(
-      join(REPO_ROOT, "recipes/mac-docker/entrypoint.sh"),
-      "utf8",
-    );
-    expect(ep).toContain("/etc/sdlc/egress-allow-antigravity");
-    expect(ep).toContain("unsupported SDLC_EGRESS_BASE");
-    const chk = spawnSync("sh", ["-n", join(REPO_ROOT, "recipes/mac-docker/entrypoint.sh")], {
-      encoding: "utf8",
-    });
+  it("REQ-AGC-4 accepts only /etc/sdlc/egress-allow (including unset default) or /etc/sdlc/egress-allow-antigravity and fails closed on any other value", () => {
+    const epPath = join(REPO_ROOT, "recipes/mac-docker/entrypoint.sh");
+    const chk = spawnSync("sh", ["-n", epPath], { encoding: "utf8" });
     expect(chk.status).toBe(0);
+
+    // Default (unset SDLC_EGRESS_BASE) resolves to /etc/sdlc/egress-allow and succeeds
+    const defRes = runEgressIpsSelector(epPath, undefined);
+    expect(defRes.status, defRes.stderr).toBe(0);
+    expect(defRes.selectedBase).toBe("/etc/sdlc/egress-allow");
+    expect(defRes.stdout.trim()).toBe("192.0.2.1");
+
+    // Explicit default allowlist succeeds
+    const allowRes = runEgressIpsSelector(epPath, "/etc/sdlc/egress-allow");
+    expect(allowRes.status, allowRes.stderr).toBe(0);
+    expect(allowRes.selectedBase).toBe("/etc/sdlc/egress-allow");
+    expect(allowRes.stdout.trim()).toBe("192.0.2.1");
+
+    // Explicit Antigravity allowlist succeeds
+    const agRes = runEgressIpsSelector(epPath, "/etc/sdlc/egress-allow-antigravity");
+    expect(agRes.status, agRes.stderr).toBe(0);
+    expect(agRes.selectedBase).toBe("/etc/sdlc/egress-allow-antigravity");
+    expect(agRes.stdout.trim()).toBe("192.0.2.1");
+
+    // Unsupported paths MUST fail closed without reading any allowlist file
+    for (const bad of [
+      "/tmp/not-an-approved-base",
+      "/etc/passwd",
+      "/etc/sdlc/egress-allow-antigravity/extra",
+    ]) {
+      const badRes = runEgressIpsSelector(epPath, bad);
+      expect(badRes.status, `expected failure for ${bad}`).not.toBe(0);
+      expect(badRes.stderr).toMatch(/unsupported SDLC_EGRESS_BASE/i);
+      expect(badRes.selectedBase).toBeNull();
+    }
   });
 });
 

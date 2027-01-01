@@ -74,6 +74,9 @@ if (exitCode === 0 && result.enrolled === true && result.contractSummary) {
     head: result.contractSummary.headSha,
     hash: result.contractSummary.hash,
     allowedFiles: result.contractSummary.allowedFiles,
+    ...(result.contractSummary.restrictedFiles
+      ? { restrictedFiles: result.contractSummary.restrictedFiles }
+      : {}),
   });
   for (const line of annotations) {
     console.log(line);

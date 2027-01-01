@@ -43,6 +43,9 @@ export async function evaluateContractGate(input, deps = {}) {
           ...(loaded.contract?.["forbidden-files"]
             ? { forbiddenFiles: loaded.contract["forbidden-files"] }
             : {}),
+          ...(loaded.contract?.["restricted-files"]
+            ? { restrictedFiles: loaded.contract["restricted-files"] }
+            : {}),
           ...(loaded.contract?.plannerTests
             ? { plannerTests: loaded.contract.plannerTests }
             : {}),

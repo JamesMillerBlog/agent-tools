@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  main,
   planWorkerStart,
   parseOptions,
   launcherEnv,
@@ -10,6 +11,7 @@ import {
   hostPlacement,
   readHostModelState,
   resolveHostConfigSelection,
+  RETIRED_SDLC_COMPUTER_MESSAGE,
 } from "../bin/lib/start-agent.mjs";
 import { DEFAULT_SDLC_CONFIG } from "../src/lib/sdlc-config.js";
 import {
@@ -24,7 +26,7 @@ afterEach(async () => {
 });
 const proof = {
   schemaVersion: 1,
-  computer: "sdlc-computer",
+  computer: "keith-computer",
   containerId: "a".repeat(64),
   environmentId: "paired-environment",
   model: "opencode/glm-5.3",
@@ -57,12 +59,12 @@ describe("deterministic worker placement", () => {
   });
   it("proven computer chooses Pi glm medium and computer-local repo", () => {
     const args = planWorkerStart(
-      { ...options, target: "sdlc-computer" },
+      { ...options, target: "keith-computer" },
       proof,
       "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
     );
     expect(model(args)).toBe("opencode/glm-5.3");
-    expect(args.slice(2, 4)).toEqual(["--on", "sdlc-computer"]);
+    expect(args.slice(2, 4)).toEqual(["--on", "keith-computer"]);
     expect(args).toContain("id:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
     expect(args).not.toContain("--item");
     expect(args).not.toContain("66");
@@ -150,7 +152,7 @@ describe("deterministic worker placement", () => {
     ).toThrow("overrides"));
   it("computer target ignores the host state and stays glm", () => {
     const args = planWorkerStart(
-      { ...options, target: "sdlc-computer" },
+      { ...options, target: "keith-computer" },
       proof,
       "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
       "sonnet",
@@ -159,20 +161,48 @@ describe("deterministic worker placement", () => {
     expect(model(args)).toBe("opencode/glm-5.3");
     expect(effortAt(args)).toBe("medium");
   });
+  it("refuses retired sdlc-computer and points to workspace-agent.mjs with --spec-file", async () => {
+    expect(() =>
+      planWorkerStart(
+        { ...options, target: "sdlc-computer", ticket: "JAM-433" },
+        proof,
+        "abc",
+      ),
+    ).toThrow(RETIRED_SDLC_COMPUTER_MESSAGE);
+    await expect(
+      main(
+        [
+          "--target",
+          "sdlc-computer",
+          "--repo",
+          "JamesMillerBlog/agent-tools",
+          "--item",
+          "66",
+          "--spec-file",
+          "/tmp/does-not-need-to-exist.md",
+        ],
+        {
+          approveContract: async () => {
+            throw new Error("approveContract should not be called");
+          },
+        },
+      ),
+    ).rejects.toThrow(RETIRED_SDLC_COMPUTER_MESSAGE);
+  });
   it("refuses unknown and unproven computer targets", () => {
     expect(() =>
       planWorkerStart({ ...options, target: "unknown" }, proof, "abc"),
     ).toThrow();
     expect(() =>
       planWorkerStart(
-        { ...options, target: "sdlc-computer" },
+        { ...options, target: "keith-computer" },
         undefined,
         "abc",
       ),
     ).toThrow();
     expect(() =>
       planWorkerStart(
-        { ...options, target: "sdlc-computer" },
+        { ...options, target: "keith-computer" },
         { ...proof, evidence: { ...proof.evidence, modelExit: 1 } },
         "abc",
       ),
@@ -355,15 +385,15 @@ describe("lifecycle proof receipts", () => {
     const base = await mkdtemp(join(tmpdir(), "computer-marker-"));
     directories.push(base);
     await expect(readMarker("unknown", base)).rejects.toThrow("unproven");
-    await writeMarker("sdlc-computer", proof, base);
-    expect(await readMarker("sdlc-computer", base)).toEqual(proof);
-    const path = markerPath("sdlc-computer", base);
+    await writeMarker("keith-computer", proof, base);
+    expect(await readMarker("keith-computer", base)).toEqual(proof);
+    const path = markerPath("keith-computer", base);
     await chmod(path, 0o644);
-    await expect(readMarker("sdlc-computer", base)).rejects.toThrow("unproven");
+    await expect(readMarker("keith-computer", base)).rejects.toThrow("unproven");
     await writeFile(path, JSON.stringify({ ...proof, evidence: {} }), {
       mode: 0o600,
     });
     await chmod(path, 0o600);
-    await expect(readMarker("sdlc-computer", base)).rejects.toThrow("unproven");
+    await expect(readMarker("keith-computer", base)).rejects.toThrow("unproven");
   });
 });

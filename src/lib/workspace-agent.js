@@ -1,6 +1,7 @@
 // @ts-check
 import { randomBytes } from "node:crypto";
-import { lstat, readFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { open } from "node:fs/promises";
 import { repository } from "../commands/recipe.js";
 
 const TICKET_RE = /^[A-Z]+-\d+$/;
@@ -16,13 +17,11 @@ export const HARNESS_DEFAULTS = Object.freeze({
     bin: "pi",
     defaultModel: "opencode/glm-5.3",
     models: new Set(["opencode/glm-5.3"]),
-    specFlag: "--spec-file",
   }),
   antigravity: Object.freeze({
     bin: "agy",
     defaultModel: "gemini-helium",
     models: new Set(["gemini-neon", "gemini-helium"]),
-    specFlag: "--prompt-file",
   }),
 });
 
@@ -196,11 +195,24 @@ export function validateTaskSpec(raw) {
 }
 
 /**
+ * Format a task spec as a single-line NDJSON user event for agy stream-json stdin.
+ * @param {string | Buffer | Uint8Array} raw
+ * @returns {Buffer}
+ */
+export function formatAntigravityStreamInput(raw) {
+  const bytes = validateTaskSpec(raw);
+  const line = JSON.stringify({
+    event: "user",
+    message: { content: bytes.toString("utf8") },
+  });
+  return Buffer.from(`${line}\n`, "utf8");
+}
+
+/**
  * @param {{ specFile?: string, specStdin?: boolean }} opts
  * @param {{
  *   stdin?: AsyncIterable<Buffer | Uint8Array | string>,
- *   lstatFn?: typeof lstat,
- *   readFileFn?: typeof readFile,
+ *   openFn?: typeof open,
  * }} [deps={}]
  * @returns {Promise<Buffer | null>}
  */
@@ -214,23 +226,66 @@ export async function readTaskSpec(opts, deps = {}) {
     if (typeof specFile !== "string" || specFile.trim() === "") {
       throw new WorkspaceAgentError("Invalid or empty --spec-file value", 2);
     }
-    const statFn = deps.lstatFn ?? lstat;
-    const readFn = deps.readFileFn ?? readFile;
-    const info = await statFn(specFile);
-    if (info.isSymbolicLink() || !info.isFile()) {
-      throw new WorkspaceAgentError(
-        `--spec-file must be a regular file (not a symlink, directory, or device): ${specFile}`,
-        2,
-      );
+    const openHandle = deps.openFn ?? open;
+    const openFlags =
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    /** @type {import("node:fs/promises").FileHandle} */
+    let fh;
+    try {
+      fh = await openHandle(specFile, openFlags);
+    } catch (err) {
+      const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
+      if (code === "ELOOP" || code === "EISDIR") {
+        throw new WorkspaceAgentError(
+          `--spec-file must be a regular file (not a symlink, directory, or device): ${specFile}`,
+          2,
+        );
+      }
+      throw err;
     }
-    if (info.size > MAX_SPEC_BYTES) {
-      throw new WorkspaceAgentError(
-        `Task spec exceeds maximum size of ${MAX_SPEC_BYTES} bytes`,
-        2,
-      );
+    try {
+      const info = await fh.stat();
+      if (!info.isFile()) {
+        throw new WorkspaceAgentError(
+          `--spec-file must be a regular file (not a symlink, directory, or device): ${specFile}`,
+          2,
+        );
+      }
+      if (info.size > MAX_SPEC_BYTES) {
+        throw new WorkspaceAgentError(
+          `Task spec exceeds maximum size of ${MAX_SPEC_BYTES} bytes`,
+          2,
+        );
+      }
+      /** @type {Buffer} */
+      let raw;
+      if (typeof fh.read === "function") {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        let total = 0;
+        const maxRead = MAX_SPEC_BYTES + 1;
+        while (total < maxRead) {
+          const remaining = maxRead - total;
+          const buf = Buffer.allocUnsafe(Math.min(65536, remaining));
+          const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+          if (!bytesRead) break;
+          total += bytesRead;
+          if (total > MAX_SPEC_BYTES) {
+            throw new WorkspaceAgentError(
+              `Task spec exceeds maximum size of ${MAX_SPEC_BYTES} bytes`,
+              2,
+            );
+          }
+          chunks.push(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+        }
+        raw = Buffer.concat(chunks, total);
+      } else {
+        raw = await fh.readFile();
+      }
+      return validateTaskSpec(raw);
+    } finally {
+      await fh.close();
     }
-    const raw = await readFn(specFile);
-    return validateTaskSpec(raw);
   }
 
   if (specStdin) {
@@ -301,7 +356,11 @@ export function harnessCommandFor({ harness, model, specPath }) {
         2,
       );
     }
-    cmd.push(spec.specFlag, specPath);
+    if (harness === "pi") {
+      cmd.push("-p", `@${specPath}`);
+    } else if (harness === "antigravity") {
+      cmd.push("--input-format", "stream-json", "--output-format", "stream-json");
+    }
   }
   return cmd;
 }
@@ -340,7 +399,7 @@ export function parseRecipeResult(stdout) {
  * @param {{
  *   runRecipe: (args: string[], ctx: { env: Record<string, string> }) => Promise<{ exitCode: number, stdout: string }>,
  *   deliverSpec?: (ctx: { containerId: string, projectRoot: string, specPath: string, bytes: Buffer, env: Record<string, string> }) => Promise<void>,
- *   runHarness: (ctx: { containerId: string, projectRoot: string, argv: string[], env: Record<string, string> }) => Promise<any>,
+ *   runHarness: (ctx: { containerId: string, projectRoot: string, argv: string[], env: Record<string, string>, stdinInput?: Buffer }) => Promise<any>,
  *   env?: Record<string, string | undefined>,
  * }} deps
  */
@@ -350,6 +409,10 @@ export async function launchWorkspaceAgent(
 ) {
   const specBytes = opts.spec != null ? validateTaskSpec(opts.spec) : null;
   const specPath = specBytes ? SPEC_CONTAINER_PATH : undefined;
+  const stdinInput =
+    specBytes && opts.harness === "antigravity"
+      ? formatAntigravityStreamInput(specBytes)
+      : undefined;
   const wsEnv = buildWorkspaceEnv(opts, env);
   const argv = harnessCommandFor({ harness: opts.harness, model: opts.model, specPath });
   let created = false;
@@ -381,7 +444,7 @@ export async function launchWorkspaceAgent(
         env: wsEnv,
       });
     }
-    return await runHarness({ containerId, projectRoot, argv, env: wsEnv });
+    return await runHarness({ containerId, projectRoot, argv, env: wsEnv, stdinInput });
   } catch (err) {
     hasPrimaryError = true;
     throw err;

@@ -11,6 +11,9 @@ export const PERMISSIONS = Object.freeze({
   contents: 'write', pull_requests: 'write', metadata: 'read',
   checks: 'read', statuses: 'read', actions: 'read',
 })
+export const READ_ONLY_PERMISSIONS = Object.freeze({
+  contents: 'read', pull_requests: 'read', metadata: 'read',
+})
 const SERVICE = 'sdlc-worker-app-key'
 const ACCOUNT = 'JamesMillerBlog'
 const API = 'https://api.github.com'
@@ -23,6 +26,7 @@ const API = 'https://api.github.com'
  * @property {() => number} [now]
  * @property {ProcessRunner} [processRunner]
  * @property {string} [platform]
+ * @property {boolean} [readOnly]
  * @property {number} [timeoutMs] Approval wait only (test seam).
  */
 
@@ -211,35 +215,36 @@ export async function mintInstallationToken(repo, options = {}) {
       installation?.app_id?.toString() !== appId) {
     throw new TokenError('Configured installation does not match repository owner and App')
   }
+  const perms = options.readOnly ? READ_ONLY_PERMISSIONS : PERMISSIONS
   const result = await apiRequest(`/app/installations/${installationId}/access_tokens`, {
-    fetchImpl: options.fetchImpl, jwt, body: { repositories: [name], permissions: { ...PERMISSIONS } },
+    fetchImpl: options.fetchImpl, jwt, body: { repositories: [name], permissions: { ...perms } },
   })
   const expires = Date.parse(result?.expires_at)
   const repositories = result?.repositories
   const validPermissions = result?.permissions &&
-    Object.keys(result.permissions).length === Object.keys(PERMISSIONS).length &&
-    Object.entries(PERMISSIONS).every(([key, value]) => result.permissions[key] === value)
+    Object.keys(result.permissions).length === Object.keys(perms).length &&
+    Object.entries(perms).every(([key, value]) => result.permissions[key] === value)
   if (typeof result?.token !== 'string' || !result.token || /\s/.test(result.token) ||
       !Number.isFinite(expires) || expires <= now || !validPermissions ||
       !Array.isArray(repositories) || repositories.length !== 1 ||
       repositories[0]?.full_name?.toLowerCase() !== repo.toLowerCase()) {
     throw new TokenError('GitHub returned invalid or overbroad installation token metadata')
   }
-  return { token: result.token, token_expires_at: result.expires_at, repo, permissions: { ...PERMISSIONS } }
+  return { token: result.token, token_expires_at: result.expires_at, repo, permissions: { ...perms } }
 }
 
 /** @param {string[]} args */
 function parseArgs(args) {
   const [command, ...flags] = args
   /** @type {Record<string, string[]>} */
-  const allowed = { 'app-manifest': ['--open'], configure: ['--app-id', '--installation-id'], mint: ['--repo', '--raw'] }
-  if (!Object.hasOwn(allowed, command)) throw new TokenError('Usage: sdlc token app-manifest [--open] | configure --app-id ID --installation-id ID | mint --repo owner/repo [--raw]', 2)
+  const allowed = { 'app-manifest': ['--open'], configure: ['--app-id', '--installation-id'], mint: ['--repo', '--raw', '--read-only'] }
+  if (!Object.hasOwn(allowed, command)) throw new TokenError('Usage: sdlc token app-manifest [--open] | configure --app-id ID --installation-id ID | mint --repo owner/repo [--raw] [--read-only]', 2)
   /** @type {Record<string, string | boolean>} */
   const values = {}
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i]
     if (!allowed[command].includes(flag) || Object.hasOwn(values, flag)) throw new TokenError('Unknown or duplicate token option', 2)
-    if (flag === '--open' || flag === '--raw') values[flag] = true
+    if (flag === '--open' || flag === '--raw' || flag === '--read-only') values[flag] = true
     else {
       if (!flags[i + 1] || flags[i + 1].startsWith('--')) throw new TokenError('Missing token option value', 2)
       values[flag] = flags[++i]
@@ -356,7 +361,7 @@ export async function run(args, context = {}, dependencies = {}) {
     if (command === 'mint') {
       if (values['--raw'] && context.json) throw new TokenError('--raw cannot be combined with --json', 2)
       const repo = typeof values['--repo'] === 'string' ? values['--repo'] : ''
-      const { token, ...metadata } = await mintInstallationToken(repo, options)
+      const { token, ...metadata } = await mintInstallationToken(repo, { ...options, readOnly: Boolean(values['--read-only']) })
       data = metadata
       if (values['--raw']) {
         const output = context.stdout || (text => { process.stdout.write(text) })

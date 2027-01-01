@@ -200,14 +200,16 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
   return response(JSON.stringify(projected));
 }
 
-const SHORT_LINK_TTL_SECONDS = 86400;
+const SHORT_LINK_PREFIX = "/api/short-link";
+export const SHORT_LINK_MAX_BYTES = 160000;
+export const SHORT_LINK_TTL_SECONDS = 86400;
 
-function generateShortLinkId() {
+function randomShortLinkId() {
   const bytes = new Uint8Array(16);
   globalThis.crypto.getRandomValues(bytes);
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 async function handleShortLinkCreate(request, env, now) {
@@ -219,27 +221,24 @@ async function handleShortLinkCreate(request, env, now) {
     return response('{"error":"short_links_unavailable"}', 503);
   let body;
   try {
-    const raw = await request.text();
-    if (!raw || raw.length > API_MAX_BYTES)
-      return response('{"error":"invalid_payload"}', 400);
-    body = JSON.parse(raw);
+    const rawBody = await request.text();
+    if (rawBody.length > SHORT_LINK_MAX_BYTES + 1024)
+      return response('{"error":"payload_too_large"}', 413);
+    body = JSON.parse(rawBody);
   } catch {
     return response('{"error":"invalid_json"}', 400);
   }
-  const mode = body?.mode === "batch" ? "batch" : "single";
+  const mode = body?.mode === "batch" ? "batch" : body?.mode === "single" ? "single" : null;
   const payload = body?.payload;
+  if (!mode) return response('{"error":"invalid_mode"}', 400);
   if (
-    (body?.mode !== undefined &&
-      body.mode !== "single" &&
-      body.mode !== "batch") ||
     typeof payload !== "string" ||
-    !payload ||
-    payload.length > API_MAX_BYTES
-  ) {
+    payload.length === 0 ||
+    payload.length > SHORT_LINK_MAX_BYTES
+  )
     return response('{"error":"invalid_payload"}', 400);
-  }
   const hash = await hashCanonicalPayload(payload);
-  const id = generateShortLinkId();
+  const id = randomShortLinkId();
   await env.SHORT_LINKS.put(`short:${id}`, payload, {
     expirationTtl: SHORT_LINK_TTL_SECONDS,
   });
@@ -252,11 +251,11 @@ async function handleShortLinkGet(request, url, env, now) {
     return response('{"error":"method_not_allowed"}', 405);
   if (apiLimited(request, now))
     return response('{"error":"rate_limited"}', 429);
-  const id = url.pathname.slice("/api/short-link/".length);
-  if (!SHORT_LINK_ID_RE.test(id))
-    return response('{"error":"not_found"}', 404);
   if (!env?.SHORT_LINKS)
     return response('{"error":"short_links_unavailable"}', 503);
+  const id = url.pathname.slice(SHORT_LINK_PREFIX.length + 1);
+  if (!SHORT_LINK_ID_RE.test(id))
+    return response('{"error":"not_found"}', 404);
   const payload = await env.SHORT_LINKS.get(`short:${id}`);
   if (typeof payload !== "string")
     return response('{"error":"not_found"}', 404);
@@ -276,13 +275,13 @@ export async function serveRequest(request, env, deps = {}) {
         ...env,
         ALLOWED_ORIGIN: PRIVATE_ORIGIN,
       });
-    } else if (url.pathname === "/api/short-link") {
+    } else if (url.pathname === SHORT_LINK_PREFIX) {
       result = await handleShortLinkCreate(
         request,
         env,
         deps.now?.() ?? Date.now(),
       );
-    } else if (url.pathname.startsWith("/api/short-link/")) {
+    } else if (url.pathname.startsWith(SHORT_LINK_PREFIX + "/")) {
       result = await handleShortLinkGet(
         request,
         url,

@@ -46,6 +46,31 @@ export function accessApplication(env) {
   return rendered;
 }
 
+export function shortLinkAccessApplication(env) {
+  const tokenId = env.ACCESS_SHORT_LINK_SERVICE_TOKEN_ID;
+  if (
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(
+      tokenId ?? "",
+    )
+  ) {
+    throw new Error(
+      "ACCESS_SHORT_LINK_SERVICE_TOKEN_ID must be a valid Cloudflare Access service token UUID",
+    );
+  }
+  const rendered = structuredClone(template.short_link_application);
+  rendered.policies[0].include = [{ service_token: { token_id: tokenId } }];
+  if (rendered.domain !== "grant.jamesmiller.blog/api/short-link")
+    throw new Error(
+      "Short link Access domain must be grant.jamesmiller.blog/api/short-link",
+    );
+  if (
+    rendered.policies.length !== 1 ||
+    rendered.policies[0].decision !== "non_identity"
+  )
+    throw new Error("Exactly one non_identity policy required");
+  return rendered;
+}
+
 if (
   process.argv[1] &&
   pathToFileURL(resolve(process.argv[1])).href === import.meta.url

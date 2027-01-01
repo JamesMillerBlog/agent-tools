@@ -25,5 +25,28 @@
         "exclude": []
       }
     ]
+  },
+  "short_link_application": {
+    "name": "Short link creation API",
+    "domain": "grant.jamesmiller.blog/api/short-link",
+    "type": "self_hosted",
+    "app_launcher_visible": false,
+    "options_preflight_bypass": false,
+    "policies": [
+      {
+        "name": "prework short link creation service token",
+        "precedence": 1,
+        "decision": "non_identity",
+        "include": [
+          {
+            "service_token": {
+              "token_id": "${ACCESS_SHORT_LINK_SERVICE_TOKEN_ID}"
+            }
+          }
+        ],
+        "require": [],
+        "exclude": []
+      }
+    ]
   }
 }

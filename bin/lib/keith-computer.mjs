@@ -17,6 +17,7 @@ import {
 
 export const REPO = "JamesMillerBlog/agent-tools";
 export const SDLC_NAME = "sdlc-computer";
+export const CONTAINED_WORKER_TARGET = "workspace";
 export const KEITH_NAME = "keith-computer";
 export const AUTHTEST_NAME = "authtest-computer";
 export const APP_TOKEN_PATH = "/run/sdlc/token";
@@ -601,6 +602,7 @@ export function evaluateProbe(input, observations) {
 /** One structured command per check. Never a shell string, never a credential. */
 export function commandFor([requirement, check, environment], ctx) {
   const { container, correlationId } = ctx;
+  const workerTarget = ctx.workerTarget || CONTAINED_WORKER_TARGET;
   const runner = ["node", "/opt/sdlc-orca/keith-check-runner.mjs", check, "--correlation-id", correlationId];
   const argv =
     environment === "host"
@@ -612,13 +614,14 @@ export function commandFor([requirement, check, environment], ctx) {
           "agent",
           container,
           ...runner,
-          ...(check === "contained-worker" ? ["--on", SDLC_NAME] : []),
+          ...(check === "contained-worker" ? ["--on", workerTarget] : []),
         ];
   return { requirement, check, environment, argv, correlationId };
 }
 
 /** Status is computed here from exit code and assertions, never trusted from the executor. */
 export function judge(row, result, ctx) {
+  const expectedTarget = ctx.workerTarget || CONTAINED_WORKER_TARGET;
   const exitCode = Number.isInteger(result?.exitCode) ? result.exitCode : null;
   const assertions = result?.assertions && typeof result.assertions === "object" ? result.assertions : {};
   const evidence = result?.evidence && typeof result.evidence === "object" ? result.evidence : {};
@@ -630,9 +633,9 @@ export function judge(row, result, ctx) {
     verified = false;
     why.push("reply does not match this run's correlation id");
   }
-  if (row[1] === "contained-worker" && evidence.target !== SDLC_NAME) {
+  if (row[1] === "contained-worker" && evidence.target !== expectedTarget) {
     verified = false;
-    why.push("worker target is not sdlc-computer");
+    why.push(`worker target is not ${expectedTarget}`);
   }
   return {
     requirement: row[0],

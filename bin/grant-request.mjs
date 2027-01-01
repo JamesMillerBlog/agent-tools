@@ -13,16 +13,14 @@ import { fileURLToPath } from 'node:url';
 import { createReceiver } from './lib/grant-receiver.mjs';
 import { containerReadiness } from './lib/container.mjs';
 import { parseEntryArgs, parseExpHours, resolveEntry, blockingReasons, isoSeconds, buildPageUrl, checkGrantForRequest, entryKey, canonical } from '../src/lib/grant-flow.js';
+import { authenticatedReadApi } from '../src/lib/github-read-auth.js';
 
-const API = 'https://api.github.com';
 const USAGE = 'usage: grant-request.mjs <repo>#<pr>[@sha] ... (1-10) [--exp-hours N (max 24, default 2)] [--no-open]';
 
-// Public, unauthenticated reads only. No auth header of any kind is built here.
-export function publicApi(fetchImpl = fetch) {
-  return async (path, accept = 'application/vnd.github+json') => {
-    const res = await fetchImpl(`${API}${path}`, { headers: { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' }, redirect: 'error', signal: AbortSignal.timeout(30_000) });
-    if (!res.ok) throw new Error(`GitHub read failed (HTTP ${res.status}) for ${path.split('?')[0]}`);
-    return accept.includes('raw') ? res.text() : res.json();
+// Anonymous GitHub API reads are disabled (JAM-451); use authenticatedReadApi instead.
+export function publicApi(_fetchImpl = fetch) {
+  return async () => {
+    throw new Error('anonymous GitHub API reads are disabled (JAM-451); an app installation token is required');
   };
 }
 
@@ -81,7 +79,7 @@ export async function main(argv, deps = {}) {
     hours = parseExpHours(hours);
   } catch (e) { err(`grant-request: ${e.message}\n${USAGE}`); return 2; }
 
-  const api = deps.api ?? publicApi();
+  const api = deps.api ?? authenticatedReadApi({ repo: list[0]?.repo, env: deps.env ?? process.env, mintToken: deps.mintToken, fetchImpl: deps.fetchImpl });
   const readiness = deps.readiness ?? containerReadiness;
   let entries; let credentials;
   try {

@@ -232,7 +232,7 @@ describe("prework and start-agent GitHub auth (JAM-382)", () => {
     expect(error.message).not.toContain(TOKEN);
   });
 
-  it("REQ-PAUTH-3 a malformed SDLC_GH_TOKEN is ignored: never sent as a header and never echoed", async () => {
+  it("REQ-PAUTH-3 a malformed SDLC_GH_TOKEN fails closed: no anonymous request, never sent as a header and never echoed", async () => {
     for (const malformed of [
       MALFORMED,
       // Characters above 0xFF cannot be encoded as a fetch header value, so they
@@ -242,9 +242,11 @@ describe("prework and start-agent GitHub auth (JAM-382)", () => {
       const { result, calls, stdoutText } = await runPrework({
         SDLC_GH_TOKEN: malformed,
       });
-      expect(result.exitCode).toBe(0);
-      expect(calls.length).toBeGreaterThan(5);
-      expect(calls.every((call) => call.authorization === null)).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.errors[0]).toBe(
+        "SDLC_GH_TOKEN (app installation token) is required for GitHub metadata reads",
+      );
+      expect(calls.length).toBe(0);
       expect(stdoutText).not.toContain(malformed);
       expect((result.errors ?? []).join("")).not.toContain(malformed);
     }
@@ -266,7 +268,7 @@ describe("prework and start-agent GitHub auth (JAM-382)", () => {
     expect(gh.calls.every((call) => call.authorization === null)).toBe(true);
   });
 
-  it("REQ-PAUTH-4 prework without SDLC_GH_TOKEN keeps today's behaviour and error text on metadata failure", async () => {
+  it("REQ-PAUTH-4 prework without SDLC_GH_TOKEN fails closed with no anonymous request", async () => {
     const networkFailure = vi.fn(async () => {
       throw new Error("network down");
     });
@@ -278,10 +280,15 @@ describe("prework and start-agent GitHub auth (JAM-382)", () => {
       { readInput: async () => DESCRIPTION, open: async () => {} },
     );
     expect(result.exitCode).toBe(1);
-    expect(result.errors[0]).toBe("trusted contract metadata unavailable");
+    expect(result.errors[0]).toBe(
+      "SDLC_GH_TOKEN (app installation token) is required for GitHub metadata reads",
+    );
+    expect(networkFailure).not.toHaveBeenCalled();
     const refused = await runPrework({}, { status: 403 });
-    expect(refused.result.errors[0]).toBe("trusted contract metadata unavailable");
-    expect(refused.calls.every((call) => call.authorization === null)).toBe(true);
+    expect(refused.result.errors[0]).toBe(
+      "SDLC_GH_TOKEN (app installation token) is required for GitHub metadata reads",
+    );
+    expect(refused.calls.length).toBe(0);
   });
 
   it("REQ-PAUTH-5 prework on HTTP 401 with SDLC_GH_TOKEN blames the token honestly instead of the generic unavailable text", async () => {

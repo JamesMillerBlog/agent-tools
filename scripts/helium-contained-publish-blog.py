@@ -105,6 +105,12 @@ def collect_worktree_changes(worktree: Path):
             deleted.append(rel)
         else:
             changed.append(rel)
+    changed_set = set(changed)
+    deleted = [
+        rel
+        for rel in dict.fromkeys(deleted)
+        if rel not in changed_set and not os.path.lexists(worktree / rel)
+    ]
     return changed, deleted
 
 
@@ -138,6 +144,31 @@ def verify_container_repo_binding(cid: str, repo: str) -> None:
         raise RuntimeError(
             f"container repo binding mismatch: expected {repo} for {cid[:12]}, "
             f"found {cert.get('repo')}; refusing shared container reuse"
+        )
+
+
+def verify_container_proof_context(cid: str, repo: str, ticket: str, base: str) -> None:
+    proc = run_cmd(
+        ['docker', 'exec', '--user', 'agent', cid, 'cat', '/run/sdlc/proof-context.json'],
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f'container {cid[:12]} has no readable /run/sdlc/proof-context.json; use a fresh per-workspace container'
+        )
+    try:
+        ctx = json.loads(proc.stdout.decode('utf-8'))
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f'container {cid[:12]} has invalid proof-context.json') from exc
+    if (
+        not isinstance(ctx, dict)
+        or ctx.get('repo') != repo
+        or ctx.get('ticket') != ticket
+        or ctx.get('base') != base
+    ):
+        raise RuntimeError(
+            f'proof-context.json mismatch for {cid[:12]}: expected ({repo}, {ticket}, {base}); '
+            'refusing container reuse'
         )
 
 
@@ -262,10 +293,31 @@ function main() {{
   run('git', ['checkout', cfg.base], {{ cwd: repoDir, env: gitEnv }});
   run('git', ['checkout', '-B', cfg.branch], {{ cwd: repoDir, env: gitEnv }});
 
-  run('tar', ['-xf', '/tmp/changes.tar', '-C', repoDir]);
   for (const rel of cfg.deleted) {{
-    fs.rmSync(path.join(repoDir, rel), {{ force: true }});
+    fs.rmSync(path.join(repoDir, rel), {{ recursive: true, force: true }});
   }}
+  for (const rel of cfg.changed || []) {{
+    const target = path.join(repoDir, rel);
+    try {{
+      if (fs.lstatSync(target).isDirectory()) {{
+        fs.rmSync(target, {{ recursive: true, force: true }});
+      }}
+    }} catch (err) {{
+      if (err && err.code !== 'ENOENT') throw err;
+    }}
+    let parent = path.dirname(target);
+    while (parent !== repoDir && parent.startsWith(repoDir + path.sep)) {{
+      try {{
+        if (!fs.lstatSync(parent).isDirectory()) {{
+          fs.rmSync(parent, {{ force: true }});
+        }}
+      }} catch (err) {{
+        if (err && err.code !== 'ENOENT') throw err;
+      }}
+      parent = path.dirname(parent);
+    }}
+  }}
+  run('tar', ['-xf', '/tmp/changes.tar', '-C', repoDir]);
 
   run('git', ['config', 'user.name', 'agent-sdlc-tools[bot]'], {{ cwd: repoDir }});
   run('git', ['config', 'user.email', 'agent-sdlc-tools[bot]@users.noreply.github.com'], {{ cwd: repoDir }});
@@ -422,6 +474,7 @@ def main() -> int:
         if active_cid:
             if args.mode == 'enrolled':
                 verify_container_repo_binding(active_cid, args.repo)
+                verify_container_proof_context(active_cid, args.repo, args.ticket, base)
         else:
             created = create_workspace_container(
                 args.workspace_helper,
@@ -447,6 +500,7 @@ def main() -> int:
                 'branch': f'sdlc/{args.ticket}/{args.slug}',
                 'mode': args.mode,
                 'dry': args.dry,
+                'changed': changed,
                 'deleted': deleted,
                 'contract': contract,
                 'prText': pr_text,

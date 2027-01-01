@@ -2,6 +2,7 @@
 import { provisionAttestation, renewAttestation } from "../lib/attest-host.js";
 import { provisionContractProofContext } from "../../bin/provision-proof-context.mjs";
 import { readAntigravityCredential } from "../../bin/lib/antigravity-provider.mjs";
+import { ANTIGRAVITY_TMPFS_MOUNT } from "../lib/antigravity-provider.js";
 import { TICKET } from "../lib/proof-contract.js";
 import { watchToken } from "../lib/refresh-watch.js";
 import { spawn } from "node:child_process";
@@ -333,10 +334,7 @@ export function dockerRunArgs({
     "--tmpfs",
     "/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700",
     ...(harness === "antigravity" && !PERSISTENT_INSTANCES.includes(instance)
-      ? [
-          "--tmpfs",
-          "/run/sdlc/antigravity:rw,noexec,nosuid,nodev,size=64m,mode=0700",
-        ]
+      ? ["--tmpfs", ANTIGRAVITY_TMPFS_MOUNT]
       : []),
     ...mounts.flatMap((m) => [
       "--mount",

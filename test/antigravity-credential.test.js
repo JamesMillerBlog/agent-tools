@@ -35,7 +35,19 @@ describe("REQ-AGB-1: dedicated 64m tmpfs and exclusive credentialPlan for antigr
       ticket: "JAM-396",
       harness: "antigravity",
     });
-    expect(agArgs.join(" ")).toMatch(/--tmpfs\s+\/run\/sdlc\/antigravity:.*size=64m/);
+    const agTmpfsIdx = agArgs.findIndex(
+      (arg, i) => arg === "--tmpfs" && agArgs[i + 1]?.startsWith("/run/sdlc/antigravity:"),
+    );
+    expect(agTmpfsIdx).toBeGreaterThanOrEqual(0);
+    const agTmpfsSpec = agArgs[agTmpfsIdx + 1];
+    expect(agTmpfsSpec).toContain("size=64m");
+    const agTmpfsOpts = new Set(agTmpfsSpec.slice("/run/sdlc/antigravity:".length).split(","));
+    expect(agTmpfsOpts.has("uid=1001")).toBe(true);
+    expect(agTmpfsOpts.has("gid=1001")).toBe(true);
+    expect(agTmpfsOpts.has("mode=0700")).toBe(true);
+    expect(agTmpfsOpts.has("noexec")).toBe(true);
+    expect(agTmpfsOpts.has("nosuid")).toBe(true);
+    expect(agTmpfsOpts.has("nodev")).toBe(true);
 
     const piWsArgs = dockerRunArgs({
       name: WS_CONTAINER,

@@ -2,6 +2,7 @@
 import { provisionAttestation, renewAttestation } from "../lib/attest-host.js";
 import { provisionContractProofContext } from "../../bin/provision-proof-context.mjs";
 import { readAntigravityCredential } from "../../bin/lib/antigravity-provider.mjs";
+import { ANTIGRAVITY_TMPFS_MOUNT } from "../lib/antigravity-provider.js";
 import { TICKET } from "../lib/proof-contract.js";
 import { watchToken } from "../lib/refresh-watch.js";
 import { spawn } from "node:child_process";
@@ -333,10 +334,7 @@ export function dockerRunArgs({
     "--tmpfs",
     "/run/sdlc:rw,noexec,nosuid,size=1m,mode=0700",
     ...(harness === "antigravity" && !PERSISTENT_INSTANCES.includes(instance)
-      ? [
-          "--tmpfs",
-          "/run/sdlc/antigravity:rw,noexec,nosuid,nodev,size=64m,mode=0700",
-        ]
+      ? ["--tmpfs", ANTIGRAVITY_TMPFS_MOUNT]
       : []),
     ...mounts.flatMap((m) => [
       "--mount",
@@ -360,8 +358,27 @@ export const SECRET_WRITE =
   'set -eu; umask 077; test "$(stat -f -c %T /run/sdlc)" = tmpfs; chown agent:agent /run/sdlc; chmod 700 /run/sdlc; t=$(mktemp /run/sdlc/.secret.XXXXXX); trap \'rm -f "$t"\' EXIT; cat >"$t"; test -s "$t"; chmod 600 "$t"; chown agent:agent "$t"; mv -f "$t" "/run/sdlc/$1"';
 
 /** Atomically write the Antigravity credential on its dedicated tmpfs via stdin only. */
-export const ANTIGRAVITY_WRITE =
-  'set -eu; umask 077; mountpoint -q /run/sdlc/antigravity; test "$(stat -f -c %T /run/sdlc/antigravity)" = tmpfs; install -d -o 1001 -g 1001 -m 0700 /run/sdlc/antigravity; t=$(mktemp /run/sdlc/antigravity/.credential.XXXXXX); trap \'rm -f "$t"\' EXIT; cat >"$t"; test -s "$t"; chown 1001:1001 "$t"; chmod 0400 "$t"; mv -f "$t" /run/sdlc/antigravity/credential';
+export const ANTIGRAVITY_WRITE = [
+  "set -eu",
+  "umask 077",
+  "mountpoint=/run/sdlc/antigravity",
+  'mountpoint -q "$mountpoint"',
+  'test "$(stat -f -c %T "$mountpoint")" = tmpfs',
+  'install -d -m 0700 "$mountpoint" "$mountpoint/antigravity-cli" "$mountpoint/cache" "$mountpoint/state" "$mountpoint/data"',
+  't=$(mktemp "$mountpoint/antigravity-cli/.antigravity-oauth-token.XXXXXX")',
+  'trap \'rm -f "$t"\' EXIT HUP INT TERM',
+  'cat >"$t"',
+  'test -s "$t"',
+  'chown 1001:1001 "$t"',
+  'chmod 0400 "$t"',
+  'mv -f "$t" "$mountpoint/antigravity-cli/antigravity-oauth-token"',
+  'ln -f "$mountpoint/antigravity-cli/antigravity-oauth-token" "$mountpoint/credential"',
+  "install -d -m 0700 /home/agent/.gemini",
+  'if [ -e /home/agent/.gemini/antigravity-cli ] && [ ! -L /home/agent/.gemini/antigravity-cli ]; then if [ -d /home/agent/.gemini/antigravity-cli ] && [ -z "$(ls -A /home/agent/.gemini/antigravity-cli)" ]; then rmdir /home/agent/.gemini/antigravity-cli; else printf \'%s\\n\' "/home/agent/.gemini/antigravity-cli must be a symlink to tmpfs" >&2; exit 1; fi; fi',
+  'ln -sfn "$mountpoint/antigravity-cli" /home/agent/.gemini/antigravity-cli',
+  "chown -h 1001:1001 /home/agent/.gemini/antigravity-cli",
+  "trap - EXIT HUP INT TERM",
+].join("; ");
 
 // No token literals: temporary askpass and permanent helper read the tmpfs file.
 const ASKPASS =
@@ -807,7 +824,7 @@ async function create(env, dependencies, stderr) {
       if (plan.antigravityKey)
         await execute(
           "docker",
-          ["exec", "-i", "-u", "root", id, "sh", "-c", ANTIGRAVITY_WRITE],
+          ["exec", "-i", "-u", "agent", id, "sh", "-c", ANTIGRAVITY_WRITE],
           antigravityCredential,
         );
       await execute(
@@ -1288,7 +1305,7 @@ export async function restoreRuntimeSecrets(
   if (restorePlan.antigravityKey) {
     await execute(
       "docker",
-      ["exec", "-i", "-u", "root", state.id, "sh", "-c", ANTIGRAVITY_WRITE],
+      ["exec", "-i", "-u", "agent", state.id, "sh", "-c", ANTIGRAVITY_WRITE],
       antigravityCredential,
     );
   }

@@ -22,6 +22,8 @@ export const DEFAULT_KEY_ID = "planner-host-1";
 export const DEFAULT_TTL_SECONDS = 24 * 3600;
 export const MAX_TTL_SECONDS = Math.floor(MAX_GRANT_LIFETIME_MS / 1000);
 export const DEFAULT_LEDGER_ISSUE = 115;
+export const DEFAULT_RELAY_PLAN_RECORD_URL =
+  "https://grant.jamesmiller.blog/api/plan-record";
 export const CHECKOUT_REPO = "JamesMillerBlog/agent-tools";
 const CHECKOUT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -445,5 +447,90 @@ export async function postPlanRecordComment({
     ledgerIssue,
     commentId: data.id,
     url: data.html_url,
+  };
+}
+
+/**
+ * Post a signed `sdlc-plan-record-v1` line to the `sdlc-grant-relay` Worker's
+ * `/api/plan-record` endpoint using Cloudflare Access service-token headers.
+ * Enforces HTTPS-only relay URLs and never echoes secrets or response bodies.
+ *
+ * @param {{
+ *   relayUrl?: string,
+ *   line: string,
+ *   accessClientId?: string,
+ *   accessClientSecret?: string,
+ *   fetcher?: typeof globalThis.fetch,
+ * }} input
+ */
+export async function postPlanRecordToRelay({
+  relayUrl = DEFAULT_RELAY_PLAN_RECORD_URL,
+  line,
+  accessClientId,
+  accessClientSecret,
+  fetcher = globalThis.fetch,
+}) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(relayUrl);
+  } catch {
+    throw new Error("Relay URL must be a valid https:// URL");
+  }
+  if (parsedUrl.protocol !== "https:") {
+    throw new Error("Relay URL must use https://");
+  }
+  if (
+    typeof accessClientId !== "string" ||
+    !accessClientId.trim() ||
+    typeof accessClientSecret !== "string" ||
+    !accessClientSecret.trim()
+  ) {
+    throw new Error(
+      "SDLC_ACCESS_CLIENT_ID and SDLC_ACCESS_CLIENT_SECRET are required to post via the relay",
+    );
+  }
+  if (typeof line !== "string" || !line.startsWith("sdlc-plan-record-v1 ")) {
+    throw new Error("Invalid sdlc-plan-record-v1 line");
+  }
+  if (typeof fetcher !== "function") {
+    throw new Error("HTTP fetch implementation unavailable");
+  }
+  const response = await fetcher(parsedUrl.toString(), {
+    method: "POST",
+    redirect: "error",
+    headers: {
+      "CF-Access-Client-Id": accessClientId,
+      "CF-Access-Client-Secret": accessClientSecret,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "User-Agent": "agent-tools-planner-sign",
+    },
+    body: JSON.stringify({ line }),
+  });
+  if (!response.ok) {
+    throw new Error(
+      `Failed to post plan record to relay: HTTP ${response.status}`,
+    );
+  }
+  const data = /** @type {{ ok?: boolean, status?: string, ledgerIssue?: number, commentId?: number }} */ (
+    await response.json()
+  );
+  if (data?.ok === false) {
+    throw new Error("Relay refused plan record");
+  }
+  if (
+    data?.ok !== true ||
+    (data.status !== "posted" && data.status !== "skipped") ||
+    !Number.isSafeInteger(data.ledgerIssue) ||
+    data.ledgerIssue < 1 ||
+    !Number.isSafeInteger(data.commentId) ||
+    data.commentId < 1
+  ) {
+    throw new Error("Relay did not confirm plan record delivery");
+  }
+  return {
+    status: data.status,
+    ledgerIssue: data.ledgerIssue,
+    commentId: data.commentId,
   };
 }

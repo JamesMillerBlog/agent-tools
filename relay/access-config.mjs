@@ -75,6 +75,35 @@ export function shortLinkAccessApplication(env) {
   return rendered;
 }
 
+export function planRecordAccessApplication(env) {
+  const tokenId = env.ACCESS_PLAN_RECORD_SERVICE_TOKEN_ID;
+  if (
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(
+      tokenId ?? "",
+    )
+  ) {
+    throw new Error(
+      "ACCESS_PLAN_RECORD_SERVICE_TOKEN_ID must be a valid Cloudflare Access service token UUID",
+    );
+  }
+  const rendered = structuredClone(template.plan_record_application);
+  if (
+    !rendered ||
+    rendered.domain !== "grant.jamesmiller.blog/api/plan-record" ||
+    rendered.type !== "self_hosted"
+  ) {
+    throw new Error("Plan record Access application template invalid");
+  }
+  rendered.policies[0].include = [{ service_token: { token_id: tokenId } }];
+  if (
+    rendered.policies.length !== 1 ||
+    rendered.policies[0].decision !== "non_identity"
+  ) {
+    throw new Error("Exactly one non_identity service-token policy required");
+  }
+  return rendered;
+}
+
 if (
   process.argv[1] &&
   pathToFileURL(resolve(process.argv[1])).href === import.meta.url
@@ -87,8 +116,14 @@ if (
       console.log(
         JSON.stringify(shortLinkAccessApplication(process.env), null, 2),
       );
+    } else if (args.length === 1 && args[0] === "--plan-record") {
+      console.log(
+        JSON.stringify(planRecordAccessApplication(process.env), null, 2),
+      );
     } else {
-      console.error("Usage: node relay/access-config.mjs [--short-link]");
+      console.error(
+        "Usage: node relay/access-config.mjs [--short-link|--plan-record]",
+      );
       process.exitCode = 1;
     }
   } catch (error) {

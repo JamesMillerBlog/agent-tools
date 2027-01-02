@@ -636,8 +636,156 @@ export function pageGithubToken(env, deps = {}) {
   };
 }
 
+import { PLAN_RECORD_PREFIX } from '../src/lib/contract-format.js';
+import { relayPlanRecord } from './contract-grants.js';
+
+export const PLAN_RECORD_PATH = '/api/plan-record';
+
+// Machine-to-machine endpoint gated at the edge by a Cloudflare Access non_identity
+// service-token policy (grant.jamesmiller.blog/api/plan-record). No browser CORS Origin
+// is required or echoed. Verifies both the ES256 planner signature against
+// rules/planner-credential.json on the trusted default branch AND an active passkey-signed
+// plannerAmendments: true scope grant before posting as sdlc-grant-relay.
+export async function handlePlanRecordRequest(request, env, deps = {}) {
+  const startedAt = Date.now();
+  const fetchFn = deps.fetch ?? ((u, i) => fetch(u, i));
+  const gh = ghClient(fetchFn, deps.githubTimeoutMs ?? GITHUB_TIMEOUT_MS);
+  const nowMs = deps.now ? deps.now() : Date.now();
+
+  if (request.method !== 'POST') {
+    return jsonResponse(405, { ok: false, error: 'method_not_allowed' }, null);
+  }
+  const contentType = request.headers.get('Content-Type') ?? '';
+  if (!/^application\/json\b/.test(contentType)) {
+    return jsonResponse(415, { ok: false, error: 'unsupported_media_type' }, null);
+  }
+  const declared = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    return jsonResponse(413, { ok: false, error: 'body_too_large' }, null);
+  }
+  const bodyBuf = await request.arrayBuffer();
+  if (bodyBuf.byteLength > MAX_BODY_BYTES) {
+    return jsonResponse(413, { ok: false, error: 'body_too_large' }, null);
+  }
+
+  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  if (rateLimited(ip, nowMs)) {
+    logEvent('rate_limited', { ip: ip === 'unknown' ? null : 'present', route: PLAN_RECORD_PATH });
+    return jsonResponse(429, { ok: false, error: 'rate_limited' }, null);
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(bodyBuf));
+  } catch {
+    return jsonResponse(400, { ok: false, error: 'invalid_json' }, null);
+  }
+  const line = payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.line === 'string'
+    ? payload.line
+    : null;
+  if (!line || !line.startsWith(`${PLAN_RECORD_PREFIX} `)) {
+    return jsonResponse(400, { ok: false, error: 'expected_plan_record_line' }, null);
+  }
+
+  let credential;
+  try {
+    credential = JSON.parse(env.CREDENTIAL_JSON);
+  } catch {
+    return jsonResponse(500, { ok: false, error: 'relay_misconfigured' }, null);
+  }
+
+  let token;
+  let activeRepo;
+  const api = async (repo, path, method = 'GET', body) => {
+    if (activeRepo && activeRepo !== repo) throw new ContractStoreError('contract_repo_changed');
+    if (!path.startsWith(`/repos/${repo}`)) throw new ContractStoreError('invalid_contract_ledger_path');
+    if (!token) {
+      let installations;
+      try { installations = JSON.parse(env.INSTALLATIONS_JSON); } catch { throw new ContractStoreError('installation_token_failed'); }
+      const id = installations[repo];
+      if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new ContractStoreError('installation_token_failed');
+      const result = await installationToken(gh, env.APP_ID, env.RELAY_APP_PRIVATE_KEY, id, nowMs);
+      if (!result.token) throw new ContractStoreError('installation_token_failed');
+      token = result.token;
+      activeRepo = repo;
+    }
+    const result = await gh(`https://api.github.com${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (result.fail || !result.res.ok) throw classifyGithubError(result);
+    try { return await result.res.json(); } catch { throw new ContractStoreError('github_invalid_response'); }
+  };
+
+  const result = await relayPlanRecord(
+    line,
+    credential,
+    deps.contractStore || contractGrantStore(api),
+    nowMs,
+  );
+  const confirmed =
+    (result.status === 'posted' || result.status === 'skipped') &&
+    Number.isSafeInteger(result.ledgerIssue) &&
+    result.ledgerIssue >= 1 &&
+    Number.isSafeInteger(result.commentId) &&
+    result.commentId >= 1;
+  const httpStatus = confirmed
+    ? 200
+    : result.status === 'refused'
+      ? 422
+      : result.reason === 'github_rate_limited'
+        ? 429
+        : 502;
+  const errorCode = confirmed ? null : (result.reason || 'comment_not_confirmed');
+  logEvent('plan_record_relayed', {
+    outcome: result.status,
+    posted: confirmed,
+    reason: errorCode,
+    repo: result.repo ?? null,
+    ticket: result.ticket ?? null,
+    prevHashPrefix: typeof result.prevHash === 'string' ? result.prevHash.slice(0, 12) : null,
+    hashPrefix: typeof result.hash === 'string' ? result.hash.slice(0, 12) : null,
+    ledgerIssue: confirmed ? result.ledgerIssue : null,
+    commentId: confirmed ? result.commentId : null,
+    httpStatus,
+    durationMs: Math.max(0, Date.now() - startedAt),
+  });
+  return jsonResponse(
+    httpStatus,
+    confirmed
+      ? {
+          ok: true,
+          status: result.status,
+          repo: result.repo,
+          ticket: result.ticket,
+          prevHash: result.prevHash,
+          hash: result.hash,
+          ledgerIssue: result.ledgerIssue,
+          commentId: result.commentId,
+        }
+      : {
+          ok: false,
+          error: errorCode,
+          repo: result.repo ?? null,
+          ticket: result.ticket ?? null,
+          prevHash: result.prevHash ?? null,
+          hash: result.hash ?? null,
+          ...(result.retryAfter ? { retryAfter: result.retryAfter } : {}),
+        },
+    null,
+  );
+}
+
 export default {
   fetch(request, env) {
-    return serveRequest(request, env, { grant: handleRequest, githubToken: pageGithubToken(env) });
+    return serveRequest(request, env, {
+      grant: handleRequest,
+      planRecord: handlePlanRecordRequest,
+      githubToken: pageGithubToken(env),
+    });
   },
 };

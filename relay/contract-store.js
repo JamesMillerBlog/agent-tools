@@ -40,9 +40,49 @@ export function classifyGithubError(result) {
   return new ContractStoreError("github_unavailable");
 }
 
+const B64URL_43_RE = /^[A-Za-z0-9_-]{43}$/;
+
+function validatePlannerCredential(cred) {
+  if (!cred || typeof cred !== "object" || Array.isArray(cred)) {
+    throw new ContractStoreError("planner_credential_unavailable");
+  }
+  if (cred.v !== 1 || typeof cred.keyId !== "string" || !cred.keyId.trim()) {
+    throw new ContractStoreError("planner_credential_unavailable");
+  }
+  const jwk = cred.publicKeyJwk;
+  if (!jwk || typeof jwk !== "object" || Array.isArray(jwk)) {
+    throw new ContractStoreError("planner_credential_unavailable");
+  }
+  if ("d" in jwk && jwk.d !== undefined) {
+    throw new ContractStoreError("planner_credential_unavailable");
+  }
+  if (
+    jwk.kty !== "EC" ||
+    jwk.crv !== "P-256" ||
+    (jwk.alg !== undefined && jwk.alg !== "ES256") ||
+    typeof jwk.x !== "string" ||
+    !B64URL_43_RE.test(jwk.x) ||
+    typeof jwk.y !== "string" ||
+    !B64URL_43_RE.test(jwk.y)
+  ) {
+    throw new ContractStoreError("planner_credential_unavailable");
+  }
+  return {
+    v: 1,
+    keyId: cred.keyId,
+    publicKeyJwk: {
+      kty: "EC",
+      crv: "P-256",
+      x: jwk.x,
+      y: jwk.y,
+      ...(jwk.alg !== undefined ? { alg: jwk.alg } : {}),
+    },
+  };
+}
+
 export function contractGrantStore(api) {
   return {
-    async resolve(repo) {
+    async resolve(repo, { includePlannerCredential = false } = {}) {
       const root = `/repos/${repo}`;
       const repository = await api(repo, root);
       if (repository.full_name !== repo || !repository.default_branch)
@@ -81,6 +121,35 @@ export function contractGrantStore(api) {
         config.ledgerIssue < 1
       )
         throw new ContractStoreError("ledger_config_invalid");
+      let plannerCredential;
+      if (includePlannerCredential) {
+        let credFile;
+        try {
+          credFile = await api(
+            repo,
+            `${root}/contents/rules/planner-credential.json?ref=${commit.sha}`,
+          );
+        } catch {
+          throw new ContractStoreError("planner_credential_unavailable");
+        }
+        if (
+          credFile?.type !== "file" ||
+          credFile.encoding !== "base64" ||
+          typeof credFile.content !== "string" ||
+          credFile.content.length > 4096
+        ) {
+          throw new ContractStoreError("planner_credential_unavailable");
+        }
+        let rawCred;
+        try {
+          rawCred = JSON.parse(
+            Buffer.from(credFile.content, "base64").toString("utf8"),
+          );
+        } catch {
+          throw new ContractStoreError("planner_credential_unavailable");
+        }
+        plannerCredential = validatePlannerCredential(rawCred);
+      }
       const issue = await api(repo, `${root}/issues/${config.ledgerIssue}`);
       if (issue.number !== config.ledgerIssue || issue.pull_request)
         throw new ContractStoreError("ledger_config_invalid");
@@ -93,7 +162,11 @@ export function contractGrantStore(api) {
         if (!Array.isArray(list) || list.length > 100)
           throw new ContractStoreError("ledger_config_invalid");
         comments.push(...list);
-        if (list.length < 100) return { issue: config.ledgerIssue, comments };
+        if (list.length < 100) {
+          return includePlannerCredential
+            ? { issue: config.ledgerIssue, comments, plannerCredential }
+            : { issue: config.ledgerIssue, comments };
+        }
       }
       throw new ContractStoreError("ledger_pagination_incomplete");
     },

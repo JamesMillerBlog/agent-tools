@@ -7,9 +7,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseContract } from "../src/lib/proof-contract.js";
 import {
   DEFAULT_KEY_ID,
+  DEFAULT_RELAY_PLAN_RECORD_URL,
   assertHostEnvironment,
   initPlannerKey,
   postPlanRecordComment,
+  postPlanRecordToRelay,
   readPlannerPublicCredential,
   resolveLedgerIssue,
   signPlanRecordFromKeychain,
@@ -58,9 +60,11 @@ function defaultExecute(command, args, stdin) {
  */
 function redact(text, env) {
   let out = String(text);
-  const token = env.SDLC_GH_TOKEN;
-  if (typeof token === "string" && token.length > 0) {
-    out = out.split(token).join("[REDACTED]");
+  for (const key of ["SDLC_GH_TOKEN", "SDLC_ACCESS_CLIENT_SECRET"]) {
+    const secret = env[key];
+    if (typeof secret === "string" && secret.length > 0) {
+      out = out.split(secret).join("[REDACTED]");
+    }
   }
   out = out.replace(
     /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
@@ -70,7 +74,7 @@ function redact(text, env) {
 }
 
 /**
- * Parse simple CLI flags (`--flag value` and boolean `--post`).
+ * Parse simple CLI flags (`--flag value` and boolean `--post`, `--post-relay`).
  * @param {string[]} args
  */
 function parseFlags(args) {
@@ -80,6 +84,10 @@ function parseFlags(args) {
     const arg = args[i];
     if (arg === "--post") {
       flags.post = true;
+      continue;
+    }
+    if (arg === "--post-relay") {
+      flags["post-relay"] = true;
       continue;
     }
     if (!arg.startsWith("--")) {
@@ -165,10 +173,33 @@ export async function runCli(argv, deps = {}) {
         );
       }
 
-      const shouldPost = flags.post === true;
-      if (shouldPost && (!env.SDLC_GH_TOKEN || !env.SDLC_GH_TOKEN.trim())) {
+      const hasGhToken =
+        typeof env.SDLC_GH_TOKEN === "string" &&
+        env.SDLC_GH_TOKEN.trim().length > 0;
+      const hasAccessCreds =
+        typeof env.SDLC_ACCESS_CLIENT_ID === "string" &&
+        env.SDLC_ACCESS_CLIENT_ID.trim().length > 0 &&
+        typeof env.SDLC_ACCESS_CLIENT_SECRET === "string" &&
+        env.SDLC_ACCESS_CLIENT_SECRET.trim().length > 0;
+
+      const postRelay =
+        flags["post-relay"] === true ||
+        (flags.post === true && !hasGhToken && hasAccessCreds);
+      const postDirect = flags.post === true && !postRelay;
+
+      if (postRelay && !hasAccessCreds) {
+        throw new Error(
+          "SDLC_ACCESS_CLIENT_ID and SDLC_ACCESS_CLIENT_SECRET are required when using --post-relay",
+        );
+      }
+      if (postDirect && !hasGhToken) {
         throw new Error("SDLC_GH_TOKEN is required when using --post");
       }
+
+      const relayUrl =
+        typeof flags["relay-url"] === "string"
+          ? flags["relay-url"]
+          : DEFAULT_RELAY_PLAN_RECORD_URL;
 
       const ttlSeconds =
         typeof flags.ttl === "string" ? Number(flags.ttl) : undefined;
@@ -179,7 +210,7 @@ export async function runCli(argv, deps = {}) {
       const ledgerIssue =
         typeof flags["ledger-issue"] === "string"
           ? Number(flags["ledger-issue"])
-          : shouldPost
+          : postDirect
             ? resolveLedgerIssue(SCRIPT_REPO_ROOT, repo)
             : undefined;
       if (
@@ -215,7 +246,18 @@ export async function runCli(argv, deps = {}) {
         line: signed.line,
       };
 
-      if (shouldPost) {
+      if (postRelay) {
+        const posted = await postPlanRecordToRelay({
+          relayUrl,
+          line: signed.line,
+          accessClientId: env.SDLC_ACCESS_CLIENT_ID,
+          accessClientSecret: env.SDLC_ACCESS_CLIENT_SECRET,
+          fetcher,
+        });
+        output.status = posted.status;
+        output.ledgerIssue = posted.ledgerIssue;
+        output.commentId = posted.commentId;
+      } else if (postDirect) {
         const posted = await postPlanRecordComment({
           repo,
           ledgerIssue,

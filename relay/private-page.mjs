@@ -202,6 +202,7 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
 
 const SHORT_LINK_CREATE_PATH = "/api/short-link/create";
 const SHORT_LINK_PREFIX = "/api/short-link/";
+const PLAN_RECORD_PATH = "/api/plan-record";
 const SHORT_LINK_TTL_SECONDS = 86400;
 export const SHORT_LINK_MAX_PAYLOAD_BYTES = 128 * 1024;
 // Allow worst-case 6x JSON escaping expansion plus JSON wrapper overhead on the raw POST body
@@ -315,6 +316,10 @@ export async function serveRequest(request, env, deps = {}) {
       });
     } else if (url.pathname === SHORT_LINK_CREATE_PATH) {
       result = await handleShortLinkCreate(request, env);
+    } else if (url.pathname === PLAN_RECORD_PATH) {
+      result = deps.planRecord
+        ? await deps.planRecord(request, env)
+        : response('{"error":"plan_record_unavailable"}', 503);
     } else if (url.pathname.startsWith(SHORT_LINK_PREFIX)) {
       result = await handleShortLinkGet(request, url, env);
     } else if (url.pathname.startsWith(API_PREFIX + "/")) {

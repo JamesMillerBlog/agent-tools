@@ -497,6 +497,7 @@ export async function postPlanRecordToRelay({
   }
   const response = await fetcher(parsedUrl.toString(), {
     method: "POST",
+    redirect: "error",
     headers: {
       "CF-Access-Client-Id": accessClientId,
       "CF-Access-Client-Secret": accessClientSecret,
@@ -517,8 +518,18 @@ export async function postPlanRecordToRelay({
   if (data?.ok === false) {
     throw new Error("Relay refused plan record");
   }
+  if (
+    data?.ok !== true ||
+    (data.status !== "posted" && data.status !== "skipped") ||
+    !Number.isSafeInteger(data.ledgerIssue) ||
+    data.ledgerIssue < 1 ||
+    !Number.isSafeInteger(data.commentId) ||
+    data.commentId < 1
+  ) {
+    throw new Error("Relay did not confirm plan record delivery");
+  }
   return {
-    status: data.status ?? "posted",
+    status: data.status,
     ledgerIssue: data.ledgerIssue,
     commentId: data.commentId,
   };

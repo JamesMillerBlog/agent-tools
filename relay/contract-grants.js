@@ -1,6 +1,7 @@
 import {
   CONTRACT_GRANT_PREFIX,
   CONTRACT_BATCH_PREFIX,
+  PLAN_RECORD_PREFIX,
   parseContractGrant,
   verifyContractGrant,
   verifyContractBatchGrant,
@@ -335,11 +336,13 @@ export async function relayPlanRecord(line, passkeyCredential, store, now) {
           reason: "missing_amendment_scope_grant",
         };
       }
-      const existing = ledger.comments.find(
-        (comment) =>
-          typeof comment?.body === "string" &&
-          comment.body.split("\n").includes(line),
-      );
+      const existing = ledger.comments.find((comment) => {
+        if (typeof comment?.body !== "string") return false;
+        const plans = comment.body
+          .split("\n")
+          .filter((l) => l.startsWith(`${PLAN_RECORD_PREFIX} `));
+        return plans.length === 1 && plans[0] === line;
+      });
       if (existing) {
         if (Number.isSafeInteger(existing.id) && existing.id >= 1) {
           return {

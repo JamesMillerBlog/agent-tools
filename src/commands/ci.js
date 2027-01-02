@@ -7,6 +7,9 @@ import { failure, success } from '../lib/json.js'
 import { loadAnchor, verifyAttestation } from '../lib/attest.js'
 import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
 import { extractRestrictedGrantLines, findChangedRestrictedFiles, verifyRestrictedGrant, MAX_GRANT_LINES_PER_COMMENT } from '../lib/restricted-grant.js'
+import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../lib/contract-binding.js'
+import { approvedContractForTicket } from '../lib/contract-grant.js'
+import { evaluateContractAsGrant, hasRestrictedContractApproval, parseContractGateAnnotations } from '../lib/contract-as-grant.js'
 import { matchesContractGlob } from '../lib/contract-format.js'
 import { checkBody } from '../lib/pr-body.js'
 import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
@@ -195,6 +198,9 @@ async function protectedPathChecks(context) {
 const RESTRICTED_GRANT_COMMENT_PAGES = 20
 const RESTRICTED_GRANT_ATTEMPTS = 500
 const RESTRICTED_GRANT_ATTEMPTS_PER_AUTHOR = 10
+const CONTRACT_CHECK_RUN_PAGES = 10
+const CONTRACT_ANNOTATION_PAGES = 5
+const ACTIONS_APP_ID = 15368
 const RELAY_APP_ID = 6317207
 const RELAY_BOT_LOGIN = 'sdlc-grant-relay[bot]'
 const isRelayComment = c => c?.performed_via_github_app?.id === RELAY_APP_ID
@@ -228,12 +234,15 @@ async function headFileEntries(cwd, env, base, head, files) {
 }
 
 /**
- * PR issue comments, read-only. Authenticated with the workflow token when the
- * runner provides one; unauthenticated reads work for public repositories.
- * @param {string} repo @param {number} number @param {NodeJS.ProcessEnv} env
- * @returns {Promise<{comments: Array<{id: unknown, body?: string}>, truncated: boolean}>}
+ * Load gate GitHub API headers from the short-lived SDLC_GH_TOKEN_FILE (or env
+ * fallback), run fn, and always delete the token file in finally before the
+ * PR's test command can run. Failed removal fails closed.
+ * @template T
+ * @param {NodeJS.ProcessEnv} env
+ * @param {(headers: Record<string, string>) => Promise<T>} fn
+ * @returns {Promise<T>}
  */
-async function fetchPrComments(repo, number, env) {
+async function withGateHeaders(env, fn) {
   const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'sdlc-gate' }
   // The workflow hands the token over through a short-lived file written by a
   // process that already exited; this process's environment never holds it, so the
@@ -246,26 +255,192 @@ async function fetchPrComments(repo, number, env) {
     tokenFile = env.SDLC_GH_TOKEN_FILE
     try { token = (await readFile(tokenFile, 'utf8')).trim() } catch { tokenFile = '' }
   }
-  if (!token) token = env.GITHUB_TOKEN || env.GH_TOKEN
+  if (!token) token = env.GITHUB_TOKEN || env.GH_TOKEN || ''
   if (token) headers.Authorization = `Bearer ${token}`
-  const comments = []
   let removed = !tokenFile
+  let result
   try {
-    for (let page = 1; page <= RESTRICTED_GRANT_COMMENT_PAGES; page++) {
-      const res = await fetch(`https://api.github.com/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`, { headers })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const items = await res.json()
-      if (!Array.isArray(items)) throw new Error('comments response is not a list')
-      comments.push(...items)
-      if (items.length < 100) break
-    }
+    result = await fn(headers)
   } finally {
     if (tokenFile) {
       try { await rm(tokenFile, { force: true }); removed = true } catch { removed = false }
     }
   }
   if (!removed) throw new Error('cannot remove the gate token file before the PR test command runs')
+  return result
+}
+
+/**
+ * PR issue comments, read-only.
+ * @param {string} repo @param {number} number @param {Record<string, string>} headers
+ * @returns {Promise<{comments: Array<{id: unknown, body?: string, user?: {id?: unknown, login?: string, type?: string}, performed_via_github_app?: {id?: unknown}}>, truncated: boolean}>}
+ */
+async function fetchPrComments(repo, number, headers) {
+  const comments = []
+  for (let page = 1; page <= RESTRICTED_GRANT_COMMENT_PAGES; page++) {
+    const res = await fetch(`https://api.github.com/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`, { headers })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const items = await res.json()
+    if (!Array.isArray(items)) throw new Error('comments response is not a list')
+    comments.push(...items)
+    if (items.length < 100) break
+  }
   return { comments, truncated: comments.length >= RESTRICTED_GRANT_COMMENT_PAGES * 100 }
+}
+
+/**
+ * Changed files between base...head from trusted git history.
+ * @param {string} cwd @param {NodeJS.ProcessEnv} env @param {string} base @param {string} head
+ * @returns {Promise<Array<{filename: string, status: string}>>}
+ */
+async function allChangedFileEntries(cwd, env, base, head) {
+  const entries = []
+  const diff = await exec('git', ['-c', `safe.directory=${cwd}`, '-c', 'core.quotepath=off', 'diff', '--no-renames', '--name-status', '-z', `${base}...${head}`, '--'], { cwd, env, maxBuffer: 64 * 1024 * 1024 })
+  const tokens = diff.stdout.split('\0')
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const code = tokens[i]
+    const filename = tokens[i + 1]
+    if (!code || !filename) continue
+    entries.push({ filename, status: code.startsWith('A') ? 'added' : code.startsWith('D') ? 'removed' : 'modified' })
+  }
+  return entries
+}
+
+/**
+ * Contract-as-grant fallback for restricted files in `sdlc / gate`.
+ * Mirrors bin/grant-valid.mjs and bin/merge-pr.mjs safety rules using shared helpers.
+ * @param {{cwd: string, env: NodeJS.ProcessEnv, pr: any, repo: string, base: string, head: string, restricted: Array<{path: string, sha: string, status: string}>, paths: string[], credential: object, headers: Record<string, string>, nowMs: number}} args
+ * @returns {Promise<{ok: true, hash: string} | {ok: false, reason: string}>}
+ */
+async function verifyContractAsGrantForGate({ cwd, env, pr, repo, base, head, restricted, paths, credential, headers, nowMs }) {
+  const entryWallMs = Date.now()
+  const enrollment = classifyEnrollment(pr)
+  if (!enrollment.enrolled || enrollment.isFork) {
+    return { ok: false, reason: 'PR is not enrolled for contract-as-grant' }
+  }
+  let headCommitMessage = ''
+  try {
+    headCommitMessage = (await exec('git', ['-c', `safe.directory=${cwd}`, 'log', '-1', '--format=%B', head], { cwd, env, maxBuffer: 4 * 1024 * 1024 })).stdout
+  } catch {
+    return { ok: false, reason: 'cannot read head commit message from git' }
+  }
+  const ticketResult = resolveTrustedTicket(pr, { headCommitMessage })
+  if (!ticketResult?.ok || !ticketResult.ticket) {
+    return { ok: false, reason: ticketResult?.reason || 'no trusted ticket found for contract-as-grant' }
+  }
+  const ticket = ticketResult.ticket
+  let ledgerIssue
+  try {
+    const cfg = JSON.parse(await readAtCommit(cwd, env, base, 'rules/contract-grants.json'))
+    ledgerIssue = cfg?.ledgerIssue
+  } catch {
+    return { ok: false, reason: 'cannot read rules/contract-grants.json at base commit' }
+  }
+  if (!Number.isSafeInteger(ledgerIssue) || ledgerIssue <= 0) {
+    return { ok: false, reason: 'invalid ledgerIssue in rules/contract-grants.json' }
+  }
+  const ledgerComments = []
+  for (let page = 1; page <= RESTRICTED_GRANT_COMMENT_PAGES; page++) {
+    const res = await fetch(`https://api.github.com/repos/${repo}/issues/${ledgerIssue}/comments?per_page=100&page=${page}`, { headers })
+    if (!res.ok) return { ok: false, reason: `cannot read contract ledger comments (HTTP ${res.status})` }
+    const items = await res.json()
+    if (!Array.isArray(items)) return { ok: false, reason: 'contract ledger comments response is not a list' }
+    ledgerComments.push(...items)
+    if (items.length < 100) break
+  }
+  if (ledgerComments.length >= RESTRICTED_GRANT_COMMENT_PAGES * 100) {
+    const extraRes = await fetch(`https://api.github.com/repos/${repo}/issues/${ledgerIssue}/comments?per_page=100&page=${RESTRICTED_GRANT_COMMENT_PAGES + 1}`, { headers })
+    if (!extraRes.ok) return { ok: false, reason: 'contract ledger comments reached read limit; failing closed' }
+    const extra = await extraRes.json()
+    if (!Array.isArray(extra) || extra.length > 0) {
+      return { ok: false, reason: 'contract ledger comments exceed read limit; failing closed' }
+    }
+  }
+  const rawRuns = []
+  let runsTruncated = false
+  for (let page = 1; page <= CONTRACT_CHECK_RUN_PAGES; page++) {
+    const qs = `check_name=${encodeURIComponent(CONTRACT_GATE_ENROLLED_CHECK)}&filter=all&per_page=100&page=${page}`
+    const res = await fetch(`https://api.github.com/repos/${repo}/commits/${head}/check-runs?${qs}`, { headers })
+    if (!res.ok) return { ok: false, reason: `cannot read ${CONTRACT_GATE_ENROLLED_CHECK} check runs (HTTP ${res.status})` }
+    const data = await res.json()
+    if (!Array.isArray(data?.check_runs)) return { ok: false, reason: `${CONTRACT_GATE_ENROLLED_CHECK} check-runs response invalid` }
+    rawRuns.push(...data.check_runs)
+    if (data.check_runs.length < 100) break
+    if (page === CONTRACT_CHECK_RUN_PAGES) runsTruncated = true
+  }
+  if (runsTruncated) {
+    return { ok: false, reason: `${CONTRACT_GATE_ENROLLED_CHECK} check-runs pagination exceeded limit; failing closed` }
+  }
+  const matchingRuns = rawRuns.filter(r => r?.name === CONTRACT_GATE_ENROLLED_CHECK && r?.app?.id === ACTIONS_APP_ID)
+  const newestRun = matchingRuns.sort((a, b) => (b?.id ?? 0) - (a?.id ?? 0))[0] ?? null
+  if (!newestRun || newestRun.status !== 'completed' || newestRun.conclusion !== 'success') {
+    return { ok: false, reason: `missing successful ${CONTRACT_GATE_ENROLLED_CHECK} check run` }
+  }
+  const annotations = []
+  for (let page = 1; page <= CONTRACT_ANNOTATION_PAGES; page++) {
+    const res = await fetch(`https://api.github.com/repos/${repo}/check-runs/${newestRun.id}/annotations?per_page=100&page=${page}`, { headers })
+    if (!res.ok) return { ok: false, reason: `cannot read ${CONTRACT_GATE_ENROLLED_CHECK} annotations (HTTP ${res.status})` }
+    const items = await res.json()
+    if (!Array.isArray(items)) return { ok: false, reason: `${CONTRACT_GATE_ENROLLED_CHECK} annotations response is not a list` }
+    annotations.push(...items)
+    if (items.length < 100) break
+  }
+  const parsedOut = parseContractGateAnnotations(annotations, { repo, ticket, head })
+  if (!parsedOut.ok) {
+    return { ok: false, reason: parsedOut.reason || 'invalid contract-gate-enrolled annotations' }
+  }
+  const hasRestricted = Array.isArray(parsedOut.contract?.['restricted-files'])
+    && parsedOut.contract['restricted-files'].length > 0
+  if (!hasRestricted) {
+    return { ok: false, reason: 'contract declares no restricted-files' }
+  }
+  const approval = approvedContractForTicket(
+    ledgerComments,
+    credential,
+    { repo, ticket, hash: parsedOut.hash, requireMergeGrant: true, requireApprovePlans: true },
+    nowMs,
+  )
+  if (!approval || !hasRestrictedContractApproval(approval)) {
+    return { ok: false, reason: 'no valid contract approval with approvePlans and mergeWhenReady' }
+  }
+  const allChangedFiles = await allChangedFileEntries(cwd, env, base, head)
+  /** @param {string} filePath */
+  const readFileAtHead = async filePath => {
+    try {
+      const { stdout } = await exec('git', ['-c', `safe.directory=${cwd}`, 'show', `${head}:${filePath}`], { cwd, env, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 })
+      return stdout
+    } catch {
+      return null
+    }
+  }
+  const evalRes = await evaluateContractAsGrant({
+    pr,
+    headCommitMessage,
+    repo,
+    head,
+    files: allChangedFiles,
+    filesTruncated: false,
+    contract: parsedOut.contract,
+    approval,
+    lockedPatterns: paths,
+    contractGateResult: { ok: true, runId: newestRun.id },
+    readFileAtHead,
+    restrictedGrantVerified: hasRestricted && hasRestrictedContractApproval(approval),
+    now: nowMs,
+  })
+  const postEvalNowMs = nowMs + Math.max(0, Date.now() - entryWallMs)
+  if (evalRes.valid && evalRes.grantExp && Date.parse(evalRes.grantExp) <= postEvalNowMs) {
+    return { ok: false, reason: `contract merge grant expired at ${evalRes.grantExp}` }
+  }
+  if (
+    evalRes.valid &&
+    evalRes.restrictedAuthorized === true &&
+    Array.isArray(evalRes.restrictedFiles) &&
+    restricted.every(r => evalRes.restrictedFiles.includes(r.path))
+  ) {
+    return { ok: true, hash: evalRes.hash }
+  }
+  return { ok: false, reason: evalRes.reason || 'contract-as-grant rejected restricted files' }
 }
 
 /**
@@ -274,7 +449,7 @@ async function fetchPrComments(repo, number, env) {
  * PR base commit, and the signed grant line must verify against them. Fails closed
  * on missing, expired, mismatched or unverifiable grants.
  * @param {import('../cli.js').CommandContext} context
- * @param {{base: string, head: string, repo: string, number: number, hits: {file: string, entry: string}[], paths: string[]}} args
+ * @param {{base: string, head: string, repo?: string, number?: number, hits: {file: string, entry: string}[], paths: string[]}} args
  * @returns {Promise<{name: string, status: string, message: string}[]>}
  */
 async function restrictedGrantChecks(context, { base, head, hits, paths }) {
@@ -292,11 +467,12 @@ async function restrictedGrantChecks(context, { base, head, hits, paths }) {
   // Repo, PR number and the head repository are needed only for the restricted
   // comment scan, never for ordinary PRs; a missing or forked identity fails
   // closed on the same message that names the changed locked files.
+  let pr
   let repo = ''
   let headRepo
   let number
   try {
-    const pr = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request
+    pr = JSON.parse(await readFile(context.env.GITHUB_EVENT_PATH || '', 'utf8'))?.pull_request
     repo = pr?.base?.repo?.full_name
     headRepo = pr?.head?.repo?.full_name
     number = pr?.number
@@ -318,50 +494,77 @@ async function restrictedGrantChecks(context, { base, head, hits, paths }) {
   if (!credential || typeof credential !== 'object' || Array.isArray(credential)) {
     return failClosed('grant credential at the PR base commit is not an object; failing closed')
   }
-  let commentData
   try {
-    commentData = await fetchPrComments(repo, number, context.env)
-  } catch {
-    return failClosed('cannot read PR comments to verify a restricted-files grant; failing closed')
-  }
-  if (commentData.truncated) return failClosed('PR comment scan limit reached; failing closed')
-  let attempts = 0
-  let skippedByAuthorCap = 0
-  let lastReason = 'no sdlc-restricted-grant-v1 line found'
-  // Candidate order follows RELAY IDENTITY, never comment body text (any commenter
-  // can write the prefix): relayed comments first, newest first within each bucket,
-  // and untrusted authors are capped so a flood of malformed lines cannot exhaust
-  // the scan before an older, valid relayed grant is reached.
-  const byIdDesc = (a, b) => (Number(b?.id) || 0) - (Number(a?.id) || 0)
-  const comments = [...commentData.comments].sort(byIdDesc)
-  const prioritized = [
-    ...comments.filter(isRelayComment),
-    ...comments.filter(c => !isRelayComment(c)),
-  ]
-  const authorAttempts = new Map()
-  for (const comment of prioritized) {
-    const relay = isRelayComment(comment)
-    const authorKey = relay ? 'relay' : String(comment?.user?.id ?? comment?.user?.login ?? 'unknown')
-    for (const line of extractRestrictedGrantLines(String(comment?.body ?? ''), MAX_GRANT_LINES_PER_COMMENT)) {
-      if (!relay) {
-        const used = authorAttempts.get(authorKey) ?? 0
-        if (used >= RESTRICTED_GRANT_ATTEMPTS_PER_AUTHOR) { skippedByAuthorCap++; continue }
-        authorAttempts.set(authorKey, used + 1)
-      }
-      if (attempts++ >= RESTRICTED_GRANT_ATTEMPTS) return failClosed(`restricted-grant verification limit reached (skipped ${skippedByAuthorCap} capped lines); failing closed`)
-      let result
+    return await withGateHeaders(context.env, async headers => {
+      let commentData
       try {
-        result = verifyRestrictedGrant({ input: line, credential, expected: { repo, pr: number, head, files: restricted }, now: Date.now() })
+        commentData = await fetchPrComments(repo, number, headers)
       } catch {
-        result = { valid: false, reason: 'malformed' }
+        return failClosed('cannot read PR comments to verify a restricted-files grant; failing closed')
       }
-      if (result.valid) {
-        return [{ name, status: 'pass', message: `verified sdlc-restricted-grant-v1 covers ${summary}` }]
+      if (commentData.truncated) return failClosed('PR comment scan limit reached; failing closed')
+      let attempts = 0
+      let skippedByAuthorCap = 0
+      let lastReason = 'no sdlc-restricted-grant-v1 line found'
+      // Candidate order follows RELAY IDENTITY, never comment body text (any commenter
+      // can write the prefix): relayed comments first, newest first within each bucket,
+      // and untrusted authors are capped so a flood of malformed lines cannot exhaust
+      // the scan before an older, valid relayed grant is reached.
+      const byIdDesc = (a, b) => (Number(b?.id) || 0) - (Number(a?.id) || 0)
+      const comments = [...commentData.comments].sort(byIdDesc)
+      const prioritized = [
+        ...comments.filter(isRelayComment),
+        ...comments.filter(c => !isRelayComment(c)),
+      ]
+      const authorAttempts = new Map()
+      for (const comment of prioritized) {
+        const relay = isRelayComment(comment)
+        const authorKey = relay ? 'relay' : String(comment?.user?.id ?? comment?.user?.login ?? 'unknown')
+        for (const line of extractRestrictedGrantLines(String(comment?.body ?? ''), MAX_GRANT_LINES_PER_COMMENT)) {
+          if (!relay) {
+            const used = authorAttempts.get(authorKey) ?? 0
+            if (used >= RESTRICTED_GRANT_ATTEMPTS_PER_AUTHOR) { skippedByAuthorCap++; continue }
+            authorAttempts.set(authorKey, used + 1)
+          }
+          if (attempts++ >= RESTRICTED_GRANT_ATTEMPTS) return failClosed(`restricted-grant verification limit reached (skipped ${skippedByAuthorCap} capped lines); failing closed`)
+          let result
+          try {
+            result = verifyRestrictedGrant({ input: line, credential, expected: { repo, pr: number, head, files: restricted }, now: Date.now() })
+          } catch {
+            result = { valid: false, reason: 'malformed' }
+          }
+          if (result.valid) {
+            return [{ name, status: 'pass', message: `verified sdlc-restricted-grant-v1 covers ${summary}` }]
+          }
+          lastReason = String(result.reason ?? 'malformed')
+        }
       }
-      lastReason = String(result.reason ?? 'malformed')
-    }
+      try {
+        const cg = await verifyContractAsGrantForGate({
+          cwd: context.cwd,
+          env: context.env,
+          pr,
+          repo,
+          base,
+          head,
+          restricted,
+          paths,
+          credential,
+          headers,
+          nowMs: Date.now(),
+        })
+        if (cg.ok) {
+          return [{ name, status: 'pass', message: `verified contract-as-grant (${cg.hash.slice(0, 8)}) covers ${summary}` }]
+        }
+      } catch {
+        // fail closed below
+      }
+      return failClosed(`PR changes ${restricted.length} protected path(s) and needs a verified sdlc-restricted-grant-v1 (${lastReason}): ${summary}`)
+    })
+  } catch (error) {
+    const msg = error instanceof Error && error.message ? error.message : 'cannot verify restricted-files grant; failing closed'
+    return failClosed(msg)
   }
-  return failClosed(`PR changes ${restricted.length} protected path(s) and needs a verified sdlc-restricted-grant-v1 (${lastReason}): ${summary}`)
 }
 
 /**

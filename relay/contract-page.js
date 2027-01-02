@@ -15,6 +15,11 @@ import {
     matchesContractGlob,
 } from "../src/lib/contract-format.js";
 import { toBase64Url, fromBase64Url } from '../grant-page-src/challenge.js';
+import {
+    SHORT_LINK_ID_RE,
+    SHORT_LINK_HASH_RE,
+    hashCanonicalPayload,
+} from "../src/lib/short-link.js";
 
 export const MAX_FRAGMENT_LENGTH = 160000;
 
@@ -1059,9 +1064,34 @@ export function createContractApp({
                 !config.rpId
             )
                 throw new Error();
+            const id = params.get("id");
+            const expectedHash = params.get("h");
+            let sourceFragment = location.hash;
+            if (id !== null || expectedHash !== null) {
+                if (
+                    !SHORT_LINK_ID_RE.test(id ?? "") ||
+                    !SHORT_LINK_HASH_RE.test(expectedHash ?? "")
+                ) {
+                    throw new Error("short link params invalid");
+                }
+                const res = await fetch(`/api/short-link/${id}`, {
+                    method: "GET",
+                    credentials: "same-origin",
+                    referrerPolicy: "no-referrer",
+                });
+                if (!res || !res.ok) {
+                    throw new Error("short link fetch failed");
+                }
+                const rawPayload = await res.text();
+                const actualHash = await hashCanonicalPayload(rawPayload);
+                if (actualHash !== expectedHash) {
+                    throw new Error("short link hash mismatch");
+                }
+                sourceFragment = `#${toBase64Url(encoder.encode(rawPayload))}`;
+            }
             if (isBatch) {
                 request = await parseContractBatchRequest(
-                    location.hash,
+                    sourceFragment,
                     config,
                     now(),
                 );
@@ -1070,7 +1100,7 @@ export function createContractApp({
                     `Scoped approval expires ${request.exp}.`;
             } else {
                 request = await parseContractRequest(
-                    location.hash,
+                    sourceFragment,
                     config,
                     now(),
                 );

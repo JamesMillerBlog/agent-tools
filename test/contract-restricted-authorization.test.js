@@ -1,9 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, sign } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { parseDocument } from 'yaml';
 import { makeAuthenticator, b64u, sha256 } from './fixtures/soft-authenticator.js';
+import { run as runCiCommand } from '../src/commands/ci.js';
 import {
   tryContractAsGrant,
   enforceRestrictedGrant,
@@ -925,5 +928,265 @@ describe('REQ-RCG-5: per-PR sdlc-restricted-grant-v1 fallback and fork-PR refusa
     );
     expect(forkEnf.ok).toBe(false);
     expect(forkEnf.code).toBe('fork_pr');
+  });
+});
+
+const tempDirs = [];
+afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+function buildGateRepo({
+  credential,
+  changedFiles = {
+    'bin/grant-valid.mjs': '// updated locked file\n',
+    [PLANNER_TEST_PATH]: PLANNER_TEST_BYTES.toString('utf8'),
+  },
+  commitMessage = `feat: restricted gate test\n\nTicket: ${TICKET}\n`,
+} = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), 'jam469-gate-'));
+  tempDirs.push(cwd);
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], {
+      cwd,
+      encoding: 'utf8',
+    }).trim();
+  git('init', '-q');
+  writeFileSync(join(cwd, '.git/info/exclude'), 'event.json\ntoken.txt\n');
+  mkdirSync(join(cwd, '.sdlc'), { recursive: true });
+  mkdirSync(join(cwd, 'rules'), { recursive: true });
+  mkdirSync(join(cwd, 'bin'), { recursive: true });
+  writeFileSync(join(cwd, '.sdlc/protected-paths'), `${PROTECTED_PATHS_TEXT}\n`);
+  writeFileSync(join(cwd, 'rules/grant-credential.json'), JSON.stringify(credential));
+  writeFileSync(join(cwd, 'rules/contract-grants.json'), JSON.stringify({ ledgerIssue: LEDGER_ISSUE }));
+  writeFileSync(join(cwd, 'bin/grant-valid.mjs'), '// base locked file\n');
+  writeFileSync(join(cwd, 'bin/merge-pr.mjs'), '// base merge file\n');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  const baseSha = git('rev-parse', 'HEAD');
+
+  for (const [relPath, content] of Object.entries(changedFiles)) {
+    const full = join(cwd, relPath);
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, content);
+  }
+  git('add', '-A');
+  git('commit', '-qm', commitMessage);
+  const headSha = git('rev-parse', 'HEAD');
+  const headBlob = git('rev-parse', `${headSha}:bin/grant-valid.mjs`);
+
+  const pr = makeEnrolledPr({ sha: headSha, changedFiles: Object.keys(changedFiles).length });
+  pr.base.sha = baseSha;
+  const eventPath = join(cwd, 'event.json');
+  writeFileSync(eventPath, JSON.stringify({ pull_request: pr }));
+  const tokenFile = join(cwd, 'token.txt');
+  writeFileSync(tokenFile, 'synthetic-gate-token');
+
+  return { cwd, baseSha, headSha, headBlob, eventPath, tokenFile };
+}
+
+function makeGateFetch({
+  headSha,
+  prComments = [],
+  ledgerComments = [],
+  contractGateRun = {
+    id: 901,
+    name: CONTRACT_GATE_ENROLLED_CHECK,
+    status: 'completed',
+    conclusion: 'success',
+    app: { id: 15368 },
+  },
+  annotations,
+  failEndpoint = null,
+} = {}) {
+  const effectiveAnnotations = annotations ?? makeGateAnnotations({ head: headSha });
+  return async (url) => {
+    const s = String(url);
+    if (failEndpoint && s.includes(failEndpoint)) {
+      return new Response('server error', { status: 500 });
+    }
+    if (s.includes(`/repos/${REPO}/issues/${PR_NUM}/comments`)) {
+      return new Response(JSON.stringify(prComments), { status: 200 });
+    }
+    if (s.includes(`/repos/${REPO}/issues/${LEDGER_ISSUE}/comments`)) {
+      return new Response(JSON.stringify(ledgerComments), { status: 200 });
+    }
+    if (s.includes(`/repos/${REPO}/commits/${headSha}/check-runs`)) {
+      return new Response(
+        JSON.stringify({ check_runs: contractGateRun ? [contractGateRun] : [] }),
+        { status: 200 },
+      );
+    }
+    if (contractGateRun && s.includes(`/repos/${REPO}/check-runs/${contractGateRun.id}/annotations`)) {
+      return new Response(JSON.stringify(effectiveAnnotations), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+}
+
+async function runGateProtectedChanges({ cwd, eventPath, tokenFile, fetchImpl }) {
+  vi.stubGlobal('fetch', fetchImpl);
+  try {
+    const res = await runCiCommand(['gate'], {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_EVENT_PATH: eventPath,
+        SDLC_GH_TOKEN_FILE: tokenFile,
+      },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    const checks = res?.data?.checks ?? [];
+    return { check: checks.find((c) => c.name === 'protected-changes'), tokenFileExists: existsSync(tokenFile) };
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
+describe('REQ-RCG-6: src/commands/ci.js restrictedGrantChecks (sdlc / gate protected-changes) authorizes signed restrictedFiles and fails closed on violations', () => {
+  it('REQ-RCG-6 passes protected-changes for listed signed restricted file with no per-PR comment (and per-PR fallback), and fails closed on unlisted locked file, hash mismatch, missing mergeWhenReady/approvePlans, failing proof, or API read errors', async () => {
+    const auth = makeAuthenticator();
+
+    // 1. Passes with single-ticket contract grant (mergeGrant: true) and no per-PR comment
+    const okRepo = buildGateRepo({ credential: auth.credential });
+    const single = signSingleContractGrant(auth, { mergeGrant: true });
+    const okSingle = await runGateProtectedChanges({
+      ...okRepo,
+      fetchImpl: makeGateFetch({
+        headSha: okRepo.headSha,
+        ledgerComments: [{ id: 1, body: single.line }],
+      }),
+    });
+    expect(okSingle.check?.status, okSingle.check?.message).toBe('pass');
+    expect(okSingle.tokenFileExists).toBe(false);
+
+    // 2. Passes with batch contract grant (approvePlans: true + mergeWhenReady: true) and no per-PR comment
+    const okBatchRepo = buildGateRepo({ credential: auth.credential });
+    const batch = signBatchContractGrant(auth, {
+      permissions: { approvePlans: true, plannerAmendments: false, mergeWhenReady: true },
+    });
+    const okBatch = await runGateProtectedChanges({
+      ...okBatchRepo,
+      fetchImpl: makeGateFetch({
+        headSha: okBatchRepo.headSha,
+        ledgerComments: [{ id: 2, body: batch.line }],
+      }),
+    });
+    expect(okBatch.check?.status, okBatch.check?.message).toBe('pass');
+    expect(okBatch.tokenFileExists).toBe(false);
+
+    // 3. Fails closed when an unlisted locked file (bin/merge-pr.mjs) is also changed
+    const unlistedRepo = buildGateRepo({
+      credential: auth.credential,
+      changedFiles: {
+        'bin/grant-valid.mjs': '// updated locked file\n',
+        'bin/merge-pr.mjs': '// unlisted locked file\n',
+        [PLANNER_TEST_PATH]: PLANNER_TEST_BYTES.toString('utf8'),
+      },
+    });
+    const unlistedRes = await runGateProtectedChanges({
+      ...unlistedRepo,
+      fetchImpl: makeGateFetch({
+        headSha: unlistedRepo.headSha,
+        ledgerComments: [{ id: 3, body: batch.line }],
+      }),
+    });
+    expect(unlistedRes.check?.status).toBe('fail');
+    expect(unlistedRes.tokenFileExists).toBe(false);
+
+    // 4. Fails closed on contract hash mismatch
+    const hashRepo = buildGateRepo({ credential: auth.credential });
+    const wrongHash = signSingleContractGrant(auth, { hash: OTHER_HASH, mergeGrant: true });
+    const hashRes = await runGateProtectedChanges({
+      ...hashRepo,
+      fetchImpl: makeGateFetch({
+        headSha: hashRepo.headSha,
+        ledgerComments: [{ id: 4, body: wrongHash.line }],
+      }),
+    });
+    expect(hashRes.check?.status).toBe('fail');
+
+    // 5. Fails closed when mergeWhenReady is false or batch approvePlans is false
+    const noMergeRepo = buildGateRepo({ credential: auth.credential });
+    const noMerge = signBatchContractGrant(auth, {
+      permissions: { approvePlans: true, plannerAmendments: false, mergeWhenReady: false },
+    });
+    const noMergeRes = await runGateProtectedChanges({
+      ...noMergeRepo,
+      fetchImpl: makeGateFetch({
+        headSha: noMergeRepo.headSha,
+        ledgerComments: [{ id: 5, body: noMerge.line }],
+      }),
+    });
+    expect(noMergeRes.check?.status).toBe('fail');
+
+    const noApproveRepo = buildGateRepo({ credential: auth.credential });
+    const noApprove = signBatchContractGrant(auth, {
+      permissions: { approvePlans: false, plannerAmendments: false, mergeWhenReady: true },
+    });
+    const noApproveRes = await runGateProtectedChanges({
+      ...noApproveRepo,
+      fetchImpl: makeGateFetch({
+        headSha: noApproveRepo.headSha,
+        ledgerComments: [{ id: 6, body: noApprove.line }],
+      }),
+    });
+    expect(noApproveRes.check?.status).toBe('fail');
+
+    // 6. Fails closed on failing contract-gate-enrolled proof
+    const failProofRepo = buildGateRepo({ credential: auth.credential });
+    const failProofRes = await runGateProtectedChanges({
+      ...failProofRepo,
+      fetchImpl: makeGateFetch({
+        headSha: failProofRepo.headSha,
+        ledgerComments: [{ id: 7, body: batch.line }],
+        contractGateRun: {
+          id: 901,
+          name: CONTRACT_GATE_ENROLLED_CHECK,
+          status: 'completed',
+          conclusion: 'failure',
+          app: { id: 15368 },
+        },
+      }),
+    });
+    expect(failProofRes.check?.status).toBe('fail');
+
+    // 7. Fails closed on GitHub API read error (ledger HTTP 500) and still deletes token file
+    const errRepo = buildGateRepo({ credential: auth.credential });
+    const errRes = await runGateProtectedChanges({
+      ...errRepo,
+      fetchImpl: makeGateFetch({
+        headSha: errRepo.headSha,
+        ledgerComments: [{ id: 8, body: batch.line }],
+        failEndpoint: `/issues/${LEDGER_ISSUE}/comments`,
+      }),
+    });
+    expect(errRes.check?.status).toBe('fail');
+    expect(errRes.tokenFileExists).toBe(false);
+
+    // 8. Per-PR sdlc-restricted-grant-v1 fallback still passes with empty ledger
+    const fallbackRepo = buildGateRepo({ credential: auth.credential });
+    const perPr = signPerPrRestrictedGrant(auth, {
+      head: fallbackRepo.headSha,
+      files: [{ path: 'bin/grant-valid.mjs', sha: fallbackRepo.headBlob, status: 'modified' }],
+    });
+    const fallbackRes = await runGateProtectedChanges({
+      ...fallbackRepo,
+      fetchImpl: makeGateFetch({
+        headSha: fallbackRepo.headSha,
+        prComments: [
+          {
+            id: 50,
+            user: { login: 'sdlc-grant-relay[bot]', type: 'Bot' },
+            performed_via_github_app: { id: 6317207 },
+            body: `Restricted grant\n\n<!-- ${perPr.line} -->`,
+          },
+        ],
+        ledgerComments: [],
+      }),
+    });
+    expect(fallbackRes.check?.status, fallbackRes.check?.message).toBe('pass');
+    expect(fallbackRes.tokenFileExists).toBe(false);
   });
 });

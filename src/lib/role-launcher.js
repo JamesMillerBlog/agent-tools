@@ -1,7 +1,4 @@
 // @ts-check
-import { mkdirSync, openSync, readFileSync, unlinkSync, writeSync, closeSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { repository } from "../commands/recipe.js";
 import {
@@ -58,102 +55,6 @@ export function sanitizeLauncherEnv(baseEnv = {}) {
     }
   }
   return out;
-}
-
-/**
- * Default path for the host-side slot admission lock file.
- * Serializes slot counting through container creation across concurrent launches.
- * @param {Record<string, string | undefined>} [env={}]
- * @returns {string}
- */
-export function slotAdmissionLockPath(env = {}) {
-  const base = env.XDG_RUNTIME_DIR || env.TMPDIR || tmpdir();
-  return join(base, "sdlc", "role-launch-slots.lock");
-}
-
-/**
- * Check whether a PID recorded in a lock file is still alive.
- * @param {number} pid
- * @returns {boolean}
- */
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return /** @type {NodeJS.ErrnoException} */ (err)?.code === "EPERM";
-  }
-}
-
-/**
- * Acquire an exclusive host-side lock around slot counting and container creation.
- * Callers receive a `release()` function that may be invoked early (once the container
- * is created so `docker ps` now counts it); the lock is always released in `finally`.
- * @template T
- * @param {(release: () => void) => Promise<T>} fn
- * @param {{ lockPath?: string, timeoutMs?: number, retryMs?: number }} [opts={}]
- * @returns {Promise<T>}
- */
-export async function withSlotAdmissionLock(
-  fn,
-  { lockPath = slotAdmissionLockPath(), timeoutMs = 30_000, retryMs = 25 } = {},
-) {
-  mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + timeoutMs;
-  let held = false;
-
-  while (!held) {
-    try {
-      const fd = openSync(lockPath, "wx", 0o600);
-      try {
-        writeSync(fd, `${process.pid}\n`);
-      } finally {
-        closeSync(fd);
-      }
-      held = true;
-    } catch (err) {
-      if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== "EEXIST") {
-        throw err;
-      }
-      // Recover stale lock left by a crashed launcher process.
-      try {
-        const raw = readFileSync(lockPath, "utf8").trim();
-        const pid = Number(raw);
-        if (raw && (!Number.isInteger(pid) || !isPidAlive(pid))) {
-          unlinkSync(lockPath);
-          continue;
-        }
-      } catch {
-        // Another process may have just released or rotated the lock.
-      }
-      if (Date.now() >= deadline) {
-        throw new RoleLaunchError(
-          `Timed out waiting for slot admission lock at ${lockPath}`,
-          75,
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, retryMs));
-    }
-  }
-
-  const release = () => {
-    if (!held) return;
-    held = false;
-    try {
-      unlinkSync(lockPath);
-    } catch (err) {
-      if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== "ENOENT") {
-        throw err;
-      }
-    }
-  };
-
-  try {
-    return await fn(release);
-  } finally {
-    release();
-  }
 }
 
 /**

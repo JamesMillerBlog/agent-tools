@@ -175,9 +175,9 @@ node bin/role-launch.mjs --role builder --ticket JAM-468 --repo JamesMillerBlog/
   - `planner` and `reviewer` may read `/work` and write **only** to
     `/work/<repoName>/OUT`; repo source paths, `.git`, `/run/sdlc`, and mutating
     commands are denied.
-  - `builder` may edit `/work/<repoName>` uncommitted and run `npm test` /
-    `npx vitest`; `git add/commit/push/reset/checkout/clean/stash`, `gh`, `curl`,
-    `wget`, `.git`, and `/run/sdlc` are denied.
+  - `builder` may edit `/work/<repoName>` uncommitted; test runners (run by the
+    host verifier), `git add/commit/push/reset/checkout/clean/stash`, `gh`,
+    `curl`, `wget`, `.git`, and `/run/sdlc` are denied.
 - **Safe `OUT/` copy-back:** when `--out-dir` is set, plain regular files are
   extracted from container `/work/<repoName>/OUT` after the harness exits and
   before `recipe destroy` in `finally`. Symlinks, special files, `..` traversal,

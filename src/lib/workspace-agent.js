@@ -191,8 +191,6 @@ export function antigravitySettingsForRole({ role, repo }) {
         "command(ls)",
         "command(git status)",
         "command(git rev-parse)",
-        "command(npm test)",
-        "command(npx vitest)",
       ],
       deny: [
         "read_file(/run/sdlc)",

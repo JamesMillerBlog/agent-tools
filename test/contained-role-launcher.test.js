@@ -263,13 +263,21 @@ describe("REQ-CRL-2: role-scoped agy 1.6.4 headless permissions and workspace-ag
       expect(argv[argv.indexOf("--settings") + 1]).toBe(raw);
     }
 
-    // 3. Builder: allows /work/agent-tools edits & vitest/npm test, denies git writes, gh, curl, wget, /run/sdlc
+    // 3. Builder: allows /work/agent-tools edits (no test runners — host verifier runs tests), denies git writes, gh, curl, wget, /run/sdlc
     const builderRaw = settingsForRole({ role: "builder", repo: REPO });
     const builderPerms = JSON.parse(builderRaw).permissions;
     expect(builderPerms.allow).toContain("read_file(/work)");
     expect(builderPerms.allow).toContain("write_file(/work/agent-tools)");
-    expect(builderPerms.allow).toContain("command(npm test)");
-    expect(builderPerms.allow).toContain("command(npx vitest)");
+    expect(builderPerms.allow).toContain("command(whoami)");
+    expect(builderPerms.allow).toContain("command(pwd)");
+    expect(builderPerms.allow).toContain("command(ls)");
+    expect(builderPerms.allow).toContain("command(git status)");
+    expect(builderPerms.allow).toContain("command(git rev-parse)");
+    expect(builderPerms.allow).not.toContain("command(npm test)");
+    expect(builderPerms.allow).not.toContain("command(npx vitest)");
+    expect(builderPerms.allow).not.toContain("command(npm)");
+    expect(builderPerms.allow).not.toContain("command(npx)");
+    expect(builderPerms.allow).not.toContain("command(node)");
     expect(builderPerms.allow).not.toContain("command(*)");
     for (const mustDeny of [
       "read_file(/run/sdlc)",
@@ -475,6 +483,10 @@ describe("REQ-CRL-4: unified config-driven role launcher (shell-free --print-arg
     );
     expect(slotCode).toBe(75);
     expect(slotErr).toMatch(/slot|4/i);
+
+    // 4. No host-side slot-admission lock scheme (host scripts/slot.sh owns the cap; launcher does simple best-effort count check)
+    expect("withSlotAdmissionLock" in roleLib).toBe(false);
+    expect("slotAdmissionLockPath" in roleLib).toBe(false);
   });
 });
 
@@ -639,6 +651,8 @@ describe("REQ-CRL-6: static safety invariants and docs/config.md role launcher d
       expect(src, rel).not.toContain("dangerously-skip-permissions");
       expect(src, rel).not.toContain("always-proceed");
       expect(src, rel).not.toContain("--mount");
+      expect(src, rel).not.toContain("withSlotAdmissionLock");
+      expect(src, rel).not.toContain("slotAdmissionLockPath");
     }
 
     const cfgDoc = readFileSync(join(REPO_ROOT, "docs/config.md"), "utf8");
@@ -648,5 +662,6 @@ describe("REQ-CRL-6: static safety invariants and docs/config.md role launcher d
     expect(cfgDoc).toMatch(/reviewer/);
     expect(cfgDoc).toMatch(/role-launch\.mjs/);
     expect(cfgDoc).toMatch(/OUT\//);
+    expect(cfgDoc).not.toMatch(/`npm test`|`npx vitest`/);
   });
 });

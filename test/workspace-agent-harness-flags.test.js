@@ -258,7 +258,6 @@ describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delive
 describe("REQ-WHF-2: pi harness uses pi 0.78.0 supported -p @file input", () => {
   it("REQ-WHF-2 emits -p @/run/sdlc/task-spec.md (no --spec-file), keeps spec out of argv/env, and executes cleanly via CLI", async () => {
     const {
-      ANTIGRAVITY_HEADLESS_SETTINGS,
       SPEC_CONTAINER_PATH,
       WorkspaceAgentError,
       harnessCommandFor,

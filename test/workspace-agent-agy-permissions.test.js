@@ -21,16 +21,13 @@ const EXPECTED_ALLOW = [
   "command(pwd)",
   "command(ls)",
   "command(git status)",
-  "command(git log)",
-  "command(git diff)",
-  "command(git show)",
   "command(git rev-parse)",
-  "command(git ls-files)",
 ];
 
 const EXPECTED_DENY = [
   "read_file(/run/sdlc)",
   "write_file(*)",
+  "command(regex:.*/run/+.*sdlc.*)",
   "command(rm)",
   "command(sudo)",
   "command(git push)",
@@ -152,8 +149,8 @@ describe("REQ-AGYP-1: headless antigravity passes narrow read-only --settings al
   });
 });
 
-describe("REQ-AGYP-2: strict least-privilege invariants (no --dangerously-skip-permissions, no broad wildcards, no secret readers)", () => {
-  it("REQ-AGYP-2 forbids wildcards, writes, bare git, and secret-reading commands in allow-list and rejects CLI override flags", async () => {
+describe("REQ-AGYP-2: strict least-privilege invariants (no --dangerously-skip-permissions, no abusable git prefixes, no secret readers)", () => {
+  it("REQ-AGYP-2 forbids wildcards, writes, abusable git prefixes (log/diff/show/ls-files), and secret-reading commands, denies /run/sdlc in commands, and rejects CLI override flags", async () => {
     const settingsJson = /** @type {any} */ (workspaceAgent).ANTIGRAVITY_HEADLESS_SETTINGS;
     const { permissions } = JSON.parse(settingsJson);
     /** @type {string[]} */
@@ -161,7 +158,7 @@ describe("REQ-AGYP-2: strict least-privilege invariants (no --dangerously-skip-p
     /** @type {string[]} */
     const deny = permissions.deny;
 
-    // Zero broad wildcards, zero writes, zero network/MCP, zero secret paths in allow
+    // Zero broad wildcards, zero writes, zero network/MCP, zero secret paths, zero abusable git prefixes in allow
     for (const rule of allow) {
       expect(rule, `unexpected wildcard in allow: ${rule}`).not.toContain("*");
       expect(rule, `unexpected regex in allow: ${rule}`).not.toContain("regex:");
@@ -171,14 +168,25 @@ describe("REQ-AGYP-2: strict least-privilege invariants (no --dangerously-skip-p
       );
       expect(rule, `secret path must not be allowed: ${rule}`).not.toContain("/run/sdlc");
       expect(rule, `bare git must not be allowed: ${rule}`).not.toBe("command(git)");
+      expect(rule, `abusable git prefix must not be allowed: ${rule}`).not.toMatch(
+        /^command\(git (log|diff|show|ls-files|push|commit|reset|checkout|clean)(\b|\))/,
+      );
       expect(rule, `arbitrary interpreter or file-reader command forbidden: ${rule}`).not.toMatch(
-        /^command\((sh|bash|zsh|dash|node|python|python3|perl|ruby|cat|head|tail|less|more|grep|rg|awk|sed|find|env|printenv|curl|wget|rm|sudo|chmod|chown|mv|cp|git push|git commit|git reset|git checkout|git clean)(\b|\))/,
+        /^command\((sh|bash|zsh|dash|node|python|python3|perl|ruby|cat|head|tail|less|more|grep|rg|awk|sed|find|env|printenv|curl|wget|rm|sudo|chmod|chown|mv|cp)(\b|\))/,
       );
     }
 
-    // Explicit defense-in-depth denies for secrets and writes
+    // Explicit defense-in-depth denies for /run/sdlc (file & command args), writes, and mutating commands
     expect(deny).toContain("read_file(/run/sdlc)");
     expect(deny).toContain("write_file(*)");
+    expect(deny).toContain("command(regex:.*/run/+.*sdlc.*)");
+    const secretCmdRegex = new RegExp(".*/run/+.*sdlc.*");
+    expect(secretCmdRegex.test("ls /run/sdlc")).toBe(true);
+    expect(secretCmdRegex.test("ls /run/sdlc/token")).toBe(true);
+    expect(secretCmdRegex.test("ls /run//sdlc/antigravity")).toBe(true);
+    expect(secretCmdRegex.test("ls /run/./sdlc")).toBe(true);
+    expect(secretCmdRegex.test("ls src/lib/sdlc-config.js")).toBe(false);
+    expect(secretCmdRegex.test("git status")).toBe(false);
 
     // Generated headless argv never contains permission bypass flags
     const cmd = workspaceAgent.harnessCommandFor({

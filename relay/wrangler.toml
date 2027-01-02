@@ -25,6 +25,10 @@ binding = "ASSETS"
 run_worker_first = true
 html_handling = "none"
 
+[[kv_namespaces]]
+binding = "SHORT_LINKS"
+id = "PLACEHOLDER_SHORT_LINKS_KV_NAMESPACE_ID"
+
 # Optional: set your account id if wrangler asks (token scoped to one account usually suffices).
 # account_id = ""
 

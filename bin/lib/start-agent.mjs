@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_SDLC_CONFIG,
   DEPRECATED_HOST_MODEL_PLACEMENTS,
+  assertAllowedEffort,
+  assertNoHighEffortModelVariant,
   loadSdlcConfig,
   resolveHostPlacement,
 } from "../../src/lib/sdlc-config.js";
@@ -93,6 +95,8 @@ export async function readHostModelState(path) {
 export function hostPlacement(hostState, config = DEFAULT_SDLC_CONFIG) {
   if (hostState === undefined || hostState === null) {
     const resolved = resolveHostPlacement(config);
+    assertNoHighEffortModelVariant(resolved.model, "host.workers.model");
+    assertAllowedEffort(resolved.effort, "host.workers.effort");
     return {
       agent: resolved.agent,
       model: resolved.model,
@@ -148,6 +152,8 @@ export function planWorkerStart(
           "-- (never --environment or --on) and whose value is the workspace recipe id",
       );
     const placement = { ...config.container.workers };
+    assertNoHighEffortModelVariant(placement.model, "container.workers.model");
+    assertAllowedEffort(placement.effort, "container.workers.effort");
     return [
       "orchestration",
       "worker-start",
@@ -161,7 +167,9 @@ export function planWorkerStart(
       "--model",
       placement.model,
       "--effort",
-      placement.effort,
+      placement.agent === "pi" && placement.effort === "none"
+        ? "off"
+        : placement.effort,
       "--item",
       options.item,
       "--spec-file",
@@ -173,6 +181,10 @@ export function planWorkerStart(
   const placement = host
     ? hostPlacement(hostState, config)
     : { ...config.container.workers };
+  if (!host) {
+    assertNoHighEffortModelVariant(placement.model, "container.workers.model");
+    assertAllowedEffort(placement.effort, "container.workers.effort");
+  }
   if (!host) validateMarker(marker, options.target);
   if (!host && !/^[a-f0-9-]+$/i.test(remoteRepoId || ""))
     throw new Error("Computer-local repo ID required");
@@ -189,7 +201,9 @@ export function planWorkerStart(
     "--model",
     placement.model,
     "--effort",
-    placement.effort,
+    placement.agent === "pi" && placement.effort === "none"
+      ? "off"
+      : placement.effort,
     // Orca rejects --item with --on: the caller comments results on the item.
     ...(host ? ["--item", options.item] : []),
     "--spec-file",

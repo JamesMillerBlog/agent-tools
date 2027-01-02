@@ -64,6 +64,7 @@ function runAsync(command, args, { env, stdio, input, onChild }) {
  *   stdin?: AsyncIterable<Buffer | Uint8Array | string>,
  *   stdout?: { write: (msg: string) => unknown },
  *   stderr?: { write: (msg: string) => unknown },
+ *   onContainerCreated?: () => void,
  * }} [deps={}]
  * @returns {Promise<number>}
  */
@@ -76,6 +77,7 @@ export async function runCli(
     stdin = process.stdin,
     stdout = process.stdout,
     stderr = process.stderr,
+    onContainerCreated,
   } = {},
 ) {
   /** @type {ReturnType<typeof parseWorkspaceAgentArgs>} */
@@ -131,6 +133,7 @@ export async function runCli(
       { ...opts, spec },
       {
         env,
+        onContainerCreated,
         runRecipe: (recipeArgs, { env: wsEnv }) =>
           runAsync(process.execPath, [sdlcPath, "recipe", ...recipeArgs], {
             env: wsEnv,

@@ -8,6 +8,8 @@ import {
   buildRoleLaunchArgv,
   parseRoleLaunchArgs,
   sanitizeLauncherEnv,
+  slotAdmissionLockPath,
+  withSlotAdmissionLock,
 } from "../src/lib/role-launcher.js";
 import { SdlcConfigError, loadSdlcConfig } from "../src/lib/sdlc-config.js";
 import { runCli as runWorkspaceAgentCli } from "./workspace-agent.mjs";
@@ -124,36 +126,48 @@ export async function runCli(
   }
 
   const sanitizedEnv = sanitizeLauncherEnv(env);
-  let activeSlots;
-  try {
-    activeSlots = countActiveSlots
-      ? await countActiveSlots()
-      : await defaultCountActiveSlots(dockerBin, sanitizedEnv);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    writeOut(stderr, `${message}\n`);
-    return err instanceof RoleLaunchError ? err.exitCode : 1;
-  }
+  // Match buildWorkspaceEnv's Docker connection config (no DOCKER_HOST/DOCKER_CONTEXT)
+  // so slot counting always targets the same daemon used for create/exec.
+  /** @type {Record<string, string | undefined>} */
+  const dockerEnv = { PATH: sanitizedEnv.PATH || "/usr/bin" };
+  if (sanitizedEnv.HOME) dockerEnv.HOME = sanitizedEnv.HOME;
 
-  const limit = Math.min(opts.maxSlots, MAX_CONCURRENT_SLOTS);
-  if (activeSlots >= limit) {
-    writeOut(
-      stderr,
-      `Refusing launch: ${activeSlots} active ephemeral slots reached limit of ${limit}\n`,
-    );
-    return 75;
-  }
+  return await withSlotAdmissionLock(
+    async (releaseLock) => {
+      let activeSlots;
+      try {
+        activeSlots = countActiveSlots
+          ? await countActiveSlots()
+          : await defaultCountActiveSlots(dockerBin, dockerEnv);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        writeOut(stderr, `${message}\n`);
+        return err instanceof RoleLaunchError ? err.exitCode : 1;
+      }
 
-  if (runWorkspaceCli) {
-    return await runWorkspaceCli(built.wsArgs, sanitizedEnv);
-  }
+      const limit = Math.min(opts.maxSlots, MAX_CONCURRENT_SLOTS);
+      if (activeSlots >= limit) {
+        writeOut(
+          stderr,
+          `Refusing launch: ${activeSlots} active ephemeral slots reached limit of ${limit}\n`,
+        );
+        return 75;
+      }
 
-  return await runWorkspaceAgentCli(built.wsArgs, {
-    env: sanitizedEnv,
-    dockerBin,
-    stdout: { write: (msg) => writeOut(stdout, msg) },
-    stderr: { write: (msg) => writeOut(stderr, msg) },
-  });
+      if (runWorkspaceCli) {
+        return await runWorkspaceCli(built.wsArgs, sanitizedEnv);
+      }
+
+      return await runWorkspaceAgentCli(built.wsArgs, {
+        env: sanitizedEnv,
+        dockerBin,
+        onContainerCreated: releaseLock,
+        stdout: { write: (msg) => writeOut(stdout, msg) },
+        stderr: { write: (msg) => writeOut(stderr, msg) },
+      });
+    },
+    { lockPath: slotAdmissionLockPath(sanitizedEnv) },
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

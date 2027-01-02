@@ -168,15 +168,16 @@ node bin/role-launch.mjs --role builder --ticket JAM-468 --repo JamesMillerBlog/
 - **Shell-free `--print-argv`:** prints the exact JSON argv array passed to
   `bin/workspace-agent.mjs` without shell interpolation.
 - **Max-4 concurrent slot cap:** `bin/role-launch.mjs` checks active
-  `sdlc.ephemeral=true` containers and refuses overflow with exit `75`.
+  containers labelled `dev.sdlc.recipe=mac-docker` and
+  `dev.sdlc.kind=workspace`, and refuses overflow with exit `75`.
   `--max-slots` cannot exceed `4` (exit `2`).
 - **Role-scoped `agy` headless permissions:**
   - `planner` and `reviewer` may read `/work` and write **only** to
     `/work/<repoName>/OUT`; repo source paths, `.git`, `/run/sdlc`, and mutating
     commands are denied.
   - `builder` may edit `/work/<repoName>` uncommitted and run `npm test` /
-    `npx vitest`; `git add/commit/push/reset/checkout/clean/stash`, `gh`,
-    `curl`, `wget`, `.git`, and `/run/sdlc` are denied.
+    `npx vitest`; `git add/commit/push/reset/checkout/clean/stash`, `gh`, `curl`,
+    `wget`, `.git`, and `/run/sdlc` are denied.
 - **Safe `OUT/` copy-back:** when `--out-dir` is set, plain regular files are
   extracted from container `/work/<repoName>/OUT` after the harness exits and
   before `recipe destroy` in `finally`. Symlinks, special files, `..` traversal,

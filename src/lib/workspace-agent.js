@@ -123,8 +123,8 @@ process.stdout.write(JSON.stringify({ entries }) + "\\n");
 /**
  * Build role-scoped headless agy 1.6.4 --settings JSON.
  * - planner / reviewer: read_file(/work), write_file ONLY under /work/<repoName>/OUT
- * - builder: read_file(/work), write_file(/work/<repoName>), npm test / npx vitest;
- *   denies git mutations, gh, curl, wget, .git, and /run/sdlc
+ * - builder: read_file(/work), write_file(/work/<repoName>);
+ *   denies test runners (run by host verifier), git mutations, gh, curl, wget, .git, and /run/sdlc
  * @param {{ role: string, repo: string }} opts
  * @returns {string}
  */
@@ -820,19 +820,20 @@ export function harnessCommandFor({ harness, model, specPath, effort, role, repo
     if (harness === "pi") {
       cmd.push("-p", `@${specPath}`);
     } else if (harness === "antigravity") {
-      const settings =
-        role !== undefined
-          ? antigravitySettingsForRole({ role, repo: repo ?? "" })
-          : ANTIGRAVITY_HEADLESS_SETTINGS;
       cmd.push(
         "--input-format",
         "stream-json",
         "--output-format",
         "stream-json",
-        "--settings",
-        settings,
       );
     }
+  }
+  if (harness === "antigravity" && (role !== undefined || specPath !== undefined)) {
+    const settings =
+      role !== undefined
+        ? antigravitySettingsForRole({ role, repo: repo ?? "" })
+        : ANTIGRAVITY_HEADLESS_SETTINGS;
+    cmd.push("--settings", settings);
   }
   return cmd;
 }
@@ -873,12 +874,13 @@ export function parseRecipeResult(stdout) {
  *   deliverSpec?: (ctx: { containerId: string, projectRoot: string, specPath: string, bytes: Buffer, env: Record<string, string> }) => Promise<void>,
  *   runHarness: (ctx: { containerId: string, projectRoot: string, argv: string[], env: Record<string, string>, stdinInput?: Buffer }) => Promise<any>,
  *   copyOut?: (ctx: { containerId: string, projectRoot: string, outDir: string, env: Record<string, string> }) => Promise<any>,
+ *   onContainerCreated?: () => void,
  *   env?: Record<string, string | undefined>,
  * }} deps
  */
 export async function launchWorkspaceAgent(
   opts,
-  { runRecipe, deliverSpec, runHarness, copyOut, env = {} },
+  { runRecipe, deliverSpec, runHarness, copyOut, onContainerCreated, env = {} },
 ) {
   const specBytes = opts.spec != null ? validateTaskSpec(opts.spec) : null;
   const specPath = specBytes ? SPEC_CONTAINER_PATH : undefined;
@@ -933,6 +935,7 @@ export async function launchWorkspaceAgent(
       );
     }
     const { containerId, projectRoot } = parseRecipeResult(res.stdout);
+    onContainerCreated?.();
     if (specBytes) {
       if (typeof deliverSpec !== "function") {
         throw new WorkspaceAgentError(

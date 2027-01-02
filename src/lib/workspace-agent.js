@@ -20,6 +20,11 @@ const SPEC_PATH_RE = /^\/run\/sdlc\/[A-Za-z0-9._-]+$/;
 export const MAX_SPEC_BYTES = 262144;
 export const SPEC_CONTAINER_PATH = "/run/sdlc/task-spec.md";
 
+export const ANTIGRAVITY_MODEL_VARIANTS = Object.freeze({
+  "gemini-neon": "Gemini Neon (Medium)",
+  "gemini-helium": "Gemini Helium (Medium)",
+});
+
 export const HARNESS_DEFAULTS = Object.freeze({
   pi: Object.freeze({
     bin: "pi",
@@ -376,7 +381,19 @@ export function harnessCommandFor({ harness, model, specPath, effort }) {
       2,
     );
   }
-  const cmd = [spec.bin, "--model", model];
+  const resolvedCliModel =
+    harness === "antigravity"
+      ? Object.hasOwn(ANTIGRAVITY_MODEL_VARIANTS, model)
+        ? ANTIGRAVITY_MODEL_VARIANTS[/** @type {keyof typeof ANTIGRAVITY_MODEL_VARIANTS} */ (model)]
+        : undefined
+      : model;
+  if (!resolvedCliModel) {
+    throw new WorkspaceAgentError(
+      `Invalid model "${model}" for harness "${harness}"`,
+      2,
+    );
+  }
+  const cmd = [spec.bin, "--model", resolvedCliModel];
   if (effort !== undefined) {
     try {
       assertAllowedEffort(effort, "effort");
@@ -386,16 +403,14 @@ export function harnessCommandFor({ harness, model, specPath, effort }) {
         2,
       );
     }
-    if (harness === "antigravity" && effort === "minimal") {
+    if (harness === "antigravity" && effort !== "medium") {
       throw new WorkspaceAgentError(
-        'Harness "antigravity" (agy) does not support effort "minimal"; use none, low, or medium',
+        `Harness "antigravity" (agy) only supports effort "medium" (received "${effort}")`,
         2,
       );
     }
     if (harness === "pi") {
       cmd.push("--thinking", effort === "none" ? "off" : effort);
-    } else if (harness === "antigravity") {
-      cmd.push("--effort", effort);
     }
   }
   if (specPath !== undefined) {

@@ -14,6 +14,7 @@ import {
   resolveHostPlacement,
 } from '../src/lib/sdlc-config.js'
 import { runCli } from '../src/cli.js'
+import { WORKSPACE_RECIPE_ID, planWorkerStart } from '../bin/lib/start-agent.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const directories = []
@@ -133,7 +134,7 @@ describe('SDLC config loading fallbacks', () => {
         workers: {
           agent: 'pi',
           model: 'openai-codex/gpt-6.1-sol',
-          effort: 'high',
+          effort: 'low',
         },
         fallback: [
           { agent: 'antigravity', model: 'gemini-helium', effort: 'medium' },
@@ -461,6 +462,92 @@ describe('SDLC config validation and hard rules', () => {
       },
       /host\.unavailable/,
     ],
+    [
+      'dot-delimited high-effort variant on host.workers.model',
+      {
+        version: 1,
+        host: {
+          workers: {
+            agent: 'antigravity',
+            model: 'gemini-neon.high',
+            effort: 'medium',
+          },
+        },
+      },
+      /host\.workers\.model/,
+    ],
+    [
+      'colon-delimited high-effort variant on host.workers.model',
+      {
+        version: 1,
+        host: {
+          workers: {
+            agent: 'antigravity',
+            model: 'gemini-neon:high',
+            effort: 'medium',
+          },
+        },
+      },
+      /host\.workers\.model/,
+    ],
+    [
+      'invalid role harness string',
+      {
+        version: 1,
+        roles: { planner: { harness: 'bogus' } },
+      },
+      /roles\.planner\.harness/,
+    ],
+    [
+      'non-string role agent',
+      {
+        version: 1,
+        roles: { planner: { agent: 17 } },
+      },
+      /roles\.planner\.agent/,
+    ],
+    [
+      'opencode-go model in role',
+      {
+        version: 1,
+        roles: {
+          planner: {
+            harness: 'pi',
+            model: 'opencode-go/glm-5.3',
+            effort: 'medium',
+          },
+        },
+      },
+      /opencode-go/,
+    ],
+    [
+      'low effort for claude role (harness)',
+      {
+        version: 1,
+        roles: {
+          planner: {
+            harness: 'claude',
+            model: 'claude-sonnet-5-5',
+            effort: 'low',
+          },
+        },
+      },
+      /roles\.planner\.effort/,
+    ],
+    [
+      'low effort for claude role (agent)',
+      {
+        version: 1,
+        roles: {
+          planner: {
+            agent: 'claude',
+            model: 'claude-sonnet-5-5',
+            effort: 'low',
+          },
+        },
+      },
+      /roles\.planner\.effort/,
+    ],
   ])('refuses %s and names the field', (_, raw, pattern) => {
     expect(() => validateSdlcConfig(raw)).toThrow(SdlcConfigError)
     expect(() => validateSdlcConfig(raw)).toThrow(pattern)
@@ -655,5 +742,135 @@ describe('sdlc config CLI command', () => {
     })
     expect(bad.status).toBe(1)
     expect(bad.stderr).toMatch(/opencode-go/)
+  })
+})
+
+describe('start-agent Pi effort none-to-off mapping', () => {
+  const proof = {
+    schemaVersion: 1,
+    computer: 'keith-computer',
+    containerId: 'a'.repeat(64),
+    environmentId: 'paired-environment',
+    model: 'opencode/glm-5.3',
+    effort: 'medium',
+    recordedAt: '2026-12-20T00:00:00.000Z',
+    evidence: { restartExit: 0, modelExit: 0, probesExit: 0, manifestExit: 0 },
+  }
+  const effortArg = (argv) => argv[argv.indexOf('--effort') + 1]
+
+  it('maps effort none to off for Pi in workspace, host, and computer branches', () => {
+    const piNoneConfig = {
+      ...DEFAULT_SDLC_CONFIG,
+      host: {
+        ...DEFAULT_SDLC_CONFIG.host,
+        workers: {
+          agent: 'pi',
+          model: 'openai-codex/gpt-6.1-sol',
+          effort: 'none',
+        },
+      },
+      container: {
+        workers: {
+          agent: 'pi',
+          model: 'opencode/glm-5.3',
+          effort: 'none',
+        },
+      },
+    }
+
+    const wsArgs = planWorkerStart(
+      {
+        target: 'workspace',
+        repo: 'JamesMillerBlog/agent-tools',
+        ticket: 'JAM-453',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      undefined,
+      undefined,
+      null,
+      piNoneConfig,
+      ['--recipe', WORKSPACE_RECIPE_ID],
+    )
+    expect(effortArg(wsArgs)).toBe('off')
+
+    const hostArgs = planWorkerStart(
+      {
+        target: 'host',
+        repo: 'agent-tools',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      undefined,
+      undefined,
+      null,
+      piNoneConfig,
+    )
+    expect(effortArg(hostArgs)).toBe('off')
+
+    const computerArgs = planWorkerStart(
+      {
+        target: 'keith-computer',
+        repo: 'agent-tools',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      proof,
+      'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+      null,
+      piNoneConfig,
+    )
+    expect(effortArg(computerArgs)).toBe('off')
+  })
+
+  it('passes non-Pi none and other Pi effort values through unchanged', () => {
+    const agNoneConfig = {
+      ...DEFAULT_SDLC_CONFIG,
+      host: {
+        ...DEFAULT_SDLC_CONFIG.host,
+        workers: {
+          agent: 'antigravity',
+          model: 'gemini-helium',
+          effort: 'none',
+        },
+      },
+      container: {
+        workers: {
+          agent: 'pi',
+          model: 'opencode/glm-5.3',
+          effort: 'low',
+        },
+      },
+    }
+
+    const hostArgs = planWorkerStart(
+      {
+        target: 'host',
+        repo: 'agent-tools',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      undefined,
+      undefined,
+      null,
+      agNoneConfig,
+    )
+    expect(effortArg(hostArgs)).toBe('none')
+
+    const wsArgs = planWorkerStart(
+      {
+        target: 'workspace',
+        repo: 'JamesMillerBlog/agent-tools',
+        ticket: 'JAM-453',
+        item: '66',
+        spec: '/tmp/synthetic-task.md',
+      },
+      undefined,
+      undefined,
+      null,
+      agNoneConfig,
+      ['--recipe', WORKSPACE_RECIPE_ID],
+    )
+    expect(effortArg(wsArgs)).toBe('low')
   })
 })

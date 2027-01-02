@@ -152,8 +152,8 @@ describe("REQ-WLA-2: buildWorkspaceEnv strips host credentials and harnessComman
     const neon = mod.harnessCommandFor({ harness: "antigravity", model: "gemini-neon" });
     const helium = mod.harnessCommandFor({ harness: "antigravity", model: "gemini-helium" });
     expect(pi).toEqual(["pi", "--model", "opencode/glm-5.3"]);
-    expect(neon).toEqual(["agy", "--model", "gemini-neon"]);
-    expect(helium).toEqual(["agy", "--model", "gemini-helium"]);
+    expect(neon).toEqual(["agy", "--model", "Gemini Neon (Medium)"]);
+    expect(helium).toEqual(["agy", "--model", "Gemini Helium (Medium)"]);
     expect(() =>
       mod.harnessCommandFor({ harness: "claude", model: "claude-sonnet-5-5" }),
     ).toThrow(/claude|JAM-432|unsupported/i);
@@ -232,7 +232,7 @@ describe("REQ-WLA-3: recipe invocation, container identity validation, in-contai
     expect(seenContainers[0]).toMatchObject({
       containerId: CONTAINER_ID,
       projectRoot: PROJECT_ROOT,
-      argv: ["agy", "--model", "gemini-helium", "--effort", "medium"],
+      argv: ["agy", "--model", "Gemini Helium (Medium)"],
     });
   });
 });
@@ -327,7 +327,7 @@ describe("REQ-WLA-4: CLI invokes node bin/sdlc recipe, executes harness inside c
       expect(dockerCall.args).toContain("--user agent");
       expect(dockerCall.args).toContain(`--workdir ${PROJECT_ROOT}`);
       expect(dockerCall.args).toContain(CONTAINER_ID);
-      expect(dockerCall.args).toContain("agy --model gemini-helium");
+      expect(dockerCall.args).toContain("agy --model Gemini Helium (Medium)");
       expect(destroyCall, `${sig}: missing recipe destroy after interrupt`).toBeTruthy();
       expect(destroyCall.argv.slice(0, 3)).toEqual(["recipe", "destroy", "mac-docker"]);
       expect(destroyCall.instance).toBe(createCall.instance);

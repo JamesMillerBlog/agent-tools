@@ -356,13 +356,14 @@ describe("REQ-ECAP-4: workspace-agent, start-agent, and sdlc worker enforce the 
     ).toThrow(workspaceAgent.WorkspaceAgentError);
 
     // Explicit allowed effort passed into harnessCommandFor forwards harness flag cleanly
+    // (JAM-461: agy 1.6.4 encodes medium in the model variant name and omits --effort)
     expect(
       workspaceAgent.harnessCommandFor({
         harness: "antigravity",
         model: "gemini-neon",
-        /** @type {any} */ effort: "low",
+        /** @type {any} */ effort: "medium",
       }),
-    ).toEqual(["agy", "--model", "gemini-neon", "--effort", "low"]);
+    ).toEqual(["agy", "--model", "Gemini Neon (Medium)"]);
     expect(
       workspaceAgent.harnessCommandFor({
         harness: "pi",
@@ -380,27 +381,29 @@ describe("REQ-ECAP-4: workspace-agent, start-agent, and sdlc worker enforce the 
       }),
     ).toEqual(["pi", "--model", "opencode/glm-5.3", "--thinking", "off"]);
 
-    // (c) antigravity rejects "minimal" explicitly in harnessCommandFor with WorkspaceAgentError exit 2
-    try {
-      workspaceAgent.harnessCommandFor({
-        harness: "antigravity",
-        model: "gemini-neon",
-        /** @type {any} */ effort: "minimal",
-      });
-      expect.fail("expected harnessCommandFor to reject minimal for antigravity");
-    } catch (err) {
-      expect(err).toBeInstanceOf(workspaceAgent.WorkspaceAgentError);
-      expect(/** @type {any} */ (err).exitCode).toBe(2);
+    // (c) antigravity (agy 1.6.4) rejects non-medium allowed efforts (none/minimal/low) in harnessCommandFor with WorkspaceAgentError exit 2
+    for (const nonMedium of ["none", "minimal", "low"]) {
+      try {
+        workspaceAgent.harnessCommandFor({
+          harness: "antigravity",
+          model: "gemini-neon",
+          /** @type {any} */ effort: nonMedium,
+        });
+        expect.fail(`expected harnessCommandFor to reject ${nonMedium} for antigravity`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(workspaceAgent.WorkspaceAgentError);
+        expect(/** @type {any} */ (err).exitCode).toBe(2);
+      }
     }
 
-    // (a) launchWorkspaceAgent forwards default "medium" when --effort is omitted (agy and pi)
+    // (a) launchWorkspaceAgent enforces default "medium" when --effort is omitted (agy uses medium variant name with no --effort; pi uses --thinking medium)
     const recipeOk = JSON.stringify({
       userData: { containerId: "a".repeat(64) },
       connection: { projectRoot: "/work/agent-tools" },
     });
-    for (const [harness, model, expectedFlag] of [
-      ["antigravity", "gemini-helium", ["--effort", "medium"]],
-      ["pi", "opencode/glm-5.3", ["--thinking", "medium"]],
+    for (const [harness, model, expectedArgv] of [
+      ["antigravity", "gemini-helium", ["agy", "--model", "Gemini Helium (Medium)"]],
+      ["pi", "opencode/glm-5.3", ["pi", "--model", "opencode/glm-5.3", "--thinking", "medium"]],
     ]) {
       let seenArgv = null;
       await workspaceAgent.launchWorkspaceAgent(
@@ -410,12 +413,7 @@ describe("REQ-ECAP-4: workspace-agent, start-agent, and sdlc worker enforce the 
           runHarness: async (ctx) => { seenArgv = ctx.argv; return { exitCode: 0 }; },
         },
       );
-      expect(seenArgv).toEqual([
-        harness === "antigravity" ? "agy" : "pi",
-        "--model",
-        model,
-        ...expectedFlag,
-      ]);
+      expect(seenArgv).toEqual(expectedArgv);
     }
 
     // (b) sdlc worker start --effort none maps to Pi --thinking off in Docker exec argv

@@ -207,6 +207,32 @@ function makeGrantValidApi({
     if (p.startsWith(`/repos/${REPO}/commits/main`)) return { sha: BASE_SHA };
     if (p === `/repos/${REPO}/commits/${pr.head.sha}`) return { sha: pr.head.sha, commit: { message: headCommitMessage } };
     if (p.includes('check_name=contract-gate-enrolled')) return { check_runs: contractGateRuns };
+    const jobMatch = /^\/repos\/[^/]+\/[^/]+\/actions\/jobs\/(\d+)$/.exec(p);
+    if (jobMatch) {
+      const id = Number(jobMatch[1]);
+      const cr = contractGateRuns.find(r => r.id === id) ?? { id, name: 'contract-gate-enrolled', status: 'completed', conclusion: 'success' };
+      return {
+        id,
+        run_id: 7000 + id,
+        name: cr.name,
+        head_sha: cr.head_sha ?? pr.head.sha,
+        status: cr.status,
+        conclusion: cr.conclusion,
+        check_run_url: `https://api.github.com/repos/${REPO}/check-runs/${id}`,
+      };
+    }
+    const runMatch = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)$/.exec(p);
+    if (runMatch) {
+      const runId = Number(runMatch[1]);
+      return {
+        id: runId,
+        path: '.github/workflows/contract-gate.yml',
+        event: 'pull_request_target',
+        head_sha: pr.head.sha,
+        repository: { full_name: REPO },
+        pull_requests: [{ number: pr.number, head: { sha: pr.head.sha } }],
+      };
+    }
     if (/\/check-runs\/\d+\/annotations/.test(p)) return contractGateAnnotations;
     if (p.includes('check_name=sdlc')) return { check_runs: grantRuns };
     if (p.includes('/contents/rules/contract-grants.json')) return b64File(JSON.stringify({ v: 1, ledgerIssue: 115 }));
@@ -584,6 +610,39 @@ describe('REQ-CGRANT-7: bin/merge-pr.mjs GraphQL number and gate-bound contract-
       if (joined.includes('issues/115/comments')) return { code: 0, stdout: JSON.stringify(ledgerComments), stderr: '' };
       if (joined.includes(`commits/${HEAD_SHA}/check-runs`)) {
         return { code: 0, stdout: JSON.stringify({ check_runs: [gateRun] }), stderr: '' };
+      }
+      const jobMatch = /repos\/[^/]+\/[^/]+\/actions\/jobs\/(\d+)/.exec(joined);
+      if (jobMatch) {
+        const id = Number(jobMatch[1]);
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            id,
+            run_id: 7000 + id,
+            name: gateRun.name,
+            head_sha: gateRun.head_sha ?? HEAD_SHA,
+            status: gateRun.status,
+            conclusion: gateRun.conclusion,
+            check_run_url: `https://api.github.com/repos/${REPO}/check-runs/${id}`,
+          }),
+          stderr: '',
+        };
+      }
+      const runMatch = /repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)/.exec(joined);
+      if (runMatch) {
+        const runId = Number(runMatch[1]);
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            id: runId,
+            path: '.github/workflows/contract-gate.yml',
+            event: 'pull_request_target',
+            head_sha: HEAD_SHA,
+            repository: { full_name: REPO },
+            pull_requests: [{ number: 42, head: { sha: HEAD_SHA } }],
+          }),
+          stderr: '',
+        };
       }
       if (/check-runs\/\d+\/annotations/.test(joined)) {
         return { code: 0, stdout: JSON.stringify(annotations), stderr: '' };

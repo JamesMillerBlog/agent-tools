@@ -13,6 +13,11 @@ import { resolveTrustedTicket } from './contract-binding.js';
 import { scopeContract } from './proof-contract.js';
 
 export const CONTRACT_GATE_OUTPUT_TITLE = 'sdlc-contract-gate-output-v1';
+export const CONTRACT_GATE_WORKFLOW_PATH = '.github/workflows/contract-gate.yml';
+export const CONTRACT_GATE_WORKFLOW_EVENT = 'pull_request_target';
+const CONTRACT_GATE_CHECK_NAME = 'contract-gate-enrolled';
+const CONTRACT_GATE_ACTIONS_APP_ID = 15368;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 export const MAX_ANNOTATION_MESSAGE_LENGTH = 4096;
 export const MAX_ANNOTATION_CHUNK_LENGTH = 3500;
 const MAX_ANNOTATION_PARTS = 50;
@@ -68,6 +73,122 @@ function validateRestrictedFiles(restrictedFiles, allowedFiles, locked = LOCKED)
     seen.add(p);
   }
   return [...seen].sort();
+}
+
+export async function verifyContractGateCheckRunProvenance({
+  repo,
+  head,
+  checkRun,
+  prNumber,
+  fetchJson,
+} = {}) {
+  const fail = (reason) => ({
+    ok: false,
+    code: 'contract_gate_provenance_failed',
+    reason,
+  });
+
+  if (typeof repo !== 'string' || !REPO_RE.test(repo)) {
+    return fail('invalid repository identifier for contract-gate check-run provenance');
+  }
+  if (!SHA40_RE.test(head ?? '')) {
+    return fail('invalid head SHA for contract-gate check-run provenance');
+  }
+  if (typeof fetchJson !== 'function') {
+    return fail('missing provenance fetcher for contract-gate check-run provenance');
+  }
+  if (
+    !checkRun ||
+    typeof checkRun !== 'object' ||
+    Array.isArray(checkRun) ||
+    !Number.isSafeInteger(checkRun.id) ||
+    checkRun.id <= 0
+  ) {
+    return fail('invalid contract-gate-enrolled check run object for provenance verification');
+  }
+  if (checkRun.name !== CONTRACT_GATE_CHECK_NAME) {
+    return fail(`unexpected check run name ${String(checkRun.name)} for contract-gate provenance`);
+  }
+  if (checkRun.app?.id !== CONTRACT_GATE_ACTIONS_APP_ID) {
+    return fail(`check run app id ${String(checkRun.app?.id)} does not match GitHub Actions app for provenance`);
+  }
+  if (checkRun.status !== 'completed' || checkRun.conclusion !== 'success') {
+    return fail('contract-gate-enrolled check run is not completed successfully for provenance');
+  }
+  if (checkRun.head_sha !== undefined && checkRun.head_sha !== head) {
+    return fail(`contract-gate-enrolled check run head_sha does not match ${head.slice(0, 7)} for provenance`);
+  }
+
+  let job;
+  try {
+    job = await fetchJson(`/repos/${repo}/actions/jobs/${checkRun.id}`);
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? `: ${err.message}` : '';
+    return fail(`could not resolve Actions job ${checkRun.id} for contract-gate check-run provenance${detail}`);
+  }
+  if (!job || typeof job !== 'object' || Array.isArray(job)) {
+    return fail(`invalid Actions job response for ${checkRun.id} during contract-gate provenance check`);
+  }
+  if (job.id !== checkRun.id) {
+    return fail(`Actions job id ${String(job.id)} does not match check run id ${checkRun.id} for provenance`);
+  }
+  if (job.name !== CONTRACT_GATE_CHECK_NAME) {
+    return fail(`Actions job name ${String(job.name)} does not match ${CONTRACT_GATE_CHECK_NAME} for provenance`);
+  }
+  const expectedCheckRunUrl = `https://api.github.com/repos/${repo}/check-runs/${checkRun.id}`;
+  if (job.check_run_url !== expectedCheckRunUrl) {
+    return fail(`Actions job check_run_url does not match expected check run URL for provenance`);
+  }
+  if (job.head_sha !== head) {
+    return fail(`Actions job head_sha does not match ${head.slice(0, 7)} for provenance`);
+  }
+  if (job.status !== 'completed' || job.conclusion !== 'success') {
+    return fail('Actions job is not completed successfully for contract-gate provenance');
+  }
+  if (!Number.isSafeInteger(job.run_id) || job.run_id <= 0) {
+    return fail(`Actions job ${checkRun.id} has invalid run_id for contract-gate provenance`);
+  }
+
+  let run;
+  try {
+    run = await fetchJson(`/repos/${repo}/actions/runs/${job.run_id}`);
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? `: ${err.message}` : '';
+    return fail(`could not resolve workflow run ${job.run_id} for contract-gate check-run provenance${detail}`);
+  }
+  if (!run || typeof run !== 'object' || Array.isArray(run)) {
+    return fail(`invalid workflow run response for ${job.run_id} during contract-gate provenance check`);
+  }
+  if (run.id !== job.run_id) {
+    return fail(`workflow run id ${String(run.id)} does not match job run_id ${job.run_id} for provenance`);
+  }
+  if (run.path !== CONTRACT_GATE_WORKFLOW_PATH) {
+    return fail(`workflow run path ${String(run.path)} is not ${CONTRACT_GATE_WORKFLOW_PATH} for provenance`);
+  }
+  if (run.event !== CONTRACT_GATE_WORKFLOW_EVENT) {
+    return fail(`workflow run event ${String(run.event)} is not ${CONTRACT_GATE_WORKFLOW_EVENT} for provenance`);
+  }
+  if (run.repository?.full_name !== repo) {
+    return fail(`workflow run repository ${String(run.repository?.full_name)} does not match ${repo} for provenance`);
+  }
+  const headMatchesDirect = run.head_sha === head;
+  const headMatchesPr =
+    Array.isArray(run.pull_requests) &&
+    run.pull_requests.some(
+      (p) => p?.head?.sha === head && (prNumber === undefined || p?.number === prNumber),
+    );
+  if (!headMatchesDirect && !headMatchesPr) {
+    return fail(`workflow run ${job.run_id} is not bound to head SHA ${head.slice(0, 7)} for provenance`);
+  }
+
+  return {
+    ok: true,
+    checkRunId: checkRun.id,
+    jobId: job.id,
+    runId: run.id,
+    workflowPath: run.path,
+    event: run.event,
+  };
 }
 
 export function formatContractGateAnnotations({

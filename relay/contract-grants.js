@@ -1,8 +1,13 @@
 import {
+  CONTRACT_GRANT_PREFIX,
+  CONTRACT_BATCH_PREFIX,
   parseContractGrant,
   verifyContractGrant,
   verifyContractBatchGrant,
   materializeBatchEntryGrant,
+  parsePlanRecord,
+  verifyPlanRecord,
+  verifyScopedAmendment,
 } from "../src/lib/contract-grant.js";
 // Store is injected for tests. Production resolves designated issue from trusted main,
 // then uses the existing App transport. No repository-file grant storage or author trust.
@@ -222,4 +227,184 @@ export async function relayContractBatchGrant(line, credential, store, now) {
     failed,
     results,
   };
+}
+
+export async function relayPlanRecord(line, passkeyCredential, store, now) {
+  let record;
+  try {
+    record = parsePlanRecord(line);
+  } catch {
+    return {
+      status: "refused",
+      posted: false,
+      repo: null,
+      ticket: null,
+      prevHash: null,
+      hash: null,
+      reason: "invalid_plan_record",
+    };
+  }
+  if (record.prevHash === record.hash) {
+    return {
+      status: "refused",
+      posted: false,
+      repo: record.repo,
+      ticket: record.ticket,
+      prevHash: record.prevHash,
+      hash: record.hash,
+      reason: "invalid_plan_record",
+    };
+  }
+  if (inFlightPosts.has(line)) return inFlightPosts.get(line);
+  const work = (async () => {
+    try {
+      const ledger = await store.resolve(record.repo, {
+        includePlannerCredential: true,
+      });
+      if (
+        !Number.isSafeInteger(ledger?.issue) ||
+        ledger.issue < 1 ||
+        !Array.isArray(ledger.comments)
+      ) {
+        const err = new Error("ledger_config_invalid");
+        err.code = "ledger_config_invalid";
+        throw err;
+      }
+      if (!ledger.plannerCredential) {
+        const err = new Error("planner_credential_unavailable");
+        err.code = "planner_credential_unavailable";
+        throw err;
+      }
+      const planVerdict = verifyPlanRecord(
+        line,
+        ledger.plannerCredential,
+        {
+          repo: record.repo,
+          ticket: record.ticket,
+          prevHash: record.prevHash,
+          hash: record.hash,
+        },
+        now,
+      );
+      if (!planVerdict.valid) {
+        return {
+          status: "refused",
+          posted: false,
+          repo: record.repo,
+          ticket: record.ticket,
+          prevHash: record.prevHash,
+          hash: record.hash,
+          reason: "invalid_plan_record",
+        };
+      }
+      const scopeLines = [];
+      for (const comment of ledger.comments) {
+        if (typeof comment?.body !== "string") continue;
+        const grants = comment.body
+          .split("\n")
+          .filter(
+            (l) =>
+              l.startsWith(`${CONTRACT_GRANT_PREFIX} `) ||
+              l.startsWith(`${CONTRACT_BATCH_PREFIX} `),
+          );
+        if (grants.length === 1) scopeLines.push(grants[0]);
+      }
+      const authorized = scopeLines.some(
+        (scopeGrantLine) =>
+          verifyScopedAmendment({
+            scopeGrantLine,
+            planRecordLine: line,
+            passkeyCredential,
+            plannerCredential: ledger.plannerCredential,
+            expected: {
+              repo: record.repo,
+              ticket: record.ticket,
+              hash: record.hash,
+            },
+            now,
+          }).valid,
+      );
+      if (!authorized) {
+        return {
+          status: "refused",
+          posted: false,
+          repo: record.repo,
+          ticket: record.ticket,
+          prevHash: record.prevHash,
+          hash: record.hash,
+          reason: "missing_amendment_scope_grant",
+        };
+      }
+      const existing = ledger.comments.find(
+        (comment) =>
+          typeof comment?.body === "string" &&
+          comment.body.split("\n").includes(line),
+      );
+      if (existing) {
+        if (Number.isSafeInteger(existing.id) && existing.id >= 1) {
+          return {
+            status: "skipped",
+            posted: true,
+            repo: record.repo,
+            ticket: record.ticket,
+            prevHash: record.prevHash,
+            hash: record.hash,
+            ledgerIssue: ledger.issue,
+            commentId: existing.id,
+          };
+        }
+        return {
+          status: "skipped",
+          posted: false,
+          repo: record.repo,
+          ticket: record.ticket,
+          prevHash: record.prevHash,
+          hash: record.hash,
+          ledgerIssue: ledger.issue,
+          reason: "comment_not_confirmed",
+        };
+      }
+      const body = `Planner amendment ${record.ticket}: ${record.prevHash.slice(0, 12)} -> ${record.hash.slice(0, 12)}\n\n${line}`;
+      const result = await store.post(record.repo, ledger.issue, body);
+      if (!Number.isSafeInteger(result?.id) || result.id < 1) {
+        return {
+          status: "failed",
+          posted: false,
+          repo: record.repo,
+          ticket: record.ticket,
+          prevHash: record.prevHash,
+          hash: record.hash,
+          ledgerIssue: ledger.issue,
+          reason: "comment_not_confirmed",
+        };
+      }
+      return {
+        status: "posted",
+        posted: true,
+        repo: record.repo,
+        ticket: record.ticket,
+        prevHash: record.prevHash,
+        hash: record.hash,
+        ledgerIssue: ledger.issue,
+        commentId: result.id,
+      };
+    } catch (err) {
+      return {
+        status: "failed",
+        posted: false,
+        repo: record.repo,
+        ticket: record.ticket,
+        prevHash: record.prevHash,
+        hash: record.hash,
+        reason: err?.code || "trusted_contract_ledger_unavailable",
+        ...(Number.isFinite(err?.retryAfter) && err.retryAfter > 0
+          ? { retryAfter: err.retryAfter }
+          : {}),
+      };
+    } finally {
+      inFlightPosts.delete(line);
+    }
+  })();
+  inFlightPosts.set(line, work);
+  return work;
 }

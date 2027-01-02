@@ -57,7 +57,43 @@ node bin/planner-sign.mjs sign \
   --contract-file /path/to/amended/contract.md
 ```
 
-### Post to Ledger Issue 115
+### Post via Relay (Recommended — No Host GitHub Token)
+
+`sdlc-grant-relay` exposes `POST https://grant.jamesmiller.blog/api/plan-record`, gated by a
+Cloudflare Access `non_identity` service-token policy (`relay/access.json` /
+`node relay/access-config.mjs --plan-record`). `RELAY_APP_PRIVATE_KEY` stays strictly in
+Cloudflare Worker Secrets, and `sdlc-planner-key` stays strictly in macOS Keychain.
+
+Before posting a fixed-template comment to the trusted ledger issue resolved from
+`rules/contract-grants.json` on the repository default branch, the relay:
+
+1. Fetches and validates `rules/planner-credential.json` from the same trusted default-branch
+   commit (EC P-256, ES256, no private field `d`).
+2. Verifies the ES256 signature, keyId, TTL, and identity using `verifyPlanRecord`.
+3. Verifies an active passkey-signed `plannerAmendments: true` scope grant covering
+   `(repo, ticket, prevHash)` on the ledger issue using `verifyScopedAmendment`.
+4. Deduplicates identical signed lines idempotently and returns the existing `commentId`.
+
+```bash
+SDLC_ACCESS_CLIENT_ID="$(...)" \
+SDLC_ACCESS_CLIENT_SECRET="$(...)" \
+node bin/planner-sign.mjs sign \
+  --repo JamesMillerBlog/agent-tools \
+  --ticket JAM-XXX \
+  --prev-hash <64-hex-original-approved-contract-hash> \
+  --contract-file /path/to/amended/contract.md \
+  --post-relay
+```
+
+- `--post-relay` (and `--post` when `SDLC_ACCESS_CLIENT_ID` / `SDLC_ACCESS_CLIENT_SECRET` are set
+  without `SDLC_GH_TOKEN`) sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` over HTTPS
+  only (default `https://grant.jamesmiller.blog/api/plan-record`, overridable via `--relay-url`).
+- `--post-relay` never falls back to `SDLC_GH_TOKEN` and fails closed if Access credentials are
+  missing.
+- Errors and HTTP failures never echo `SDLC_ACCESS_CLIENT_SECRET`, `SDLC_GH_TOKEN`, response
+  bodies, or private key material.
+
+### Post Directly to Ledger Issue 115 (Legacy `SDLC_GH_TOKEN` Compatibility)
 
 ```bash
 SDLC_GH_TOKEN="$(...)" node bin/planner-sign.mjs sign \
@@ -68,14 +104,23 @@ SDLC_GH_TOKEN="$(...)" node bin/planner-sign.mjs sign \
   --post
 ```
 
-- `--post` authenticates with `Authorization: Bearer <token>` using `SDLC_GH_TOKEN`.
-- `--ledger-issue <n>` is required with `--post` for any repository other than
+- `--post` with `SDLC_GH_TOKEN` set authenticates with `Authorization: Bearer <token>`.
+- `--ledger-issue <n>` is required with direct `--post` for any repository other than
   `JamesMillerBlog/agent-tools` because `rules/contract-grants.json` (read from the
   `agent-tools` checkout containing `bin/planner-sign.mjs`, not the current working directory)
   applies only to `JamesMillerBlog/agent-tools` (for example, `--ledger-issue 150` for
   `JamesMillerBlog/blog`).
-- Missing `SDLC_GH_TOKEN` exits non-zero before making any request.
+- Missing `SDLC_GH_TOKEN` (and missing Access credentials) exits non-zero before making any
+  request.
 - Errors and HTTP failures (such as 401 or 5xx) never echo `SDLC_GH_TOKEN` or private key material.
+
+## Gate & Pinned-Image Verification
+
+- `contract-gate-enrolled` runs from `main` tip, already reads `rules/planner-credential.json`,
+  and passes on an amended contract hash once the `sdlc-plan-record-v1` comment lands on ledger
+  issue `115` with zero human passkey tap.
+- The pinned container image (`image.lock`) and host `bin/provision-proof-context.mjs` already
+  support `plannerCredential` and `sdlc-plan-record-v1`, so no image repin is required.
 
 ## Fail-Closed Verification
 

@@ -13,7 +13,7 @@ import { readAppToken } from '../src/lib/github.js';
 import { extractGrantLines } from '../src/lib/grant-comment.js';
 import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../src/lib/contract-binding.js';
 import { approvedContractForTicket } from '../src/lib/contract-grant.js';
-import { evaluateContractAsGrant, hasRestrictedContractApproval, parseContractGateAnnotations } from '../src/lib/contract-as-grant.js';
+import { evaluateContractAsGrant, hasRestrictedContractApproval, parseContractGateAnnotations, verifyContractGateCheckRunProvenance } from '../src/lib/contract-as-grant.js';
 import { extractRestrictedGrantLines, findChangedRestrictedFiles, verifyRestrictedGrant, MAX_GRANT_LINES_PER_COMMENT } from '../src/lib/restricted-grant.js';
 import {
   orderCommentsWithPriority,
@@ -209,7 +209,7 @@ export async function checkContractGateEnrolledForMerge({ gh, repo, pr, head }) 
     const state = newest.status === 'completed' ? newest.conclusion : newest.status;
     return { ok: false, why: `newest ${CONTRACT_GATE_ENROLLED_CHECK} run is ${state}, not success` };
   }
-  return { ok: true, enrolled: true, runId: newest.id };
+  return { ok: true, enrolled: true, runId: newest.id, checkRun: newest };
 }
 
 
@@ -399,6 +399,27 @@ export async function verifiedContractGrantExists({ gh, repo, pr, head, now = Da
 
   const cg = await checkContractGateEnrolledForMerge({ gh, repo, pr, head });
   if (!cg.ok) return { ok: false, optedIn: Boolean(anyOpted), why: cg.why };
+
+  const provenance = await verifyContractGateCheckRunProvenance({
+    repo,
+    head,
+    checkRun: cg.checkRun,
+    prNumber: pr.number,
+    fetchJson: async (apiPath) => {
+      const ghPath = apiPath.startsWith('/') ? apiPath.slice(1) : apiPath;
+      const r = await gh(['api', ghPath]);
+      if (r.code !== 0) throw new Error(`gh api failed (${r.code}) for ${ghPath}`);
+      return JSON.parse(r.stdout);
+    },
+  });
+  if (!provenance.ok) {
+    return {
+      ok: false,
+      optedIn: Boolean(anyOpted),
+      code: provenance.code,
+      why: provenance.reason,
+    };
+  }
 
   const annotations = [];
   for (let page = 1; page <= 5; page++) {

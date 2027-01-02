@@ -9,7 +9,7 @@ import { changedPaths, matchProtected, readAtCommit } from '../lib/protected.js'
 import { extractRestrictedGrantLines, findChangedRestrictedFiles, verifyRestrictedGrant, MAX_GRANT_LINES_PER_COMMENT } from '../lib/restricted-grant.js'
 import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../lib/contract-binding.js'
 import { approvedContractForTicket } from '../lib/contract-grant.js'
-import { evaluateContractAsGrant, hasRestrictedContractApproval, parseContractGateAnnotations } from '../lib/contract-as-grant.js'
+import { evaluateContractAsGrant, hasRestrictedContractApproval, parseContractGateAnnotations, verifyContractGateCheckRunProvenance } from '../lib/contract-as-grant.js'
 import { matchesContractGlob } from '../lib/contract-format.js'
 import { checkBody } from '../lib/pr-body.js'
 import { createScope, describeFinding, PrivacyError, scanText } from '../lib/privacy.js'
@@ -376,6 +376,20 @@ async function verifyContractAsGrantForGate({ cwd, env, pr, repo, base, head, re
   if (!newestRun || newestRun.status !== 'completed' || newestRun.conclusion !== 'success') {
     return { ok: false, reason: `missing successful ${CONTRACT_GATE_ENROLLED_CHECK} check run` }
   }
+  const provenance = await verifyContractGateCheckRunProvenance({
+    repo,
+    head,
+    checkRun: newestRun,
+    prNumber: pr?.number,
+    fetchJson: async (apiPath) => {
+      const res = await fetch(`https://api.github.com${apiPath}`, { headers })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      return res.json()
+    },
+  })
+  if (!provenance.ok) {
+    return { ok: false, reason: provenance.reason }
+  }
   const annotations = []
   for (let page = 1; page <= CONTRACT_ANNOTATION_PAGES; page++) {
     const res = await fetch(`https://api.github.com/repos/${repo}/check-runs/${newestRun.id}/annotations?per_page=100&page=${page}`, { headers })
@@ -539,6 +553,7 @@ async function restrictedGrantChecks(context, { base, head, hits, paths }) {
           lastReason = String(result.reason ?? 'malformed')
         }
       }
+      let contractReason = 'contract-as-grant verification failed'
       try {
         const cg = await verifyContractAsGrantForGate({
           cwd: context.cwd,
@@ -556,10 +571,13 @@ async function restrictedGrantChecks(context, { base, head, hits, paths }) {
         if (cg.ok) {
           return [{ name, status: 'pass', message: `verified contract-as-grant (${cg.hash.slice(0, 8)}) covers ${summary}` }]
         }
-      } catch {
-        // fail closed below
+        contractReason = cg.reason || contractReason
+      } catch (err) {
+        contractReason = err instanceof Error && err.message ? err.message : contractReason
       }
-      return failClosed(`PR changes ${restricted.length} protected path(s) and needs a verified sdlc-restricted-grant-v1 (${lastReason}): ${summary}`)
+      return failClosed(
+        `PR changes ${restricted.length} protected path(s) and needs either verified contract-as-grant authorization (${contractReason}) or a per-PR sdlc-restricted-grant-v1 (${lastReason}): ${summary}`,
+      )
     })
   } catch (error) {
     const msg = error instanceof Error && error.message ? error.message : 'cannot verify restricted-files grant; failing closed'

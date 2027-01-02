@@ -303,6 +303,27 @@ function makeFakeApi({
       }
       return { check_runs: grantRuns };
     }
+    if (contractGateRun && path === `/repos/${REPO}/actions/jobs/${contractGateRun.id}`) {
+      return {
+        id: contractGateRun.id,
+        run_id: 7000 + contractGateRun.id,
+        name: contractGateRun.name,
+        head_sha: contractGateRun.head_sha ?? pr.head.sha,
+        status: contractGateRun.status,
+        conclusion: contractGateRun.conclusion,
+        check_run_url: `https://api.github.com/repos/${REPO}/check-runs/${contractGateRun.id}`,
+      };
+    }
+    if (contractGateRun && path === `/repos/${REPO}/actions/runs/${7000 + contractGateRun.id}`) {
+      return {
+        id: 7000 + contractGateRun.id,
+        path: '.github/workflows/contract-gate.yml',
+        event: 'pull_request_target',
+        head_sha: pr.head.sha,
+        repository: { full_name: REPO },
+        pull_requests: [{ number: pr.number, head: { sha: pr.head.sha } }],
+      };
+    }
     if (contractGateRun && path.startsWith(`/repos/${REPO}/check-runs/${contractGateRun.id}/annotations`)) {
       return annotations;
     }
@@ -383,6 +404,27 @@ function makeFakeGh({
     }
     if (endpoint.startsWith(`repos/${REPO}/commits/${pr.headRefOid}/check-runs`)) {
       return ok({ check_runs: contractGateRun ? [contractGateRun] : [] });
+    }
+    if (contractGateRun && endpoint === `repos/${REPO}/actions/jobs/${contractGateRun.id}`) {
+      return ok({
+        id: contractGateRun.id,
+        run_id: 7000 + contractGateRun.id,
+        name: contractGateRun.name,
+        head_sha: contractGateRun.head_sha ?? pr.headRefOid,
+        status: contractGateRun.status,
+        conclusion: contractGateRun.conclusion,
+        check_run_url: `https://api.github.com/repos/${REPO}/check-runs/${contractGateRun.id}`,
+      });
+    }
+    if (contractGateRun && endpoint === `repos/${REPO}/actions/runs/${7000 + contractGateRun.id}`) {
+      return ok({
+        id: 7000 + contractGateRun.id,
+        path: '.github/workflows/contract-gate.yml',
+        event: 'pull_request_target',
+        head_sha: pr.headRefOid,
+        repository: { full_name: REPO },
+        pull_requests: [{ number: pr.number, head: { sha: pr.headRefOid } }],
+      });
     }
     if (contractGateRun && endpoint.startsWith(`repos/${REPO}/check-runs/${contractGateRun.id}/annotations`)) {
       return ok(annotations);
@@ -1014,6 +1056,33 @@ function makeGateFetch({
     if (s.includes(`/repos/${REPO}/commits/${headSha}/check-runs`)) {
       return new Response(
         JSON.stringify({ check_runs: contractGateRun ? [contractGateRun] : [] }),
+        { status: 200 },
+      );
+    }
+    if (contractGateRun && s.includes(`/repos/${REPO}/actions/jobs/${contractGateRun.id}`)) {
+      return new Response(
+        JSON.stringify({
+          id: contractGateRun.id,
+          run_id: 7000 + contractGateRun.id,
+          name: contractGateRun.name,
+          head_sha: contractGateRun.head_sha ?? headSha,
+          status: contractGateRun.status,
+          conclusion: contractGateRun.conclusion,
+          check_run_url: `https://api.github.com/repos/${REPO}/check-runs/${contractGateRun.id}`,
+        }),
+        { status: 200 },
+      );
+    }
+    if (contractGateRun && s.includes(`/repos/${REPO}/actions/runs/${7000 + contractGateRun.id}`)) {
+      return new Response(
+        JSON.stringify({
+          id: 7000 + contractGateRun.id,
+          path: '.github/workflows/contract-gate.yml',
+          event: 'pull_request_target',
+          head_sha: headSha,
+          repository: { full_name: REPO },
+          pull_requests: [{ number: PR_NUM, head: { sha: headSha } }],
+        }),
         { status: 200 },
       );
     }

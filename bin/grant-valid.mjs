@@ -4,7 +4,7 @@ import { extractRestrictedGrantLines, findChangedRestrictedFiles, verifyRestrict
 import { extractGrantLines } from '../src/lib/grant-comment.js';
 import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../src/lib/contract-binding.js';
 import { approvedContractForTicket } from '../src/lib/contract-grant.js';
-import { evaluateContractAsGrant, hasRestrictedContractApproval, parseContractGateAnnotations } from '../src/lib/contract-as-grant.js';
+import { evaluateContractAsGrant, hasRestrictedContractApproval, parseContractGateAnnotations, verifyContractGateCheckRunProvenance } from '../src/lib/contract-as-grant.js';
 
 export const CONTEXT = 'sdlc / grant-valid';
 export const HUMAN = 'JamesMillerBlog';
@@ -456,7 +456,7 @@ export async function checkContractGateEnrolled(api, root, head) {
     const state = newest.status === 'completed' ? newest.conclusion : newest.status;
     return { ok: false, reason: `Newest ${CONTRACT_GATE_ENROLLED_CHECK} run for ${head.slice(0, 7)} is ${state}, not success` };
   }
-  return { ok: true, runId: newest.id };
+  return { ok: true, runId: newest.id, checkRun: newest };
 }
 
 const stripEvalId = s => String(s ?? '').replace(/\s*eval_id=\S+/g, '').trim();
@@ -563,6 +563,24 @@ export async function tryContractAsGrant(api, repo, root, pr, number, head, getC
       return { optedIn: true, valid: false, state: 'pending', code: 'contract_gate_pending', reason };
     }
     return { optedIn: true, valid: false, state: 'invalid', code: 'contract_gate_failed', reason };
+  }
+
+  const provenance = await verifyContractGateCheckRunProvenance({
+    repo,
+    head,
+    checkRun: cg.checkRun,
+    prNumber: number,
+    fetchJson: (path) => api(path),
+  });
+  if (!provenance.ok) {
+    if (!anyOpted) return { optedIn: false };
+    return {
+      optedIn: true,
+      valid: false,
+      state: 'invalid',
+      code: provenance.code,
+      reason: provenance.reason,
+    };
   }
 
   let annotations;

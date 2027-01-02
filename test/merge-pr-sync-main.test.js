@@ -23,6 +23,7 @@ const BRANCH = `sdlc/${TICKET}/sync-main`;
 const H1 = "a".repeat(40);
 const H2 = "b".repeat(40);
 const H3 = "c".repeat(40);
+const H_UNPROVEN = "f".repeat(40);
 const MAIN_1 = "1".repeat(40);
 const MAIN_2 = "2".repeat(40);
 const MERGE_SHA = "e".repeat(40);
@@ -275,6 +276,12 @@ function makeSyncFixture({
   upToDate = false,
   conflict = false,
   pushRace = false,
+  pushTransportAccepted = false,
+  reconcileFetchFails = false,
+  postPushRemoteHead = null,
+  concurrentBodyEdit = null,
+  mutateHeadDuringProofs = null,
+  dirtyAfterProofs = false,
   mainMovesDuringProofs = 0,
   proofFailReq = null,
   forkPr = false,
@@ -289,12 +296,18 @@ function makeSyncFixture({
   const gitCalls = [];
   const apiCalls = [];
   const proofCalls = [];
+  const privacyCalls = [];
+  let remoteHead = head;
+  let remoteBody = BODY;
   let localHead = head;
+  let isDirty = false;
+  let pushed = false;
   let commitMsg = `Initial commit\n\nTicket: ${TICKET}\n`;
   let mergeIdx = 0;
   let postProofChecks = 0;
   let lastFetchRef = "";
   let patchedBody = null;
+  let failReconcileNext = false;
 
   const git = vi.fn(async (args) => {
     gitCalls.push(args);
@@ -303,25 +316,43 @@ function makeSyncFixture({
     }
     if (args[0] === "fetch") {
       lastFetchRef = args[args.length - 1];
+      if (failReconcileNext && lastFetchRef === branch) {
+        failReconcileNext = false;
+        throw Object.assign(new Error("transient network error during reconcile fetch"), { code: 128 });
+      }
       return "";
     }
     if (args[0] === "rev-parse") {
       const target = args[args.length - 1];
-      if (target === "FETCH_HEAD") return lastFetchRef === branch ? head : MAIN_1;
+      if (target === "FETCH_HEAD") return lastFetchRef === branch ? remoteHead : MAIN_1;
       if (target === "HEAD") return localHead;
       if (target.includes("main")) return MAIN_1;
       return localHead;
     }
+    if (args[0] === "status") {
+      return isDirty ? " M src/lib/pr-sync-main.js\n" : "";
+    }
+    if (args[0] === "for-each-ref") {
+      return localHead;
+    }
     if (args[0] === "checkout") {
-      localHead = head;
+      localHead = remoteHead;
       return "";
     }
     if (args[0] === "reset") {
-      localHead = head;
+      const target = args[args.length - 1];
+      localHead = /^[0-9a-f]{40}$/.test(target) ? target : remoteHead;
       return "";
     }
     if (args[0] === "merge-base" && args.includes("--is-ancestor")) {
-      if (upToDate) return "";
+      const a = args[args.length - 2];
+      const b = args[args.length - 1];
+      // Ancestor check for localBranchHead vs expectedHead
+      if (/^[0-9a-f]{40}$/.test(a) && /^[0-9a-f]{40}$/.test(b)) {
+        if (a === b || (a === head && mergedHeads.includes(b))) return "";
+        throw Object.assign(new Error("local branch has unpublished commits"), { code: 1 });
+      }
+      if (upToDate || (pushed && localHead === remoteHead)) return "";
       if (localHead === head) {
         throw Object.assign(new Error("not ancestor"), { code: 1 });
       }
@@ -345,7 +376,20 @@ function makeSyncFixture({
       return commitMsg;
     }
     if (args[0] === "push") {
+      const refspec = args[args.length - 1] ?? "";
+      const colonIdx = refspec.indexOf(":");
+      const srcRef = colonIdx >= 0 ? refspec.slice(0, colonIdx) : refspec;
+      const pushedSha = /^[0-9a-f]{40}$/.test(srcRef) ? srcRef : localHead;
+      if (pushTransportAccepted) {
+        // Remote accepted push, but client hit transport error
+        remoteHead = pushedSha;
+        pushed = true;
+        if (reconcileFetchFails) failReconcileNext = true;
+        throw Object.assign(new Error("fatal: unable to read push response (transport error)"), { code: 128 });
+      }
       if (pushRace) throw Object.assign(new Error("rejected non-fast-forward"), { code: 1 });
+      remoteHead = postPushRemoteHead ?? pushedSha;
+      pushed = true;
       return "";
     }
     return "";
@@ -368,9 +412,9 @@ function makeSyncFixture({
         state: "open",
         draft: false,
         html_url: `https://github.com/${repo}/pull/${number}`,
-        body: BODY,
+        body: remoteBody,
         head: {
-          sha: head,
+          sha: remoteHead,
           ref: branch,
           repo: { full_name: forkPr ? "evil/fork" : repo },
         },
@@ -379,6 +423,7 @@ function makeSyncFixture({
     }
     if (method === "PATCH" && path === `/repos/${repo}/pulls/${number}`) {
       patchedBody = body?.body ?? null;
+      remoteBody = patchedBody ?? remoteBody;
       return ok({ number, body: patchedBody });
     }
     // Proof branch upload routes (sdlc-proofs Git Data API used by uploadProofs)
@@ -408,6 +453,15 @@ function makeSyncFixture({
 
   const runProof = vi.fn(async ({ req, head: proofHead }) => {
     proofCalls.push({ req: req.id, head: proofHead });
+    if (concurrentBodyEdit && req.id === "REQ-SYNC-1") {
+      remoteBody = concurrentBodyEdit;
+    }
+    if (mutateHeadDuringProofs && req.id === "REQ-SYNC-2") {
+      localHead = mutateHeadDuringProofs;
+    }
+    if (dirtyAfterProofs && req.id === "REQ-SYNC-2") {
+      isDirty = true;
+    }
     if (proofFailReq && req.id === proofFailReq) {
       return { ok: false, message: `proof ${req.id} failed` };
     }
@@ -432,6 +486,10 @@ function makeSyncFixture({
     return `<!-- sdlc:attestation repo=${attRepo} head=${attHead} -->\nAttested head: \`${attHead}\``;
   });
 
+  const privacy = vi.fn(async (_ctx, input) => {
+    privacyCalls.push(input);
+  });
+
   const context = {
     cwd: dir,
     env: missingToken ? { GH_TOKEN: "ghp_HOST_TOKEN_MUST_BE_IGNORED" } : {},
@@ -451,7 +509,7 @@ function makeSyncFixture({
     readAttestFile,
     buildAttestation,
     runProof,
-    privacy: vi.fn(async () => {}),
+    privacy,
     now: () => NOW,
   };
 
@@ -461,6 +519,9 @@ function makeSyncFixture({
     gitCalls,
     apiCalls,
     proofCalls,
+    privacyCalls,
+    getLocalHead: () => localHead,
+    getRemoteHead: () => remoteHead,
     getPatchedBody: () => patchedBody,
     getCommitMsg: () => commitMsg,
     invoke: (extraArgs = []) =>
@@ -495,10 +556,13 @@ function postLoopback(port, path, body) {
   });
 }
 
-describe("REQ-SYNC-1: sdlc pr sync-main merges origin/main inside container with Ticket trailer, fresh proofs, attestation, and non-force push", () => {
-  it("REQ-SYNC-1 syncs behind PRs for agent-tools and blog with bot attribution, single Ticket trailer, re-run proofs, refreshed attestation, non-force push, and idempotent no-op when up to date", async () => {
+describe("REQ-SYNC-1: sdlc pr sync-main merges origin/main inside container with Ticket trailer, fresh proofs, attestation, and exact-SHA non-force push", () => {
+  it("REQ-SYNC-1 syncs behind PRs for agent-tools and blog pushing exact proven SHA, scanning origin/main..newHead, refetching latest PR body before PATCH, and no-oping when up to date", async () => {
+    const updatedSummary = "Updated human summary added while proofs were running.";
+    const editedBody = `## Summary\n${updatedSummary}\n\n## Verification\n${PR_PROSE_VERIFICATION}\n\n## Risks\n${PR_PROSE_RISKS}\n\n<!-- sdlc:pr v1 -->\nOld managed block\n<!-- /sdlc:pr -->\n`;
+
     for (const repo of [TOOLS, BLOG]) {
-      const f = makeSyncFixture({ repo });
+      const f = makeSyncFixture({ repo, concurrentBodyEdit: editedBody });
       const res = await f.invoke();
       expect(res.exitCode, JSON.stringify(res)).toBe(0);
       expect(res.data.status).toBe("UPDATED");
@@ -520,11 +584,16 @@ describe("REQ-SYNC-1: sdlc pr sync-main merges origin/main inside container with
         ),
       ).toEqual({ ok: true, ticket: TICKET });
 
-      // Non-force contained push only (zero --force / --force-with-lease)
+      // Thread 3: non-force push pins exact proven SHA (<newHead>:refs/heads/<branch>), never symbolic HEAD
       const pushes = f.gitCalls.filter((c) => c[0] === "push");
       expect(pushes).toHaveLength(1);
       expect(pushes[0].join(" ")).not.toMatch(/--force|admin|bypass/i);
-      expect(pushes[0]).toContain(`HEAD:refs/heads/${BRANCH}`);
+      expect(pushes[0]).toContain(`${H2}:refs/heads/${BRANCH}`);
+      expect(pushes[0]).not.toContain(`HEAD:refs/heads/${BRANCH}`);
+
+      // Thread 3: privacy scan covers origin/main..<newHead> (not symbolic HEAD)
+      const revScan = f.privacyCalls.find((p) => Array.isArray(p?.revs));
+      expect(revScan?.revs).toEqual([`origin/main..${H2}`]);
 
       // Re-ran every contract requirement proof against new head H2
       expect(f.proofCalls).toEqual([
@@ -532,9 +601,13 @@ describe("REQ-SYNC-1: sdlc pr sync-main merges origin/main inside container with
         { req: "REQ-SYNC-2", head: H2 },
       ]);
 
-      // Refreshed attestation for H2 while preserving human PR prose; zero REST update-branch calls
+      // Thread 2: refetched GET /pulls/{n} before PATCH and preserved concurrent human summary edit
+      const prGets = f.apiCalls.filter(
+        (c) => c.method === "GET" && c.path === `/repos/${repo}/pulls/205`,
+      );
+      expect(prGets.length).toBeGreaterThanOrEqual(2);
       const body = f.getPatchedBody();
-      expect(body).toContain(PR_PROSE_SUMMARY);
+      expect(body).toContain(updatedSummary);
       expect(body).toContain(PR_PROSE_VERIFICATION);
       expect(body).toContain(PR_PROSE_RISKS);
       expect(body).toContain(H2);
@@ -554,8 +627,8 @@ describe("REQ-SYNC-1: sdlc pr sync-main merges origin/main inside container with
   });
 });
 
-describe("REQ-SYNC-2: sdlc pr sync-main enforces bounded retries and fails closed on conflict, proof failure, hash mismatch, race, fork, or missing container identity", () => {
-  it("REQ-SYNC-2 retries boundedly when main moves during proofs and fails closed with zero push on all unsafe conditions", async () => {
+describe("REQ-SYNC-2: sdlc pr sync-main enforces bounded retries, cleanup of command-owned commits, post-proof integrity, PR refetch head check, and uncertain-push recovery", () => {
+  it("REQ-SYNC-2 retries boundedly, restores command-owned merge commits on non-publication exits, refuses head/dirty drift and stale PR head before PATCH, and recovers after uncertain push failure", async () => {
     // 1. main moves once during proof run -> resets locally and retries cleanly within --max-retries 1
     const retryOk = makeSyncFixture({ mainMovesDuringProofs: 1 });
     const resOk = await retryOk.invoke(["--max-retries", "1"]);
@@ -564,50 +637,100 @@ describe("REQ-SYNC-2: sdlc pr sync-main enforces bounded retries and fails close
     expect(retryOk.gitCalls.filter((c) => c[0] === "push")).toHaveLength(1);
     expect(retryOk.gitCalls.filter((c) => c[0] === "reset")).toHaveLength(1);
 
-    // 2. main keeps moving past retry budget -> fail closed with zero remote push
+    // 2. main keeps moving past retry budget -> fail closed with zero remote push and restores expectedHead
     const retryEx = makeSyncFixture({ mainMovesDuringProofs: 5 });
     const resEx = await retryEx.invoke(["--max-retries", "1"]);
     expect(resEx.exitCode).toBe(1);
     expect(retryEx.gitCalls.filter((c) => c[0] === "push")).toHaveLength(0);
+    expect(retryEx.getLocalHead()).toBe(H1);
     expect(resEx.errors.join(" ")).toMatch(/behind|attempt|retry/i);
 
-    // 3. Merge conflict -> runs git merge --abort, zero push, returns CONFLICT
-    const conf = makeSyncFixture({ conflict: true });
+    // 3. Thread 1: dry-run restores command-owned merge commit so a follow-up normal run succeeds instead of LOCAL_AHEAD
+    const dryThenRun = makeSyncFixture({ number: 206 });
+    const resDry = await dryThenRun.invoke(["--dry-run"]);
+    expect(resDry.exitCode, JSON.stringify(resDry)).toBe(0);
+    expect(resDry.data.status).toBe("DRY_RUN");
+    expect(dryThenRun.getLocalHead()).toBe(H1);
+    expect(dryThenRun.gitCalls.filter((c) => c[0] === "push")).toHaveLength(0);
+    const resAfterDry = await dryThenRun.invoke();
+    expect(resAfterDry.exitCode, JSON.stringify(resAfterDry)).toBe(0);
+    expect(resAfterDry.data.status).toBe("UPDATED");
+
+    // 4. Thread 1: failed proof restores command-owned merge commit (HEAD === currentMergeHead)
+    const badProof = makeSyncFixture({ proofFailReq: "REQ-SYNC-2", number: 207 });
+    const resProof = await badProof.invoke();
+    expect(resProof.exitCode).toBe(1);
+    expect(badProof.gitCalls.filter((c) => c[0] === "push")).toHaveLength(0);
+    expect(badProof.getPatchedBody()).toBeNull();
+    expect(badProof.getLocalHead()).toBe(H1);
+
+    // 5. Thread 3 & Thread 1: if HEAD moves during proofs (unproven commit), refuse to push AND do not reset that non-command commit
+    const movedHead = makeSyncFixture({ mutateHeadDuringProofs: H_UNPROVEN, number: 208 });
+    const resMoved = await movedHead.invoke();
+    expect(resMoved.exitCode).toBe(1);
+    expect(movedHead.gitCalls.filter((c) => c[0] === "push")).toHaveLength(0);
+    expect(movedHead.getLocalHead()).toBe(H_UNPROVEN);
+
+    // 6. Thread 3: if tracked files become dirty during proofs, refuse to push
+    const dirtyProof = makeSyncFixture({ dirtyAfterProofs: true, number: 209 });
+    const resDirty = await dirtyProof.invoke();
+    expect(resDirty.exitCode).toBe(1);
+    expect(dirtyProof.gitCalls.filter((c) => c[0] === "push")).toHaveLength(0);
+
+    // 7. Thread 2: if refetched PR head before PATCH mismatches pushed SHA, refuse to PATCH (RACE)
+    const stalePrHead = makeSyncFixture({ postPushRemoteHead: H_UNPROVEN, number: 210 });
+    const resStale = await stalePrHead.invoke();
+    expect(resStale.exitCode).toBe(1);
+    expect(resStale.data?.status).toBe("RACE");
+    expect(stalePrHead.getPatchedBody()).toBeNull();
+
+    // 8. Thread 4: push transport error where remote actually accepted H2 and reconcile fetch fails -> retains pending state so retry publishes proofs & PATCH
+    const uncertainPush = makeSyncFixture({
+      number: 211,
+      pushTransportAccepted: true,
+      reconcileFetchFails: true,
+    });
+    const resPushErr = await uncertainPush.invoke();
+    expect(resPushErr.exitCode).toBe(1);
+    expect(resPushErr.data?.status).toBe("RACE");
+    expect(uncertainPush.getPatchedBody()).toBeNull();
+    // Retry sees remote head H2 (already up to date with main) and resumes publication from retained pending state
+    const resResumed = await uncertainPush.invoke();
+    expect(resResumed.exitCode, JSON.stringify(resResumed)).toBe(0);
+    expect(resResumed.data?.status).toBe("UPDATED");
+    expect(resResumed.data?.head).toBe(H2);
+    expect(uncertainPush.getPatchedBody()).toContain(H2);
+
+    // 9. Merge conflict -> runs git merge --abort, zero push, returns CONFLICT
+    const conf = makeSyncFixture({ conflict: true, number: 212 });
     const resConf = await conf.invoke();
     expect(resConf.exitCode).toBe(1);
     expect(resConf.data?.status).toBe("CONFLICT");
     expect(conf.gitCalls.some((c) => c.includes("--abort"))).toBe(true);
     expect(conf.gitCalls.filter((c) => c[0] === "push")).toHaveLength(0);
 
-    // 4. Requirement proof fails -> zero push, zero PR PATCH
-    const badProof = makeSyncFixture({ proofFailReq: "REQ-SYNC-2" });
-    const resProof = await badProof.invoke();
-    expect(resProof.exitCode).toBe(1);
-    expect(badProof.gitCalls.filter((c) => c[0] === "push")).toHaveLength(0);
-    expect(badProof.getPatchedBody()).toBeNull();
-
-    // 5. Contract hash mismatch vs /run/sdlc/proof-context.json -> fail closed before merge/push
-    const badHash = makeSyncFixture({ proofContextHash: "0".repeat(64) });
+    // 10. Contract hash mismatch vs /run/sdlc/proof-context.json -> fail closed before merge/push
+    const badHash = makeSyncFixture({ proofContextHash: "0".repeat(64), number: 213 });
     const resHash = await badHash.invoke();
     expect(resHash.exitCode).toBe(1);
     expect(badHash.gitCalls.filter((c) => c[0] === "push")).toHaveLength(0);
     expect(resHash.errors.join(" ")).toMatch(/contract|hash|mismatch/i);
 
-    // 6. Concurrent remote push (non-fast-forward) -> fail closed with RACE, never force-pushes
-    const race = makeSyncFixture({ pushRace: true });
+    // 11. Concurrent remote push rejected (remote still at H1) -> fail closed with RACE, never force-pushes
+    const race = makeSyncFixture({ pushRace: true, number: 214 });
     const resRace = await race.invoke();
     expect(resRace.exitCode).toBe(1);
     expect(resRace.data?.status).toBe("RACE");
     expect(JSON.stringify(race.gitCalls)).not.toMatch(/--force/);
 
-    // 7. Fork PR, missing container attestation, missing app token (ignores host GH_TOKEN), bad --max-retries
-    expect((await makeSyncFixture({ forkPr: true }).invoke()).exitCode).not.toBe(0);
-    expect((await makeSyncFixture({ missingAttest: true }).invoke()).exitCode).not.toBe(0);
-    const noTok = makeSyncFixture({ missingToken: true });
+    // 12. Fork PR, missing container attestation, missing app token (ignores host GH_TOKEN), bad --max-retries
+    expect((await makeSyncFixture({ forkPr: true, number: 215 }).invoke()).exitCode).not.toBe(0);
+    expect((await makeSyncFixture({ missingAttest: true, number: 216 }).invoke()).exitCode).not.toBe(0);
+    const noTok = makeSyncFixture({ missingToken: true, number: 217 });
     expect((await noTok.invoke()).exitCode).not.toBe(0);
     expect(noTok.gitCalls.filter((c) => c[0] === "push")).toHaveLength(0);
-    expect((await makeSyncFixture().invoke(["--max-retries", "4"])).exitCode).toBe(2);
-    expect((await makeSyncFixture().invoke(["--max-retries", "-1"])).exitCode).toBe(2);
+    expect((await makeSyncFixture({ number: 218 }).invoke(["--max-retries", "4"])).exitCode).toBe(2);
+    expect((await makeSyncFixture({ number: 219 }).invoke(["--max-retries", "-1"])).exitCode).toBe(2);
   });
 });
 
@@ -837,7 +960,7 @@ describe("REQ-SYNC-6: end-to-end pre-tap sdlc pr sync-main -> grant-request -> i
     expect(err1.join("\n")).toMatch(/sdlc pr sync-main/);
 
     // 2. sdlc pr sync-main inside workspace container advances H1 -> H2 with Ticket trailer, proofs, attestation
-    const syncFix = makeSyncFixture({ repo: TOOLS, number: 205, head: H1, mergedHeads: [H2] });
+    const syncFix = makeSyncFixture({ repo: TOOLS, number: 220, head: H1, mergedHeads: [H2] });
     const syncRes = await syncFix.invoke();
     expect(syncRes.exitCode, JSON.stringify(syncRes)).toBe(0);
     expect(syncRes.data.head).toBe(H2);
@@ -847,9 +970,9 @@ describe("REQ-SYNC-6: end-to-end pre-tap sdlc pr sync-main -> grant-request -> i
     const tmp3 = mkdtempSync(join(tmpdir(), "e2e-3-"));
     cleanups.push(tmp3);
     let savedGrantLine = "";
-    const rc3 = await grantRequestMain([`${TOOLS}#205@${H2}`, "--exp-hours", "2"], {
+    const rc3 = await grantRequestMain([`${TOOLS}#220@${H2}`, "--exp-hours", "2"], {
       api: async (path) => {
-        if (path === `/repos/${TOOLS}/pulls/205`) {
+        if (path === `/repos/${TOOLS}/pulls/220`) {
           return { state: "open", head: { sha: H2 }, base: { ref: "main" }, mergeable_state: "blocked" };
         }
         if (path === `/repos/${TOOLS}/compare/main...${H2}`) {
@@ -865,7 +988,7 @@ describe("REQ-SYNC-6: end-to-end pre-tap sdlc pr sync-main -> grant-request -> i
         const u = new URL(url);
         const ret = u.searchParams.get("return");
         const port = Number(new URL(ret).port);
-        savedGrantLine = makeGrant(TOOLS, 205, H2);
+        savedGrantLine = makeGrant(TOOLS, 220, H2);
         const resp = await postLoopback(port, `${new URL(ret).pathname}/post`, savedGrantLine);
         expect(resp.status).toBe(200);
       },
@@ -878,17 +1001,17 @@ describe("REQ-SYNC-6: end-to-end pre-tap sdlc pr sync-main -> grant-request -> i
     // 4. merge-pr merges up-to-date H2 immediately via pinned GraphQL mergePullRequest
     const mergeFake = makeContainerFetch({
       repo: TOOLS,
-      number: 205,
+      number: 220,
       prs: [
-        makePr({ state: "CLEAN", prState: "OPEN", head: H2 }),
-        makePr({ state: "CLEAN", prState: "MERGED", head: H2 }),
+        makePr({ number: 220, state: "CLEAN", prState: "OPEN", head: H2 }),
+        makePr({ number: 220, state: "CLEAN", prState: "MERGED", head: H2 }),
       ],
       compares: [{ status: "ahead", behind_by: 0 }],
       comments: [{ id: 10, body: savedGrantLine }],
     });
     const out4 = [];
     const err4 = [];
-    const rc4 = await mergePrMain([TOOLS, "205", "--timeout", "0"], {
+    const rc4 = await mergePrMain([TOOLS, "220", "--timeout", "0"], {
       containerMode: true,
       readToken: async () => "tok-app",
       fetchImpl: mergeFake.fetchImpl,
@@ -900,7 +1023,7 @@ describe("REQ-SYNC-6: end-to-end pre-tap sdlc pr sync-main -> grant-request -> i
     expect(rc4, err4.join("\n")).toBe(0);
     expect(mergeFake.getMergeCalls()).toBe(1);
     expect(mergeFake.getUpdateBranchCalls()).toBe(0);
-    expect(out4.join("\n")).toContain(`merged ${TOOLS}#205 @ ${H2.slice(0, 7)}`);
+    expect(out4.join("\n")).toContain(`merged ${TOOLS}#220 @ ${H2.slice(0, 7)}`);
     expect(out4.join("\n")).toMatch(/rule-suite:\s*pass/i);
   });
 });

@@ -343,6 +343,23 @@ export async function runSyncMain({
   const statePath = pendingStatePath(repo.repo, options.number);
 
   /**
+   * Restore the branch to `expectedHead` only if HEAD is still the command-owned merge commit.
+   * Preserves any commit created externally during proof execution.
+   * @param {string} targetHead
+   * @param {string} commandHead
+   */
+  async function restoreCommandMerge(targetHead, commandHead) {
+    try {
+      const currentHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
+      if (currentHead === commandHead) {
+        await runGit(["reset", "--hard", targetHead], ctx);
+      }
+    } catch {
+      /* best effort */
+    }
+  }
+
+  /**
    * Publish proofs and update the PR body/attestation for a pushed head.
    * Persists links before PATCH so retries after a PATCH failure do not re-upload proofs.
    * @param {{ newHead: string, prevHead: string, newMsg: string, proofs: {name:string, content:Buffer, record?:any}[], existingLinks?: string[] | null, attemptCount?: number, resumed?: boolean }} pub
@@ -375,13 +392,25 @@ export async function runSyncMain({
         links,
       });
     }
+    // Refetch the PR immediately before rendering/PATCH so concurrent human body edits
+    // are preserved and we refuse to publish if the PR head moved away from newHead.
+    const latestPr = await api.request("GET", `/repos/${repo.repo}/pulls/${options.number}`);
+    const latestHead = String(latestPr?.head?.sha ?? "");
+    if (!HEX40.test(latestHead) || latestHead !== newHead) {
+      return failure(
+        `PR head changed before publication (expected ${newHead.slice(0, 7)}, got ${latestHead ? latestHead.slice(0, 7) : "unknown"})`,
+        1,
+        { number: options.number, status: "RACE", prevHead, head: newHead },
+      );
+    }
+    const latestBody = typeof latestPr?.body === "string" ? latestPr.body : "";
     const records = proofs.flatMap((proof, index) =>
       proof.record
         ? [{ ...proof.record, url: links[index], signatureVerified: true }]
         : [],
     );
     const filled = renderBody(
-      typeof pr.body === "string" ? pr.body : "",
+      latestBody,
       ticket,
       reqIds,
       links,
@@ -505,6 +534,7 @@ export async function runSyncMain({
     const newMsg = await runGit(["log", "-1", "--format=%B"], ctx);
     const conv = validateTicketConventions(ticket, branch, newMsg);
     if (!conv.ok) {
+      await restoreCommandMerge(expectedHead, newHead);
       return failure(conv.reason ?? "Ticket convention check failed on merge commit", 1, {
         number: options.number,
         prevHead: expectedHead,
@@ -526,6 +556,7 @@ export async function runSyncMain({
         ctx,
       });
       if (!pRes?.ok) {
+        await restoreCommandMerge(expectedHead, newHead);
         return failure(
           `Proof failed for ${req.id}: ${pRes?.message ?? "unknown failure"}`,
           1,
@@ -546,6 +577,7 @@ export async function runSyncMain({
               head: newHead,
             });
             if (!verdict.ok) {
+              await restoreCommandMerge(expectedHead, newHead);
               return failure(`Machine proof verification failed for ${req.id}`, 1, {
                 number: options.number,
                 status: "PROOF_FAILED",
@@ -559,10 +591,29 @@ export async function runSyncMain({
       }
     }
 
+    // Verify proofs did not move HEAD or leave tracked changes behind.
+    const postProofHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
+    if (postProofHead !== newHead) {
+      return failure(
+        `HEAD changed during proof run (expected ${newHead.slice(0, 7)}, got ${postProofHead.slice(0, 7)}); refusing to push unproven commit`,
+        1,
+        { number: options.number, status: "HEAD_DRIFT", prevHead: expectedHead, head: newHead },
+      );
+    }
+    const postProofDirty = (await runGit(["status", "--porcelain", "--untracked-files=no"], ctx)).trim();
+    if (postProofDirty) {
+      return failure(
+        "Working tree has uncommitted tracked changes after proof run; refusing to push",
+        1,
+        { number: options.number, status: "DIRTY_WORKTREE", prevHead: expectedHead, head: newHead },
+      );
+    }
+
     // Pre-push freshness check: if origin/<baseRef> moved during proof runs, retry locally.
     await runGit(["fetch", "origin", baseRef], ctx);
     if (!(await isUpToDate(runGit, baseRef, ctx))) {
       if (attempt < maxRetries) continue;
+      await restoreCommandMerge(expectedHead, newHead);
       return failure(
         `Retry limit exhausted (${maxRetries}) because origin/${baseRef} kept advancing during proof runs`,
         1,
@@ -576,6 +627,7 @@ export async function runSyncMain({
     }
 
     if (options.dryRun) {
+      await restoreCommandMerge(expectedHead, newHead);
       return success({
         number: options.number,
         status: "DRY_RUN",
@@ -589,6 +641,7 @@ export async function runSyncMain({
 
     const attestation = await getAttestation(repo.repo, newHead);
     if (!attestation) {
+      await restoreCommandMerge(expectedHead, newHead);
       return failure(
         "No container attestation key or certificate; run inside an sdlc recipe container",
         1,
@@ -603,7 +656,7 @@ export async function runSyncMain({
       [],
       attestation,
     );
-    await privacy(ctx, { body: previewBody, proofs, revs: [`origin/${baseRef}..HEAD`] });
+    await privacy(ctx, { body: previewBody, proofs, revs: [`origin/${baseRef}..${newHead}`] });
 
     // Persist pending publication state before pushing so retries can resume if upload/PATCH fails.
     await writePendingState(statePath, {
@@ -622,11 +675,32 @@ export async function runSyncMain({
       links: null,
     });
 
-    // Non-force fast-forward push only.
+    // Non-force fast-forward push of the exact proven commit only.
     try {
-      await runGit(["push", "--", "origin", `HEAD:refs/heads/${branch}`], ctx);
+      await runGit(["push", "--", "origin", `${newHead}:refs/heads/${branch}`], ctx);
     } catch {
-      await clearPendingState(statePath);
+      // Reconcile remote head before clearing pending publication state:
+      // a push invocation error does not prove the remote rejected the push.
+      let reconciledHead = "";
+      try {
+        await runGit(["fetch", "origin", branch], ctx);
+        reconciledHead = (await runGit(["rev-parse", "FETCH_HEAD"], ctx)).trim();
+      } catch {
+        reconciledHead = "";
+      }
+      if (reconciledHead === newHead) {
+        return publishPushedHead({
+          newHead,
+          prevHead: expectedHead,
+          newMsg,
+          proofs,
+          attemptCount: attempt + 1,
+        });
+      }
+      if (HEX40.test(reconciledHead) && reconciledHead !== newHead) {
+        await clearPendingState(statePath);
+        await restoreCommandMerge(expectedHead, newHead);
+      }
       return failure(
         "Push rejected (non-fast-forward concurrent update); aborting without force-push",
         1,

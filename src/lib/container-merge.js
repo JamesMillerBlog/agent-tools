@@ -119,8 +119,23 @@ export function isAllowedReadEndpoint(endpoint) {
   if (pathname.split('/').some(seg => seg === '..' || seg === '.' || /%2e/i.test(seg))) return false;
   const cmpMatch = /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/compare\/([^/]+)\.\.\.[0-9a-f]{40}$/i.exec(pathname);
   if (cmpMatch) {
-    const parts = cmpMatch[1].split(/%2F/i);
-    return parts.every(p => p.length > 0 && p !== '.' && p !== '..' && !p.includes('..') && /^[A-Za-z0-9_.-]+$/.test(p));
+    const encodedBase = cmpMatch[1];
+    if (!/^(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-Fa-f]{2})+$/.test(encodedBase)) return false;
+    const parts = encodedBase.split(/%2F/i);
+    return parts.every(p => {
+      if (!p.length) return false;
+      let decoded;
+      try {
+        decoded = decodeURIComponent(p);
+      } catch {
+        return false;
+      }
+      if (!decoded.length || decoded === '.' || decoded === '..' || decoded.includes('..')) return false;
+      if (decoded.includes('/') || decoded.includes('\\')) return false;
+      if (/[\x00-\x20\x7f~^:?*[]/.test(decoded) || decoded.includes('@{')) return false;
+      if (decoded.startsWith('.') || decoded.endsWith('.') || decoded.endsWith('.lock')) return false;
+      return true;
+    });
   }
   return ALLOWED_REST_PATTERNS.some(re => re.test(pathname));
 }

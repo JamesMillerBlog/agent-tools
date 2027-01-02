@@ -357,7 +357,7 @@ export async function runSyncMain({
       if (currentHead !== commandHead) return false;
       const dirty = (await runGit(["status", "--porcelain", "--untracked-files=no"], ctx)).trim();
       if (dirty) return false;
-      await runGit(["reset", "--hard", targetHead], ctx);
+      await runGit(["reset", "--keep", targetHead], ctx);
       return true;
     } catch {
       return false;
@@ -510,10 +510,34 @@ export async function runSyncMain({
     });
   }
 
+  let lastCommandHead = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0) {
       await runGit(["fetch", "origin", baseRef], ctx);
-      await runGit(["reset", "--hard", expectedHead], ctx);
+      const retryHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
+      if (retryHead !== lastCommandHead) {
+        return failure(
+          `HEAD changed before retry (expected ${lastCommandHead ? lastCommandHead.slice(0, 7) : "unknown"}, got ${retryHead.slice(0, 7)}); refusing to reset`,
+          1,
+          { number: options.number, status: "HEAD_DRIFT", prevHead: expectedHead, head: lastCommandHead ?? undefined },
+        );
+      }
+      const retryDirty = (await runGit(["status", "--porcelain", "--untracked-files=no"], ctx)).trim();
+      if (retryDirty) {
+        return failure(
+          "Working tree has uncommitted tracked changes before retry; refusing to reset",
+          1,
+          { number: options.number, status: "DIRTY_WORKTREE", prevHead: expectedHead, head: lastCommandHead ?? undefined },
+        );
+      }
+      const restored = await restoreCommandMerge(expectedHead, lastCommandHead);
+      if (!restored) {
+        return failure(
+          `Could not restore checkout from ${lastCommandHead.slice(0, 7)} before retry without overwriting local changes`,
+          1,
+          { number: options.number, status: "DIRTY_WORKTREE", prevHead: expectedHead, head: lastCommandHead ?? undefined },
+        );
+      }
     }
 
     const mergeMsg = `Merge ${baseRef} into ${branch}\n\nTicket: ${ticket}\n`;
@@ -536,163 +560,170 @@ export async function runSyncMain({
     }
 
     const newHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
-    const newMsg = await runGit(["log", "-1", "--format=%B"], ctx);
-    const conv = validateTicketConventions(ticket, branch, newMsg);
-    if (!conv.ok) {
-      await restoreCommandMerge(expectedHead, newHead);
-      return failure(conv.reason ?? "Ticket convention check failed on merge commit", 1, {
-        number: options.number,
-        prevHead: expectedHead,
-        head: newHead,
-      });
-    }
-
+    lastCommandHead = newHead;
+    let newMsg;
     /** @type {{name:string, content:Buffer, record?:any}[]} */
     const proofs = [];
-    for (const req of reqs) {
-      const pRes = await runProof({
-        req,
-        head: newHead,
-        repo: repo.repo,
-        ticket,
-        contractHash: parsed.hash,
-        contract: parsed.contract,
-        contractPath: options.contract,
-        ctx,
-      });
-      if (!pRes?.ok) {
-        const restored = await restoreCommandMerge(expectedHead, newHead);
-        const note = restored
-          ? ""
-          : `; left checkout at ${newHead.slice(0, 7)} to preserve local changes (inspect git status and reset manually when safe)`;
-        return failure(
-          `Proof failed for ${req.id}: ${pRes?.message ?? "unknown failure"}${note}`,
-          1,
-          { number: options.number, status: "PROOF_FAILED", prevHead: expectedHead, head: newHead },
-        );
+    try {
+      newMsg = await runGit(["log", "-1", "--format=%B"], ctx);
+      const conv = validateTicketConventions(ticket, branch, newMsg);
+      if (!conv.ok) {
+        await restoreCommandMerge(expectedHead, newHead);
+        return failure(conv.reason ?? "Ticket convention check failed on merge commit", 1, {
+          number: options.number,
+          prevHead: expectedHead,
+          head: newHead,
+        });
       }
-      if (pRes.path) {
-        const name = basename(pRes.path);
-        const content = await readFile(pRes.path);
-        let record;
-        if (name.endsWith(".json")) {
-          record = machineAttachment(content);
-          if (record) {
-            const verdict = verifyRecord(record, {
-              anchor: await loadAnchor(),
-              at: now(),
-              repo: repo.repo,
-              head: newHead,
-            });
-            if (!verdict.ok) {
-              const restored = await restoreCommandMerge(expectedHead, newHead);
-              const note = restored
-                ? ""
-                : `; left checkout at ${newHead.slice(0, 7)} to preserve local changes (inspect git status and reset manually when safe)`;
-              return failure(`Machine proof verification failed for ${req.id}${note}`, 1, {
-                number: options.number,
-                status: "PROOF_FAILED",
-                prevHead: expectedHead,
+
+      for (const req of reqs) {
+        const pRes = await runProof({
+          req,
+          head: newHead,
+          repo: repo.repo,
+          ticket,
+          contractHash: parsed.hash,
+          contract: parsed.contract,
+          contractPath: options.contract,
+          ctx,
+        });
+        if (!pRes?.ok) {
+          const restored = await restoreCommandMerge(expectedHead, newHead);
+          const note = restored
+            ? ""
+            : `; left checkout at ${newHead.slice(0, 7)} to preserve local changes (inspect git status and reset manually when safe)`;
+          return failure(
+            `Proof failed for ${req.id}: ${pRes?.message ?? "unknown failure"}${note}`,
+            1,
+            { number: options.number, status: "PROOF_FAILED", prevHead: expectedHead, head: newHead },
+          );
+        }
+        if (pRes.path) {
+          const name = basename(pRes.path);
+          const content = await readFile(pRes.path);
+          let record;
+          if (name.endsWith(".json")) {
+            record = machineAttachment(content);
+            if (record) {
+              const verdict = verifyRecord(record, {
+                anchor: await loadAnchor(),
+                at: now(),
+                repo: repo.repo,
                 head: newHead,
               });
+              if (!verdict.ok) {
+                const restored = await restoreCommandMerge(expectedHead, newHead);
+                const note = restored
+                  ? ""
+                  : `; left checkout at ${newHead.slice(0, 7)} to preserve local changes (inspect git status and reset manually when safe)`;
+                return failure(`Machine proof verification failed for ${req.id}${note}`, 1, {
+                  number: options.number,
+                  status: "PROOF_FAILED",
+                  prevHead: expectedHead,
+                  head: newHead,
+                });
+              }
             }
           }
+          proofs.push({ name, content, ...(record ? { record } : {}) });
         }
-        proofs.push({ name, content, ...(record ? { record } : {}) });
       }
-    }
 
-    // Verify proofs did not move HEAD or leave tracked changes behind.
-    const postProofHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
-    if (postProofHead !== newHead) {
-      return failure(
-        `HEAD changed during proof run (expected ${newHead.slice(0, 7)}, got ${postProofHead.slice(0, 7)}); refusing to push unproven commit`,
-        1,
-        { number: options.number, status: "HEAD_DRIFT", prevHead: expectedHead, head: newHead },
-      );
-    }
-    const postProofDirty = (await runGit(["status", "--porcelain", "--untracked-files=no"], ctx)).trim();
-    if (postProofDirty) {
-      return failure(
-        "Working tree has uncommitted tracked changes after proof run; refusing to push",
-        1,
-        { number: options.number, status: "DIRTY_WORKTREE", prevHead: expectedHead, head: newHead },
-      );
-    }
+      // Verify proofs did not move HEAD or leave tracked changes behind.
+      const postProofHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
+      if (postProofHead !== newHead) {
+        return failure(
+          `HEAD changed during proof run (expected ${newHead.slice(0, 7)}, got ${postProofHead.slice(0, 7)}); refusing to push unproven commit`,
+          1,
+          { number: options.number, status: "HEAD_DRIFT", prevHead: expectedHead, head: newHead },
+        );
+      }
+      const postProofDirty = (await runGit(["status", "--porcelain", "--untracked-files=no"], ctx)).trim();
+      if (postProofDirty) {
+        return failure(
+          "Working tree has uncommitted tracked changes after proof run; refusing to push",
+          1,
+          { number: options.number, status: "DIRTY_WORKTREE", prevHead: expectedHead, head: newHead },
+        );
+      }
 
-    // Pre-push freshness check: verify HEAD is still newHead and origin/<baseRef> is an ancestor of newHead.
-    await runGit(["fetch", "origin", baseRef], ctx);
-    const prePushHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
-    if (prePushHead !== newHead) {
-      return failure(
-        `HEAD changed before push (expected ${newHead.slice(0, 7)}, got ${prePushHead.slice(0, 7)}); refusing to push unproven commit`,
-        1,
-        { number: options.number, status: "HEAD_DRIFT", prevHead: expectedHead, head: newHead },
-      );
-    }
-    if (!(await isUpToDate(runGit, baseRef, ctx, newHead))) {
-      if (attempt < maxRetries) continue;
-      await restoreCommandMerge(expectedHead, newHead);
-      return failure(
-        `Retry limit exhausted (${maxRetries}) because origin/${baseRef} kept advancing during proof runs`,
-        1,
-        {
+      // Pre-push freshness check: verify HEAD is still newHead and origin/<baseRef> is an ancestor of newHead.
+      await runGit(["fetch", "origin", baseRef], ctx);
+      const prePushHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
+      if (prePushHead !== newHead) {
+        return failure(
+          `HEAD changed before push (expected ${newHead.slice(0, 7)}, got ${prePushHead.slice(0, 7)}); refusing to push unproven commit`,
+          1,
+          { number: options.number, status: "HEAD_DRIFT", prevHead: expectedHead, head: newHead },
+        );
+      }
+      if (!(await isUpToDate(runGit, baseRef, ctx, newHead))) {
+        if (attempt < maxRetries) continue;
+        await restoreCommandMerge(expectedHead, newHead);
+        return failure(
+          `Retry limit exhausted (${maxRetries}) because origin/${baseRef} kept advancing during proof runs`,
+          1,
+          {
+            number: options.number,
+            status: "RETRY_EXHAUSTED",
+            prevHead: expectedHead,
+            attempts: attempt + 1,
+          },
+        );
+      }
+
+      if (options.dryRun) {
+        await restoreCommandMerge(expectedHead, newHead);
+        return success({
           number: options.number,
-          status: "RETRY_EXHAUSTED",
+          status: "DRY_RUN",
+          updated: false,
           prevHead: expectedHead,
+          head: newHead,
+          attested: false,
           attempts: attempt + 1,
-        },
-      );
-    }
+        });
+      }
 
-    if (options.dryRun) {
-      await restoreCommandMerge(expectedHead, newHead);
-      return success({
+      const attestation = await getAttestation(repo.repo, newHead);
+      if (!attestation) {
+        await restoreCommandMerge(expectedHead, newHead);
+        return failure(
+          "No container attestation key or certificate; run inside an sdlc recipe container",
+          1,
+          { number: options.number, prevHead: expectedHead, head: newHead },
+        );
+      }
+
+      const previewBody = renderBody(
+        typeof pr.body === "string" ? pr.body : "",
+        ticket,
+        reqIds,
+        [],
+        attestation,
+      );
+      await privacy(ctx, { body: previewBody, proofs, revs: [`origin/${baseRef}..${newHead}`] });
+
+      // Persist pending publication state before pushing so retries can resume if upload/PATCH fails.
+      await writePendingState(statePath, {
+        repo: repo.repo,
         number: options.number,
-        status: "DRY_RUN",
-        updated: false,
-        prevHead: expectedHead,
         head: newHead,
-        attested: false,
-        attempts: attempt + 1,
+        prevHead: expectedHead,
+        branch,
+        ticket,
+        commitMsg: newMsg,
+        proofs: proofs.map((p) => ({
+          name: p.name,
+          contentBase64: p.content.toString("base64"),
+          ...(p.record ? { record: p.record } : {}),
+        })),
+        links: null,
       });
-    }
-
-    const attestation = await getAttestation(repo.repo, newHead);
-    if (!attestation) {
+    } catch (err) {
       await restoreCommandMerge(expectedHead, newHead);
-      return failure(
-        "No container attestation key or certificate; run inside an sdlc recipe container",
-        1,
-        { number: options.number, prevHead: expectedHead, head: newHead },
-      );
+      throw err;
     }
-
-    const previewBody = renderBody(
-      typeof pr.body === "string" ? pr.body : "",
-      ticket,
-      reqIds,
-      [],
-      attestation,
-    );
-    await privacy(ctx, { body: previewBody, proofs, revs: [`origin/${baseRef}..${newHead}`] });
-
-    // Persist pending publication state before pushing so retries can resume if upload/PATCH fails.
-    await writePendingState(statePath, {
-      repo: repo.repo,
-      number: options.number,
-      head: newHead,
-      prevHead: expectedHead,
-      branch,
-      ticket,
-      commitMsg: newMsg,
-      proofs: proofs.map((p) => ({
-        name: p.name,
-        contentBase64: p.content.toString("base64"),
-        ...(p.record ? { record: p.record } : {}),
-      })),
-      links: null,
-    });
 
     // Non-force fast-forward push of the exact proven commit only.
     try {

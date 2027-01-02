@@ -475,4 +475,19 @@ describe('grant-post', () => {
       expect(r.status).toBe(2);
     }
   });
+  it('encodes base ref containing # or / when building compare URL in checkUpToDateWithBase', async () => {
+    const { checkUpToDateWithBase } = await import('../bin/grant-request.mjs');
+    const seen = [];
+    await checkUpToDateWithBase(
+      async (path) => {
+        seen.push(path);
+        return { status: 'ahead', behind_by: 0 };
+      },
+      TOOLS,
+      210,
+      { base: { ref: 'release/#v1' }, mergeable_state: 'clean' },
+      sha('a'),
+    );
+    expect(seen).toEqual([`/repos/${TOOLS}/compare/release%2F%23v1...${sha('a')}`]);
+  });
 });

@@ -625,4 +625,228 @@ describe('pr-sync-main regression fixes', () => {
     expect(pushCount).toBe(0);
     expect(ancestryTargets).not.toContain(OTHER_HEAD);
   });
+
+  it('preserves untracked file matching removed path when proof fails', async () => {
+    const { runSyncMain } = await import('../src/lib/pr-sync-main.js');
+    const dir = mkdtempSync(join(tmpdir(), 'sync-untracked-'));
+    const remoteDir = join(dir, 'remote.git');
+    const workDir = join(dir, 'work');
+    const runRealGit = (args, cwd) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout;
+    };
+    runRealGit(['init', '--bare', '-b', 'main', remoteDir], dir);
+    runRealGit(['clone', remoteDir, workDir], dir);
+    runRealGit(['config', 'user.name', 'Test'], workDir);
+    runRealGit(['config', 'user.email', 'test@example.com'], workDir);
+    writeFileSync(join(workDir, 'removed.txt'), 'original\n');
+    runRealGit(['add', 'removed.txt'], workDir);
+    runRealGit(['commit', '-m', 'base'], workDir);
+    runRealGit(['push', 'origin', 'main'], workDir);
+    runRealGit(['checkout', '-b', BRANCH], workDir);
+    writeFileSync(join(workDir, 'feature.txt'), 'feat\n');
+    runRealGit(['add', 'feature.txt'], workDir);
+    runRealGit(['commit', '-m', `feat\n\nTicket: ${TICKET}`], workDir);
+    const remotePrHead = runRealGit(['rev-parse', 'HEAD'], workDir).trim();
+    runRealGit(['push', 'origin', BRANCH], workDir);
+    runRealGit(['checkout', 'main'], workDir);
+    runRealGit(['rm', 'removed.txt'], workDir);
+    runRealGit(['commit', '-m', 'remove file'], workDir);
+    runRealGit(['push', 'origin', 'main'], workDir);
+    runRealGit(['checkout', BRANCH], workDir);
+
+    const contractPath = writeTestContract(dir);
+    const realGit = async (args, ctx) => runRealGit(args, ctx.cwd);
+    const api = async (method, path) => {
+      if (method === 'GET' && path.includes('/pulls/')) {
+        return {
+          state: 'open',
+          draft: false,
+          body: BODY,
+          head: { sha: remotePrHead, ref: BRANCH, repo: { full_name: REPO } },
+          base: { ref: 'main', repo: { full_name: REPO } },
+        };
+      }
+      return { ok: true };
+    };
+
+    const res = await runSyncMain(makeSyncDeps({
+      dir: workDir,
+      contractPath,
+      git: realGit,
+      apiRequest: api,
+      runProof: async () => {
+        writeFileSync(join(workDir, 'removed.txt'), 'user untracked data\n');
+        return { ok: false, message: 'boom' };
+      },
+    }));
+
+    expect(res.exitCode).toBe(1);
+    expect(res.data?.status).toBe('PROOF_FAILED');
+    expect(readFileSync(join(workDir, 'removed.txt'), 'utf8')).toBe('user untracked data\n');
+    expect(res.errors.join(' ')).toMatch(/left checkout at/);
+  });
+
+  it('refuses retry reset if a tracked file is edited during retry fetch', async () => {
+    const { runSyncMain } = await import('../src/lib/pr-sync-main.js');
+    const dir = mkdtempSync(join(tmpdir(), 'sync-retry-dirty-'));
+    const remoteDir = join(dir, 'remote.git');
+    const workDir = join(dir, 'work');
+    const otherDir = join(dir, 'other');
+    const runRealGit = (args, cwd) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout;
+    };
+    runRealGit(['init', '--bare', '-b', 'main', remoteDir], dir);
+    runRealGit(['clone', remoteDir, workDir], dir);
+    runRealGit(['config', 'user.name', 'Test'], workDir);
+    runRealGit(['config', 'user.email', 'test@example.com'], workDir);
+    writeFileSync(join(workDir, 'tracked.txt'), 'v1\n');
+    runRealGit(['add', 'tracked.txt'], workDir);
+    runRealGit(['commit', '-m', 'base'], workDir);
+    runRealGit(['push', 'origin', 'main'], workDir);
+    runRealGit(['checkout', '-b', BRANCH], workDir);
+    writeFileSync(join(workDir, 'feature.txt'), 'feat\n');
+    runRealGit(['add', 'feature.txt'], workDir);
+    runRealGit(['commit', '-m', `feat\n\nTicket: ${TICKET}`], workDir);
+    const remotePrHead = runRealGit(['rev-parse', 'HEAD'], workDir).trim();
+    runRealGit(['push', 'origin', BRANCH], workDir);
+
+    runRealGit(['clone', remoteDir, otherDir], dir);
+    runRealGit(['config', 'user.name', 'Other'], otherDir);
+    runRealGit(['config', 'user.email', 'other@example.com'], otherDir);
+    writeFileSync(join(otherDir, 'main1.txt'), 'm1\n');
+    runRealGit(['add', 'main1.txt'], otherDir);
+    runRealGit(['commit', '-m', 'main1'], otherDir);
+    runRealGit(['push', 'origin', 'main'], otherDir);
+
+    const contractPath = writeTestContract(dir);
+    let mainFetchCount = 0;
+    const git = async (args, ctx) => {
+      if (args[0] === 'fetch' && args.at(-1) === 'main') {
+        mainFetchCount++;
+        if (mainFetchCount === 3) {
+          writeFileSync(join(workDir, 'tracked.txt'), 'user edit during retry fetch\n');
+        }
+      }
+      return runRealGit(args, ctx.cwd);
+    };
+    const api = async (method, path) => {
+      if (method === 'GET' && path.includes('/pulls/')) {
+        return {
+          state: 'open',
+          draft: false,
+          body: BODY,
+          head: { sha: remotePrHead, ref: BRANCH, repo: { full_name: REPO } },
+          base: { ref: 'main', repo: { full_name: REPO } },
+        };
+      }
+      return { ok: true };
+    };
+
+    const res = await runSyncMain({
+      ...makeSyncDeps({
+        dir: workDir,
+        contractPath,
+        git,
+        apiRequest: api,
+        runProof: async () => {
+          if (mainFetchCount === 1) {
+            writeFileSync(join(otherDir, 'main2.txt'), 'm2\n');
+            runRealGit(['add', 'main2.txt'], otherDir);
+            runRealGit(['commit', '-m', 'main2'], otherDir);
+            runRealGit(['push', 'origin', 'main'], otherDir);
+          }
+          return { ok: true, path: null };
+        },
+      }),
+      options: { number: 901, contract: contractPath, base: 'main', lease: '', maxRetries: 1, dryRun: true },
+    });
+
+    expect(res.exitCode).toBe(1);
+    expect(res.data?.status).toBe('DIRTY_WORKTREE');
+    expect(readFileSync(join(workDir, 'tracked.txt'), 'utf8')).toBe('user edit during retry fetch\n');
+  });
+
+  it('restores command merge when pre-push fetch throws so next run succeeds', async () => {
+    const { runSyncMain } = await import('../src/lib/pr-sync-main.js');
+    const dir = mkdtempSync(join(tmpdir(), 'sync-fetch-throw-'));
+    const remoteDir = join(dir, 'remote.git');
+    const workDir = join(dir, 'work');
+    const runRealGit = (args, cwd) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout;
+    };
+    runRealGit(['init', '--bare', '-b', 'main', remoteDir], dir);
+    runRealGit(['clone', remoteDir, workDir], dir);
+    runRealGit(['config', 'user.name', 'Test'], workDir);
+    runRealGit(['config', 'user.email', 'test@example.com'], workDir);
+    writeFileSync(join(workDir, 'README.md'), 'base\n');
+    runRealGit(['add', 'README.md'], workDir);
+    runRealGit(['commit', '-m', 'base'], workDir);
+    runRealGit(['push', 'origin', 'main'], workDir);
+    runRealGit(['checkout', '-b', BRANCH], workDir);
+    writeFileSync(join(workDir, 'feature.txt'), 'feat\n');
+    runRealGit(['add', 'feature.txt'], workDir);
+    runRealGit(['commit', '-m', `feat\n\nTicket: ${TICKET}`], workDir);
+    const remotePrHead = runRealGit(['rev-parse', 'HEAD'], workDir).trim();
+    runRealGit(['push', 'origin', BRANCH], workDir);
+    runRealGit(['checkout', 'main'], workDir);
+    writeFileSync(join(workDir, 'README.md'), 'base2\n');
+    runRealGit(['add', 'README.md'], workDir);
+    runRealGit(['commit', '-m', 'base2'], workDir);
+    runRealGit(['push', 'origin', 'main'], workDir);
+    runRealGit(['checkout', BRANCH], workDir);
+
+    const contractPath = writeTestContract(dir);
+    let mainFetchCount = 0;
+    const git = async (args, ctx) => {
+      if (args[0] === 'fetch' && args.at(-1) === 'main') {
+        mainFetchCount++;
+        if (mainFetchCount === 2) throw new Error('transient network failure');
+      }
+      return runRealGit(args, ctx.cwd);
+    };
+    const api = async (method, path) => {
+      if (method === 'GET' && path.includes('/pulls/')) {
+        return {
+          state: 'open',
+          draft: false,
+          body: BODY,
+          head: { sha: remotePrHead, ref: BRANCH, repo: { full_name: REPO } },
+          base: { ref: 'main', repo: { full_name: REPO } },
+        };
+      }
+      return { ok: true };
+    };
+
+    await expect(runSyncMain({
+      ...makeSyncDeps({
+        dir: workDir,
+        contractPath,
+        git,
+        apiRequest: api,
+        runProof: async () => ({ ok: true, path: null }),
+      }),
+      options: { number: 901, contract: contractPath, base: 'main', lease: '', maxRetries: 1, dryRun: true },
+    })).rejects.toThrow(/transient network failure/);
+
+    expect(runRealGit(['rev-parse', 'HEAD'], workDir).trim()).toBe(remotePrHead);
+
+    const second = await runSyncMain({
+      ...makeSyncDeps({
+        dir: workDir,
+        contractPath,
+        git: async (args, ctx) => runRealGit(args, ctx.cwd),
+        apiRequest: api,
+        runProof: async () => ({ ok: true, path: null }),
+      }),
+      options: { number: 901, contract: contractPath, base: 'main', lease: '', maxRetries: 1, dryRun: true },
+    });
+    expect(second.exitCode).toBe(0);
+    expect(second.data?.status).toBe('DRY_RUN');
+  });
 });

@@ -41,7 +41,7 @@ export async function checkUpToDateWithBase(api, repo, pr, pull, head) {
   }
   let cmp;
   try {
-    cmp = await api(`/repos/${repo}/compare/${baseRef}...${head}`);
+    cmp = await api(`/repos/${repo}/compare/${encodeURIComponent(baseRef)}...${head}`);
   } catch {
     throw new Error(`cannot verify ${repo}#${pr} is up to date with ${baseRef}; run sdlc pr sync-main ${pr} --contract <path> first`);
   }

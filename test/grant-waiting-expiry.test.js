@@ -189,6 +189,7 @@ describe('REQ-GVE-1: expiry lifecycle and merge-time guard', () => {
       if (joined.includes('rules/branches/main')) return { code: 0, stdout: '[]', stderr: '' };
       if (joined.includes('rule-suites')) return { code: 0, stdout: '[]', stderr: '' };
       if (joined.includes('commits?sha=main')) return { code: 0, stdout: '[]', stderr: '' };
+      if (joined.includes('/compare/')) return { code: 0, stdout: JSON.stringify({ status: 'ahead', behind_by: 0 }), stderr: '' };
       if (args[0] === 'pr' && args[1] === 'merge') return { code: 0, stdout: '', stderr: '' };
       return { code: 0, stdout: '[]', stderr: '' };
     };

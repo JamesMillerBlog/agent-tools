@@ -674,6 +674,7 @@ describe('REQ-GPOLL-6: merge-pr.mjs compatibility with in_progress native pollin
       const joined = args.join(' ');
       if (args[1] === 'graphql') return { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: prObj } } }), stderr: '' };
       if (joined.includes('/check-runs?')) return { code: 0, stdout: JSON.stringify({ check_runs: [nativePollingRun] }), stderr: '' };
+      if (joined.includes('/compare/')) return { code: 0, stdout: JSON.stringify({ status: 'ahead', behind_by: 0 }), stderr: '' };
       return { code: 0, stdout: '[]', stderr: '' };
     };
     const code = await mergePr.main([REPO, '7', '--timeout', '300', '--interval', '10'], {

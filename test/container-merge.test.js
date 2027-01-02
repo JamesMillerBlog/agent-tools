@@ -193,6 +193,9 @@ function makeFakeFetch({
         { filename: "src/lib/b.js", status: "modified", sha: "2".repeat(40) },
       ]);
     }
+    if (url.includes("/compare/")) {
+      return ok({ status: "ahead", behind_by: 0 });
+    }
     if (url.includes("/issues/183/comments")) {
       return ok(comments);
     }
@@ -667,5 +670,47 @@ describe("REQ-MRG-7: prepared patch and safe switch-on script for JAM-429", () =
 
     // Must apply from captured patchBytes (stdin), not re-reading the file path
     expect(swSrc).toMatch(/input:\s*patchBytes/);
+  });
+
+  it("allows safely encoded slash-containing base refs in compare endpoints while rejecting traversal", async () => {
+    const { isAllowedReadEndpoint } = await import("../src/lib/container-merge.js");
+    const { checkBranchUpToDate } = await import("../bin/merge-pr.mjs");
+
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/main...${H1}`)).toBe(true);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2Fv1...${H1}`)).toBe(true);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2Fv1.2%2Fpatch...${H1}`)).toBe(true);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2Fv1%2Bhotfix...${H1}`)).toBe(true);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2F%23v1...${H1}`)).toBe(true);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release.%2Fv1...${H1}`)).toBe(true);
+
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release/v1...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2F..%2Fv1...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/..%2Fv1...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/%2e%2e%2Fv1...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/a%2F%2Fb...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/%2Fb...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/a%2F...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/a..b...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%ZZ...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%20v1...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%5Cv1...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2F.hidden...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2Fv1.lock...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release.lock%2Fv1...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2Fv1....${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%40%7B0%7D...${H1}`)).toBe(false);
+
+    const seen = [];
+    const res = await checkBranchUpToDate({
+      gh: async (args) => {
+        seen.push(args);
+        return { code: 0, stdout: JSON.stringify({ status: "ahead", behind_by: 0 }), stderr: "" };
+      },
+      repo: REPO,
+      pr: { number: 210, baseRefName: "release/v1", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" },
+      head: H1,
+    });
+    expect(res).toEqual({ ok: true });
+    expect(seen).toEqual([["api", `repos/${REPO}/compare/release%2Fv1...${H1}`]]);
   });
 });

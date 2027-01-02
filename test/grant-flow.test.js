@@ -212,6 +212,7 @@ function fakeApi({ db, credential = auth.credential } = {}) {
   return async (path, accept) => {
     const pr = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(path);
     if (pr) { const p = db[`${pr[1]}#${pr[2]}`]; if (!p) throw new Error('HTTP 404'); return p; }
+    if (/^\/repos\/[^/]+\/[^/]+\/compare\/.+/.test(path)) return { status: 'ahead', behind_by: 0 };
     if (/\/contents\/rules\/grant-credential\.json\?ref=main$/.test(path)) { expect(accept).toContain('raw'); return JSON.stringify(credential); }
     throw new Error(`unexpected path ${path}`);
   };
@@ -473,5 +474,20 @@ describe('grant-post', () => {
       const r = spawnSync(process.execPath, ['bin/lib/grant-post-remote.mjs'], { input, encoding: 'utf8', cwd: new URL('..', import.meta.url).pathname });
       expect(r.status).toBe(2);
     }
+  });
+  it('encodes base ref containing # or / when building compare URL in checkUpToDateWithBase', async () => {
+    const { checkUpToDateWithBase } = await import('../bin/grant-request.mjs');
+    const seen = [];
+    await checkUpToDateWithBase(
+      async (path) => {
+        seen.push(path);
+        return { status: 'ahead', behind_by: 0 };
+      },
+      TOOLS,
+      210,
+      { base: { ref: 'release/#v1' }, mergeable_state: 'clean' },
+      sha('a'),
+    );
+    expect(seen).toEqual([`/repos/${TOOLS}/compare/release%2F%23v1...${sha('a')}`]);
   });
 });

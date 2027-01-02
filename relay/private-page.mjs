@@ -1,3 +1,9 @@
+import {
+  SHORT_LINK_ID_RE,
+  buildShortLinkUrl,
+  hashCanonicalPayload,
+} from "../src/lib/short-link.js";
+
 // Private-host transport only. Grant verification and the legacy handler stay unchanged.
 export const PRIVATE_HOSTNAME = "grant.jamesmiller.blog";
 export const PRIVATE_ORIGIN = `https://${PRIVATE_HOSTNAME}`;
@@ -194,6 +200,106 @@ async function publicGithub(request, url, fetchFn, now, githubToken) {
   return response(JSON.stringify(projected));
 }
 
+const SHORT_LINK_CREATE_PATH = "/api/short-link/create";
+const SHORT_LINK_PREFIX = "/api/short-link/";
+const SHORT_LINK_TTL_SECONDS = 86400;
+export const SHORT_LINK_MAX_PAYLOAD_BYTES = 128 * 1024;
+// Allow worst-case 6x JSON escaping expansion plus JSON wrapper overhead on the raw POST body
+// while keeping the decoded UTF-8 payload byte limit unchanged.
+export const SHORT_LINK_MAX_RAW_BODY_BYTES =
+  6 * SHORT_LINK_MAX_PAYLOAD_BYTES + 1024;
+
+function randomShortLinkId() {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function readBoundedText(request, maxBytes) {
+  const declared = Number(request.headers.get("Content-Length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await request.body?.cancel();
+    return null;
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const chunks = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const joined = new Uint8Array(bytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      joined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(joined);
+  } catch {
+    return undefined;
+  }
+}
+
+async function handleShortLinkCreate(request, env) {
+  if (request.method !== "POST")
+    return response('{"error":"method_not_allowed"}', 405);
+  if (!env?.SHORT_LINKS)
+    return response('{"error":"short_links_unavailable"}', 503);
+  const rawBody = await readBoundedText(request, SHORT_LINK_MAX_RAW_BODY_BYTES);
+  if (rawBody === null) return response('{"error":"payload_too_large"}', 413);
+  if (rawBody === undefined) return response('{"error":"invalid_body"}', 400);
+  let parsed;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return response('{"error":"invalid_json"}', 400);
+  }
+  const mode = parsed?.mode;
+  const payload = parsed?.payload;
+  if (
+    (mode !== "single" && mode !== "batch") ||
+    typeof payload !== "string" ||
+    payload.length === 0
+  ) {
+    return response('{"error":"invalid_short_link_request"}', 400);
+  }
+  const payloadBytes = new TextEncoder().encode(payload).byteLength;
+  if (payloadBytes > SHORT_LINK_MAX_PAYLOAD_BYTES) {
+    return response('{"error":"payload_too_large"}', 413);
+  }
+  const hash = await hashCanonicalPayload(payload);
+  const id = randomShortLinkId();
+  await env.SHORT_LINKS.put(`short:${id}`, payload, {
+    expirationTtl: SHORT_LINK_TTL_SECONDS,
+  });
+  const url = buildShortLinkUrl({ origin: PRIVATE_ORIGIN, mode, id, hash });
+  return response(JSON.stringify({ id, hash, url }), 200);
+}
+
+async function handleShortLinkGet(request, url, env) {
+  if (request.method !== "GET")
+    return response('{"error":"method_not_allowed"}', 405);
+  if (!env?.SHORT_LINKS)
+    return response('{"error":"short_links_unavailable"}', 503);
+  const id = url.pathname.slice(SHORT_LINK_PREFIX.length);
+  if (!SHORT_LINK_ID_RE.test(id))
+    return response('{"error":"not_found"}', 404);
+  const payload = await env.SHORT_LINKS.get(`short:${id}`);
+  if (payload === null || payload === undefined)
+    return response('{"error":"not_found"}', 404);
+  return response(payload, 200);
+}
+
 export async function serveRequest(request, env, deps = {}) {
   try {
     const url = new URL(request.url);
@@ -207,6 +313,10 @@ export async function serveRequest(request, env, deps = {}) {
         ...env,
         ALLOWED_ORIGIN: PRIVATE_ORIGIN,
       });
+    } else if (url.pathname === SHORT_LINK_CREATE_PATH) {
+      result = await handleShortLinkCreate(request, env);
+    } else if (url.pathname.startsWith(SHORT_LINK_PREFIX)) {
+      result = await handleShortLinkGet(request, url, env);
     } else if (url.pathname.startsWith(API_PREFIX + "/")) {
       result = await publicGithub(
         request,

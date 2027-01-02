@@ -20,6 +20,9 @@ import {
   metadataFailureText,
 } from "../lib/contract-authority.js";
 import { ALLOWED_REPOS } from "../lib/grant.js";
+import { SHORT_LINK_ID_RE, hashCanonicalPayload } from "../lib/short-link.js";
+const APPROVAL_ORIGIN = "https://grant.jamesmiller.blog";
+const SHORT_LINK_TIMEOUT_MS = 10_000;
 export const MAX_BATCH_FRAGMENT_LENGTH = 160000;
 // Relay POST /grant rejects bodies > 16384 bytes (HTTP 413, relay/worker.js MAX_BODY_BYTES),
 // and parseContractBatchGrant / parseContractGrant reject lines > MAX_CONTRACT_GRANT_LINE_BYTES.
@@ -31,12 +34,144 @@ export const MAX_BATCH_FRAGMENT_LENGTH = 160000;
 export const MAX_BATCH_GRANT_BODY_BYTES = MAX_CONTRACT_GRANT_LINE_BYTES;
 const ESTIMATED_ASSERTION_OVERHEAD_BYTES = 1024;
 const exec = promisify(execFile);
-/** Child processes never inherit SDLC_GH_TOKEN: it is only for our own
- * GitHub metadata calls via fetch, never for git, browsers or other tools. */
+/** Child processes never inherit SDLC_GH_TOKEN or Cloudflare Access service-token
+ * credentials: they are only for our own fetch calls, never for git, browsers or other tools. */
 function scrubEnv(env = process.env) {
   const childEnv = { ...env };
   delete childEnv.SDLC_GH_TOKEN;
+  delete childEnv.SDLC_ACCESS_CLIENT_ID;
+  delete childEnv.SDLC_ACCESS_CLIENT_SECRET;
   return childEnv;
+}
+
+export async function createShortLink({
+  mode,
+  payload,
+  relayUrl,
+  env = {},
+  fetchFn = globalThis.fetch,
+  allowFallbackFragment = false,
+}) {
+  let parsedRelayUrl;
+  try {
+    parsedRelayUrl = new URL(String(relayUrl ?? ""));
+  } catch {
+    parsedRelayUrl = null;
+  }
+  if (!parsedRelayUrl || parsedRelayUrl.protocol !== "https:") {
+    if (allowFallbackFragment) return null;
+    throw new Error(
+      "SDLC_RELAY_URL must use https: before sending Access credentials (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+    );
+  }
+  const clientId =
+    typeof env?.SDLC_ACCESS_CLIENT_ID === "string"
+      ? env.SDLC_ACCESS_CLIENT_ID.trim()
+      : "";
+  const clientSecret =
+    typeof env?.SDLC_ACCESS_CLIENT_SECRET === "string"
+      ? env.SDLC_ACCESS_CLIENT_SECRET.trim()
+      : "";
+  if (!clientId || !clientSecret) {
+    if (allowFallbackFragment) return null;
+    throw new Error(
+      "SDLC_ACCESS_CLIENT_ID and SDLC_ACCESS_CLIENT_SECRET are required for short-link creation when SDLC_RELAY_URL is set (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+    );
+  }
+  const baseUrl = parsedRelayUrl.href.replace(/\/+$/, "");
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error("Relay short-link request timed out");
+      controller.abort(err);
+      reject(err);
+    }, SHORT_LINK_TIMEOUT_MS);
+  });
+  let res;
+  let data;
+  try {
+    try {
+      res = await Promise.race([
+        fetchFn(`${baseUrl}/api/short-link/create`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "CF-Access-Client-Id": clientId,
+            "CF-Access-Client-Secret": clientSecret,
+          },
+          body: JSON.stringify({ mode, payload }),
+          redirect: "manual",
+          signal: controller.signal,
+        }),
+        deadline,
+      ]);
+    } catch {
+      if (allowFallbackFragment) return null;
+      throw new Error(
+        controller.signal.aborted
+          ? "Relay short-link request timed out (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)"
+          : "Relay short-link request failed (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+      );
+    }
+    if (!res || (res.status >= 300 && res.status < 400)) {
+      if (allowFallbackFragment) return null;
+      throw new Error(
+        "Relay refused short-link request with a redirect/Access challenge (check service token or pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+      );
+    }
+    if (!res.ok) {
+      if (allowFallbackFragment) return null;
+      throw new Error(
+        `Relay short-link creation failed with HTTP ${res.status} (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)`,
+      );
+    }
+    try {
+      data = await Promise.race([res.json(), deadline]);
+    } catch {
+      if (allowFallbackFragment) return null;
+      throw new Error(
+        controller.signal.aborted
+          ? "Relay short-link request timed out (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)"
+          : "Relay short-link response was not valid JSON (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  if (typeof data?.url !== "string" || !data.url) {
+    if (allowFallbackFragment) return null;
+    throw new Error(
+      "Relay short-link response omitted url (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+    );
+  }
+  const expectedKind = mode === "batch" ? "contract-batch" : "contract";
+  let returnedUrl;
+  try {
+    returnedUrl = new URL(data.url);
+  } catch {
+    returnedUrl = null;
+  }
+  const expectedHash = await hashCanonicalPayload(payload);
+  const validReturnedUrl =
+    returnedUrl !== null &&
+    returnedUrl.origin === APPROVAL_ORIGIN &&
+    returnedUrl.pathname === "/" &&
+    returnedUrl.hash === "" &&
+    returnedUrl.searchParams.size === 3 &&
+    returnedUrl.searchParams.getAll("kind").length === 1 &&
+    returnedUrl.searchParams.getAll("id").length === 1 &&
+    returnedUrl.searchParams.getAll("h").length === 1 &&
+    returnedUrl.searchParams.get("kind") === expectedKind &&
+    SHORT_LINK_ID_RE.test(returnedUrl.searchParams.get("id") ?? "") &&
+    returnedUrl.searchParams.get("h") === expectedHash;
+  if (!validReturnedUrl) {
+    if (allowFallbackFragment) return null;
+    throw new Error(
+      "Relay short-link response url did not match the submitted payload (pass --allow-fallback-fragment or unset SDLC_RELAY_URL to use #fragment)",
+    );
+  }
+  return data.url;
 }
 async function input(path) {
   if (path !== "-") {
@@ -301,10 +436,15 @@ async function runBatch(rest, context, dependencies) {
   let manifestPath;
   let scopeOpt = null;
   let noOpen = false;
+  let allowFallbackFragment = false;
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
     if (flag === "--no-open") {
       noOpen = true;
+      continue;
+    }
+    if (flag === "--allow-fallback-fragment") {
+      allowFallbackFragment = true;
       continue;
     }
     const value = rest[++i];
@@ -414,7 +554,29 @@ async function runBatch(rest, context, dependencies) {
         };
     const nowMs = dependencies.now ? dependencies.now() : Date.now();
     const exp = new Date(nowMs + 23 * 3600000).toISOString();
-    const batches = buildBatchApprovalUrls(items, { scope, exp });
+    const builtBatches = buildBatchApprovalUrls(items, { scope, exp });
+    const relayUrl = context.env?.SDLC_RELAY_URL;
+    const batches = [];
+    for (const batch of builtBatches) {
+      let url = batch.url;
+      if (relayUrl) {
+        const shortUrl = await createShortLink({
+          mode: "batch",
+          payload: JSON.stringify({
+            kind: "contract-batch",
+            scope: batch.scope,
+            exp,
+            entries: batch.entries,
+          }),
+          relayUrl,
+          env: context.env,
+          fetchFn: dependencies.fetch || globalThis.fetch,
+          allowFallbackFragment,
+        });
+        if (shortUrl) url = shortUrl;
+      }
+      batches.push({ ...batch, url });
+    }
     const approvalUrls = batches.map((b) => b.url);
     if (!context.json) {
       context.stdout?.(
@@ -447,19 +609,22 @@ export async function run(args, context, dependencies = {}) {
   }
   const [ticket, ...rest] = args;
   const values = {};
-  if (!TICKET.test(ticket ?? "") || rest.length % 2)
+  let allowFallbackFragment = false;
+  if (!TICKET.test(ticket ?? ""))
     return failure(
-      "Usage: sdlc prework <ticket> [--repo owner/repo] [--file path|-]",
+      "Usage: sdlc prework <ticket> [--repo owner/repo] [--file path|-] [--allow-fallback-fragment]",
       2,
     );
-  for (let i = 0; i < rest.length; i += 2) {
-    if (
-      !["--repo", "--file"].includes(rest[i]) ||
-      values[rest[i]] ||
-      !rest[i + 1]
-    )
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i];
+    if (flag === "--allow-fallback-fragment") {
+      allowFallbackFragment = true;
+      continue;
+    }
+    const value = rest[++i];
+    if (!["--repo", "--file"].includes(flag) || values[flag] || !value)
       return failure("Invalid prework options", 2);
-    values[rest[i]] = rest[i + 1];
+    values[flag] = value;
   }
   try {
     let repo = values["--repo"];
@@ -514,7 +679,19 @@ export async function run(args, context, dependencies = {}) {
       contract,
       exp: new Date(Date.now() + 23 * 3600000).toISOString(),
     };
-    const url = `https://grant.jamesmiller.blog/?kind=contract#${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+    const fallbackUrl = `https://grant.jamesmiller.blog/?kind=contract#${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+    let url = fallbackUrl;
+    if (context.env?.SDLC_RELAY_URL) {
+      const shortUrl = await createShortLink({
+        mode: "single",
+        payload: JSON.stringify(payload),
+        relayUrl: context.env.SDLC_RELAY_URL,
+        env: context.env,
+        fetchFn: dependencies.fetch || globalThis.fetch,
+        allowFallbackFragment,
+      });
+      if (shortUrl) url = shortUrl;
+    }
     context.stdout?.(
       `Contract SHA-256: ${hash}\n${summary}\nApproval requested: ${url}\n`,
     );

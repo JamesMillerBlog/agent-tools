@@ -1,9 +1,11 @@
 // @ts-check
 import { failure, success } from '../lib/json.js'
 import {
+  CORE_ROLES,
   SdlcConfigError,
   configPath,
   loadSdlcConfig,
+  resolveRoleConfig,
 } from '../lib/sdlc-config.js'
 
 /**
@@ -12,7 +14,7 @@ import {
  * (such as app_id, installation_id, allowed_repos) are never printed.
  * @param {Awaited<ReturnType<typeof loadSdlcConfig>>} loaded
  */
-function formatShow(loaded) {
+function formatShow(loaded, roles) {
   const { path, state, config, sources, warnings } = loaded
   const lines = [
     `path: ${path} (${state})`,
@@ -31,6 +33,11 @@ function formatShow(loaded) {
     `  workers.agent: ${config.container.workers.agent} (${sources['container.workers.agent']})`,
     `  workers.model: ${config.container.workers.model} (${sources['container.workers.model']})`,
     `  workers.effort: ${config.container.workers.effort} (${sources['container.workers.effort']})`,
+    'roles:',
+    ...CORE_ROLES.map((r) => {
+      const entry = roles[r]
+      return `  ${r}: ${entry.harness} ${entry.model} --effort ${entry.effort} (${entry.source})`
+    }),
   ]
   for (const warning of warnings) {
     lines.push(`warning: ${warning}`)
@@ -44,8 +51,38 @@ function formatShow(loaded) {
  */
 export async function run(args, context) {
   const subcommand = args[0]
-  if (!subcommand || !['show', 'validate', 'path'].includes(subcommand)) {
-    return failure('Usage: sdlc config <show|validate|path>', 2)
+  if (!subcommand || !['show', 'validate', 'path', 'role'].includes(subcommand)) {
+    return failure('Usage: sdlc config <show|validate|path|role>', 2)
+  }
+  if (subcommand === 'role') {
+    if (args.length !== 2) {
+      return failure('Usage: sdlc config role <planner|builder|reviewer>', 2)
+    }
+    const role = args[1]
+    if (!CORE_ROLES.includes(role)) {
+      return failure(
+        `Invalid role "${role}" (expected one of: ${CORE_ROLES.join(', ')})`,
+        2,
+      )
+    }
+    const path = configPath(context.env)
+    let loaded
+    try {
+      loaded = await loadSdlcConfig({ path, env: context.env })
+      const resolved = resolveRoleConfig(loaded.config, role)
+      if (!context.json) {
+        context.stdout(
+          `${resolved.role}: ${resolved.harness} ${resolved.model} --effort ${resolved.effort} (${resolved.source})\n`,
+        )
+      }
+      return success(resolved)
+    } catch (error) {
+      const message =
+        error instanceof SdlcConfigError
+          ? error.message
+          : 'SDLC config validation failed'
+      return failure(message, 1)
+    }
   }
   if (args.length !== 1) {
     return failure(`sdlc config ${subcommand} takes no additional arguments`, 2)
@@ -70,14 +107,27 @@ export async function run(args, context) {
   }
 
   if (subcommand === 'show') {
+    let roles
+    try {
+      roles = Object.fromEntries(
+        CORE_ROLES.map((r) => [r, resolveRoleConfig(loaded.config, r)]),
+      )
+    } catch (error) {
+      const message =
+        error instanceof SdlcConfigError
+          ? error.message
+          : 'SDLC config validation failed'
+      return failure(message, 1)
+    }
     const data = {
       path: loaded.path,
       state: loaded.state,
       config: loaded.config,
+      roles,
       sources: loaded.sources,
       warnings: loaded.warnings,
     }
-    if (!context.json) context.stdout(formatShow(loaded))
+    if (!context.json) context.stdout(formatShow(loaded, roles))
     return success(data)
   }
 

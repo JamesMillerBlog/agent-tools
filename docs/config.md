@@ -132,3 +132,57 @@ update `host.unavailable`, e.g.:
 release as a deprecated input. They are read **only when the config file is
 absent** and emit a deprecation warning. When `config.json` exists, the
 deprecated state file is ignored with a warning.
+
+## Role Config (`roles`) and Contained Role Launcher (`bin/role-launch.mjs`)
+
+Core roles (`planner`, `builder`, `reviewer`) resolve `{ harness, model, effort }`
+from the `roles` section of `config.json` over built-in defaults (subject to
+the medium effort cap and forbidden-model rules):
+
+| Role | Default harness | Default model | Default effort |
+| --- | --- | --- | --- |
+| `planner` | `antigravity` | `gemini-neon` | `medium` |
+| `builder` | `antigravity` | `gemini-helium` | `medium` |
+| `reviewer` | `pi` | `opencode/glm-5.3` | `medium` |
+
+Inspect effective role placements with:
+
+```sh
+sdlc config show
+sdlc config role planner
+sdlc config role builder --json
+sdlc config role reviewer
+```
+
+Launch any role inside an ephemeral workspace container with the single
+config-driven launcher:
+
+```sh
+node bin/role-launch.mjs --role planner --ticket JAM-468 --repo JamesMillerBlog/agent-tools --spec-file spec.md --out-dir ./handoff/OUT
+node bin/role-launch.mjs --role builder --ticket JAM-468 --repo JamesMillerBlog/agent-tools --spec-file spec.md --out-dir ./handoff/OUT --print-argv
+```
+
+- **No caller overrides:** `--model`, `--harness`, and `--effort` flags are
+  refused with exit `2`. Switching harnesses or models is a `config.json` edit
+  only.
+- **Shell-free `--print-argv`:** prints the exact JSON argv array passed to
+  `bin/workspace-agent.mjs` without shell interpolation.
+- **Max-4 concurrent slot cap:** `bin/role-launch.mjs` checks active
+  containers labelled `dev.sdlc.recipe=mac-docker` and
+  `dev.sdlc.kind=workspace`, and refuses overflow with exit `75`.
+  `--max-slots` cannot exceed `4` (exit `2`).
+- **Role-scoped `agy` headless permissions:**
+  - `planner` and `reviewer` may read `/work` and write **only** to
+    `/work/<repoName>/OUT`; repo source paths, `.git`, `/run/sdlc`, and mutating
+    commands are denied.
+  - `builder` may edit `/work/<repoName>` uncommitted; test runners (run by the
+    host verifier), `git add/commit/push/reset/checkout/clean/stash`, `gh`,
+    `curl`, `wget`, `.git`, and `/run/sdlc` are denied.
+- **Safe `OUT/` copy-back:** when `--out-dir` is set, plain regular files are
+  extracted from container `/work/<repoName>/OUT` after the harness exits and
+  before `recipe destroy` in `finally`. Symlinks, special files, `..` traversal,
+  absolute paths, `.git` entries, and missing `OUT/DONE` are rejected. SHA-256
+  digests for every `OUT/test/*` file are printed on stdout.
+- **Headless `agy` specs:** write specs instructing one command per
+  `run_command` call (no compound shell chains) so prefix-matched headless
+  permissions work reliably.

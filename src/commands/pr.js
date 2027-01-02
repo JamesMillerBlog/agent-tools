@@ -41,6 +41,11 @@ import {
   commitTrailerBlock,
   resolveTrustedTicket,
 } from "../lib/contract-binding.js";
+import {
+  DEFAULT_MAX_RETRIES,
+  MAX_RETRIES_CAP,
+  runSyncMain,
+} from "../lib/pr-sync-main.js";
 
 export const GATE5_EXIT_CODE = 25;
 
@@ -272,9 +277,9 @@ async function git(args, ctx) {
 /** @param {string[]} args */
 function parse(args) {
   const [action, ...rest] = args;
-  if (!["open", "shepherd", "attest", "threads", "reply", "resolve"].includes(action))
+  if (!["open", "shepherd", "attest", "threads", "reply", "resolve", "sync-main"].includes(action))
     throw new UsageError(
-      "Usage: sdlc pr threads <number> | sdlc pr reply <number> --thread <threadId|commentId> --body-file <path> | sdlc pr resolve <number> --thread <threadId> | sdlc pr attest <number> | sdlc pr open --ticket JAM-123 --reqs REQ-... (--summary text --verification text --risks text | --body-file file) [--proof file ...] [--base branch] [--title text] [--lease expected-head-sha] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]",
+      "Usage: sdlc pr threads <number> | sdlc pr reply <number> --thread <threadId|commentId> --body-file <path> | sdlc pr resolve <number> --thread <threadId> | sdlc pr attest <number> | sdlc pr sync-main <number> --contract <path> [--base branch] [--lease expected-head-sha] [--max-retries 0..3] [--dry-run] | sdlc pr open --ticket JAM-123 --reqs REQ-... (--summary text --verification text --risks text | --body-file file) [--proof file ...] [--base branch] [--title text] [--lease expected-head-sha] [--wait] | sdlc pr shepherd <number> [--timeout seconds] [--interval seconds]",
     );
   const options = {
     action,
@@ -290,6 +295,9 @@ function parse(args) {
     bodyFile: "",
     thread: "",
     lease: "",
+    contract: "",
+    maxRetries: DEFAULT_MAX_RETRIES,
+    dryRun: false,
     wait: false,
     timeout: 600,
     interval: 10,
@@ -311,6 +319,11 @@ function parse(args) {
       seen.add(flag);
       continue;
     }
+    if (flag === "--dry-run" && action === "sync-main" && !seen.has(flag)) {
+      options.dryRun = true;
+      seen.add(flag);
+      continue;
+    }
     const allowed =
       action === "open"
         ? [
@@ -327,13 +340,15 @@ function parse(args) {
             "--timeout",
             "--interval",
           ]
-        : action === "reply"
-          ? ["--thread", "--body-file"]
-          : action === "resolve"
-            ? ["--thread"]
-            : action === "shepherd"
-              ? ["--timeout", "--interval"]
-              : [];
+        : action === "sync-main"
+          ? ["--contract", "--base", "--lease", "--max-retries"]
+          : action === "reply"
+            ? ["--thread", "--body-file"]
+            : action === "resolve"
+              ? ["--thread"]
+              : action === "shepherd"
+                ? ["--timeout", "--interval"]
+                : [];
     if (
       !allowed.includes(flag) ||
       (seen.has(flag) && !["--proof", "--reqs"].includes(flag))
@@ -360,6 +375,15 @@ function parse(args) {
     else if (flag === "--risks") options.risks = value;
     else if (flag === "--body-file") options.bodyFile = value;
     else if (flag === "--thread") options.thread = value;
+    else if (flag === "--contract") options.contract = value;
+    else if (flag === "--max-retries") {
+      if (!/^\d+$/.test(value))
+        throw new UsageError(`--max-retries must be an integer between 0 and ${MAX_RETRIES_CAP}`);
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < 0 || n > MAX_RETRIES_CAP)
+        throw new UsageError(`--max-retries must be an integer between 0 and ${MAX_RETRIES_CAP}`);
+      options.maxRetries = n;
+    }
     else if (flag === "--lease") {
       if (!/^[a-f0-9]{40}$/.test(value))
         throw new UsageError(
@@ -394,6 +418,9 @@ function parse(args) {
       : /^(?:PRRT_[A-Za-z0-9_-]+|PRRC_[A-Za-z0-9_-]+|[1-9]\d*)$/.test(options.thread);
     if (!valid || options.thread.length > 256 || (action === "reply" && !options.bodyFile))
       throw new UsageError("reply requires --thread threadId|commentId and --body-file; resolve requires --thread threadId");
+  }
+  if (action === "sync-main" && !options.contract) {
+    throw new UsageError("sync-main requires --contract <path>");
   }
   return options;
 }
@@ -916,17 +943,36 @@ export async function run(args, ctx, dependencies = {}) {
     const sections =
       options.action === "open" ? await resolveSections(options, ctx) : {};
     const isReviewAction = ["threads", "reply", "resolve"].includes(options.action);
+    const isAppOnlyAction = isReviewAction || options.action === "sync-main";
     const replyBody = options.action === "reply" ? await resolveReplyBody(options.bodyFile, ctx) : "";
     const runGit = dependencies.git ?? git;
     const repo = repository(await runGit(["remote", "get-url", "origin"], ctx));
     if (isReviewAction && !ALLOWED_REPOS.includes(repo.repo))
       throw new UsageError("Review thread commands are limited to JamesMillerBlog/agent-tools and JamesMillerBlog/blog");
     const api = createGitHub({
-      token: isReviewAction ? await readAppToken(dependencies.readTokenFile) : await readToken(ctx.env, dependencies.readTokenFile),
+      token: isAppOnlyAction ? await readAppToken(dependencies.readTokenFile) : await readToken(ctx.env, dependencies.readTokenFile),
       fetchImpl: dependencies.fetchImpl,
     });
     if (isReviewAction) return await reviewAction(api, repo, options, replyBody, ctx, dependencies.privacy ?? privacyScan);
     const readAttest = dependencies.readAttestFile ?? readFile;
+    if (options.action === "sync-main") {
+      return await runSyncMain({
+        api,
+        repo,
+        options,
+        ctx,
+        runGit,
+        readAttest,
+        privacy: dependencies.privacy ?? privacyScan,
+        renderBody,
+        uploadProofs,
+        validateTicketConventions,
+        attestationBlock,
+        buildAttestation: dependencies.buildAttestation,
+        runProof: dependencies.runProof,
+        now: dependencies.now,
+      });
+    }
     if (options.action === "attest") {
       // Sign only a head this container itself holds and that is the PR's current head.
       const pr = await api.request(

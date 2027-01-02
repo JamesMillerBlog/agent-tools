@@ -95,6 +95,7 @@ describe('REQ-GVM-1: merge-pr exits 1 immediately while grant-valid is pending',
         };
       }
       if (joined.includes('rules/branches/main')) return { code: 0, stdout: '[]', stderr: '' };
+      if (joined.includes('/compare/')) return { code: 0, stdout: JSON.stringify({ status: 'ahead', behind_by: 0 }), stderr: '' };
       if (joined.includes('rule-suites')) return { code: 0, stdout: '[]', stderr: '' };
       return { code: 0, stdout: '[]', stderr: '' };
     };

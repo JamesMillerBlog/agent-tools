@@ -184,6 +184,7 @@ describe('REQ-GVF-1: single producer, workflow permissions, competing runs, and 
           stderr: '',
         };
       }
+      if (joined.includes('/compare/')) return { code: 0, stdout: JSON.stringify({ status: 'ahead', behind_by: 0 }), stderr: '' };
       return { code: 0, stdout: '[]', stderr: '' };
     };
     const code = await mod.main([REPO, '7'], { gh, sleep: async () => {}, out: () => {}, err: s => stderr.push(s) });

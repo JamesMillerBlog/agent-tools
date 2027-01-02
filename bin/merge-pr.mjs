@@ -506,15 +506,15 @@ export async function checkBranchUpToDate({ gh, repo, pr, head }) {
   const baseRef = pr?.baseRefName || 'main';
   const prNumber = pr?.number ?? '<pr>';
   if (pr?.mergeable === 'CONFLICTING' || pr?.mergeStateStatus === 'DIRTY') {
-    return { ok: false, why: `PR has merge conflicts with ${baseRef}; resolve conflicts with sdlc pr sync-main ${prNumber} and re-request a grant` };
+    return { ok: false, why: `PR has merge conflicts with ${baseRef}; merge ${baseRef} and resolve conflicts manually in the workspace, publish the result with fresh proofs, and request a new grant` };
   }
   if (pr?.mergeStateStatus === 'BEHIND') {
-    return { ok: false, why: `branch is behind ${baseRef}; run sdlc pr sync-main ${prNumber} and re-request a grant` };
+    return { ok: false, why: `branch is behind ${baseRef}; run sdlc pr sync-main ${prNumber} --contract <path> and re-request a grant` };
   }
   const encodedBaseRef = encodeURIComponent(baseRef);
   const r = await gh(['api', `repos/${repo}/compare/${encodedBaseRef}...${head}`]);
   if (r.code !== 0) {
-    return { ok: false, why: `cannot read compare ${baseRef}...${String(head).slice(0, 7)} to verify branch is up to date; run sdlc pr sync-main ${prNumber} if behind` };
+    return { ok: false, why: `cannot read compare ${baseRef}...${String(head).slice(0, 7)} to verify branch is up to date; run sdlc pr sync-main ${prNumber} --contract <path> if behind` };
   }
   let cmp;
   try { cmp = JSON.parse(r.stdout); } catch {
@@ -524,7 +524,7 @@ export async function checkBranchUpToDate({ gh, repo, pr, head }) {
     return { ok: false, why: `compare ${baseRef}...${String(head).slice(0, 7)} response is missing behind_by` };
   }
   if (cmp.behind_by > 0) {
-    return { ok: false, why: `branch is behind ${baseRef} by ${cmp.behind_by} commit(s); run sdlc pr sync-main ${prNumber} and re-request a grant` };
+    return { ok: false, why: `branch is behind ${baseRef} by ${cmp.behind_by} commit(s); run sdlc pr sync-main ${prNumber} --contract <path> and re-request a grant` };
   }
   return { ok: true };
 }

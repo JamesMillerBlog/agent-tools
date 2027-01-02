@@ -442,4 +442,187 @@ describe('pr-sync-main regression fixes', () => {
     expect(uploadAttempts).toBe(2);
     expect(patchAttempts).toBe(2);
   });
+
+  it('includes --contract <path> in sync-main recovery messages and gives manual conflict guidance', async () => {
+    const { checkBranchUpToDate } = await import('../bin/merge-pr.mjs');
+    const { checkUpToDateWithBase } = await import('../bin/grant-request.mjs');
+
+    const conflict = await checkBranchUpToDate({
+      gh: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+      repo: REPO,
+      pr: { number: 210, baseRefName: 'main', mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' },
+      head: H1,
+    });
+    expect(conflict.ok).toBe(false);
+    expect(conflict.why).not.toMatch(/sync-main/);
+    expect(conflict.why).toMatch(/resolve conflicts manually/i);
+    expect(conflict.why).toMatch(/fresh proofs/i);
+
+    const behind = await checkBranchUpToDate({
+      gh: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+      repo: REPO,
+      pr: { number: 210, baseRefName: 'main', mergeStateStatus: 'BEHIND' },
+      head: H1,
+    });
+    expect(behind.why).toContain('sdlc pr sync-main 210 --contract <path>');
+
+    const cmpErr = await checkBranchUpToDate({
+      gh: async () => ({ code: 1, stdout: '', stderr: 'boom' }),
+      repo: REPO,
+      pr: { number: 210, baseRefName: 'main', mergeStateStatus: 'CLEAN' },
+      head: H1,
+    });
+    expect(cmpErr.why).toContain('sdlc pr sync-main 210 --contract <path>');
+
+    const behindBy = await checkBranchUpToDate({
+      gh: async () => ({ code: 0, stdout: JSON.stringify({ behind_by: 2 }), stderr: '' }),
+      repo: REPO,
+      pr: { number: 210, baseRefName: 'main', mergeStateStatus: 'CLEAN' },
+      head: H1,
+    });
+    expect(behindBy.why).toContain('sdlc pr sync-main 210 --contract <path>');
+
+    await expect(
+      checkUpToDateWithBase(async () => ({}), REPO, 210, { base: { ref: 'main' }, mergeable_state: 'behind' }, H1),
+    ).rejects.toThrow('sdlc pr sync-main 210 --contract <path>');
+
+    await expect(
+      checkUpToDateWithBase(async () => { throw new Error('502'); }, REPO, 210, { base: { ref: 'main' }, mergeable_state: 'clean' }, H1),
+    ).rejects.toThrow('sdlc pr sync-main 210 --contract <path>');
+
+    await expect(
+      checkUpToDateWithBase(async () => ({}), REPO, 210, { base: { ref: 'main' }, mergeable_state: 'clean' }, H1),
+    ).rejects.toThrow('sdlc pr sync-main 210 --contract <path>');
+
+    await expect(
+      checkUpToDateWithBase(async () => ({ behind_by: 3 }), REPO, 210, { base: { ref: 'main' }, mergeable_state: 'clean' }, H1),
+    ).rejects.toThrow('sdlc pr sync-main 210 --contract <path>');
+  });
+
+  it('preserves concurrent tracked edits when a proof fails instead of running reset --hard', async () => {
+    const { runSyncMain } = await import('../src/lib/pr-sync-main.js');
+    const dir = mkdtempSync(join(tmpdir(), 'sync-preserve-edit-'));
+    const remoteDir = join(dir, 'remote.git');
+    const workDir = join(dir, 'work');
+    const runRealGit = (args, cwd) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout;
+    };
+    runRealGit(['init', '--bare', '-b', 'main', remoteDir], dir);
+    runRealGit(['clone', remoteDir, workDir], dir);
+    runRealGit(['config', 'user.name', 'Test'], workDir);
+    runRealGit(['config', 'user.email', 'test@example.com'], workDir);
+    writeFileSync(join(workDir, 'README.md'), 'base\n');
+    runRealGit(['add', 'README.md'], workDir);
+    runRealGit(['commit', '-m', 'base'], workDir);
+    runRealGit(['push', 'origin', 'main'], workDir);
+
+    runRealGit(['checkout', '-b', BRANCH], workDir);
+    writeFileSync(join(workDir, 'feature.txt'), 'v1\n');
+    runRealGit(['add', 'feature.txt'], workDir);
+    runRealGit(['commit', '-m', `feat\n\nTicket: ${TICKET}`], workDir);
+    const remotePrHead = runRealGit(['rev-parse', 'HEAD'], workDir).trim();
+    runRealGit(['push', 'origin', BRANCH], workDir);
+
+    // Advance main so sync-main must create a merge commit
+    runRealGit(['checkout', 'main'], workDir);
+    writeFileSync(join(workDir, 'main-only.txt'), 'm1\n');
+    runRealGit(['add', 'main-only.txt'], workDir);
+    runRealGit(['commit', '-m', 'advance main'], workDir);
+    runRealGit(['push', 'origin', 'main'], workDir);
+    runRealGit(['checkout', BRANCH], workDir);
+
+    const contractPath = writeTestContract(dir);
+    const gitCalls = [];
+    const realGit = async (args, ctx) => {
+      gitCalls.push(args);
+      return runRealGit(args, ctx.cwd);
+    };
+    const api = async (method, path) => {
+      if (method === 'GET' && path.includes('/pulls/')) {
+        return {
+          state: 'open',
+          draft: false,
+          body: BODY,
+          head: { sha: remotePrHead, ref: BRANCH, repo: { full_name: REPO } },
+          base: { ref: 'main', repo: { full_name: REPO } },
+        };
+      }
+      return { ok: true };
+    };
+
+    const res = await runSyncMain(makeSyncDeps({
+      dir: workDir,
+      contractPath,
+      git: realGit,
+      apiRequest: api,
+      runProof: async () => {
+        // Simulate concurrent tracked edit during proof run
+        writeFileSync(join(workDir, 'README.md'), 'concurrent edit\n');
+        return { ok: false, message: 'boom' };
+      },
+    }));
+
+    expect(res.exitCode).toBe(1);
+    expect(res.data?.status).toBe('PROOF_FAILED');
+    expect(res.errors.join(' ')).toMatch(/preserve local changes/i);
+    expect(readFileSync(join(workDir, 'README.md'), 'utf8')).toBe('concurrent edit\n');
+    expect(gitCalls.some((c) => c[0] === 'reset' && c[1] === '--hard')).toBe(false);
+  });
+
+  it('checks pre-push ancestry against newHead and refuses push if HEAD moved during fetch', async () => {
+    const { runSyncMain } = await import('../src/lib/pr-sync-main.js');
+    const dir = mkdtempSync(join(tmpdir(), 'sync-prepush-head-'));
+    const contractPath = writeTestContract(dir);
+    const MAIN_1 = '1'.repeat(40);
+    const MAIN_2 = '2'.repeat(40);
+    const OTHER_HEAD = '9'.repeat(40);
+    let localHead = H1;
+    let lastFetch = '';
+    let mainFetchCount = 0;
+    let pushCount = 0;
+    const ancestryTargets = [];
+    const git = async (args) => {
+      if (args[0] === 'fetch') {
+        lastFetch = args.at(-1);
+        if (lastFetch === 'main') {
+          mainFetchCount++;
+          // Simulate concurrent actor merging advanced main into local HEAD during pre-push fetch
+          if (mainFetchCount === 2) localHead = OTHER_HEAD;
+        }
+        return '';
+      }
+      if (args[0] === 'rev-parse') {
+        if (args.at(-1) === 'FETCH_HEAD') {
+          return lastFetch === BRANCH ? H1 : (mainFetchCount >= 2 ? MAIN_2 : MAIN_1);
+        }
+        return localHead;
+      }
+      if (args[0] === 'status') return '';
+      if (args[0] === 'for-each-ref') return '';
+      if (args[0] === 'merge-base') {
+        const target = args.at(-1);
+        ancestryTargets.push(target);
+        if (target === OTHER_HEAD) return '';
+        throw new Error('not ancestor');
+      }
+      if (args.includes('merge')) { localHead = H2; return ''; }
+      if (args[0] === 'push') { pushCount++; return ''; }
+      if (args[0] === 'log') return `Merge main into ${BRANCH}\n\nTicket: ${TICKET}\n`;
+      return '';
+    };
+
+    const res = await runSyncMain(makeSyncDeps({
+      dir,
+      contractPath,
+      git,
+      runProof: async () => ({ ok: true, path: null }),
+    }));
+
+    expect(res.exitCode).toBe(1);
+    expect(res.data?.status).toBe('HEAD_DRIFT');
+    expect(pushCount).toBe(0);
+    expect(ancestryTargets).not.toContain(OTHER_HEAD);
+  });
 });

@@ -37,19 +37,19 @@ export async function fetchHead(api, repo, pr) {
 export async function checkUpToDateWithBase(api, repo, pr, pull, head) {
   const baseRef = pull?.base?.ref || 'main';
   if (pull?.mergeable_state === 'behind') {
-    throw new Error(`${repo}#${pr} is behind ${baseRef}; run sdlc pr sync-main ${pr} first`);
+    throw new Error(`${repo}#${pr} is behind ${baseRef}; run sdlc pr sync-main ${pr} --contract <path> first`);
   }
   let cmp;
   try {
     cmp = await api(`/repos/${repo}/compare/${baseRef}...${head}`);
   } catch {
-    throw new Error(`cannot verify ${repo}#${pr} is up to date with ${baseRef}; run sdlc pr sync-main ${pr} first`);
+    throw new Error(`cannot verify ${repo}#${pr} is up to date with ${baseRef}; run sdlc pr sync-main ${pr} --contract <path> first`);
   }
   if (!cmp || typeof cmp.behind_by !== 'number' || !Number.isFinite(cmp.behind_by)) {
-    throw new Error(`cannot verify ${repo}#${pr} is up to date with ${baseRef} (invalid compare response); run sdlc pr sync-main ${pr} first`);
+    throw new Error(`cannot verify ${repo}#${pr} is up to date with ${baseRef} (invalid compare response); run sdlc pr sync-main ${pr} --contract <path> first`);
   }
   if (cmp.behind_by > 0) {
-    throw new Error(`${repo}#${pr} is behind ${baseRef} by ${cmp.behind_by} commit(s); run sdlc pr sync-main ${pr} first`);
+    throw new Error(`${repo}#${pr} is behind ${baseRef} by ${cmp.behind_by} commit(s); run sdlc pr sync-main ${pr} --contract <path> first`);
   }
 }
 

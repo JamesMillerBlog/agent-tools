@@ -24,14 +24,15 @@ export const MAX_RETRIES_CAP = 3;
 const HEX40 = /^[0-9a-f]{40}$/;
 
 /**
- * Check if `origin/<baseRef>` is an ancestor of HEAD.
+ * Check if `origin/<baseRef>` is an ancestor of `target` (defaults to `HEAD`).
  * @param {(args:string[],ctx:import('../cli.js').CommandContext)=>Promise<string>} runGit
  * @param {string} baseRef
  * @param {import('../cli.js').CommandContext} ctx
+ * @param {string} [target="HEAD"]
  */
-async function isUpToDate(runGit, baseRef, ctx) {
+async function isUpToDate(runGit, baseRef, ctx, target = "HEAD") {
   try {
-    await runGit(["merge-base", "--is-ancestor", `origin/${baseRef}`, "HEAD"], ctx);
+    await runGit(["merge-base", "--is-ancestor", `origin/${baseRef}`, target], ctx);
     return true;
   } catch {
     return false;
@@ -343,19 +344,23 @@ export async function runSyncMain({
   const statePath = pendingStatePath(repo.repo, options.number);
 
   /**
-   * Restore the branch to `expectedHead` only if HEAD is still the command-owned merge commit.
-   * Preserves any commit created externally during proof execution.
+   * Restore the branch to `expectedHead` only if HEAD is still the command-owned merge commit
+   * and the working tree/index has no uncommitted tracked changes.
+   * Preserves any commit or tracked edit created externally during proof execution.
    * @param {string} targetHead
    * @param {string} commandHead
+   * @returns {Promise<boolean>}
    */
   async function restoreCommandMerge(targetHead, commandHead) {
     try {
       const currentHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
-      if (currentHead === commandHead) {
-        await runGit(["reset", "--hard", targetHead], ctx);
-      }
+      if (currentHead !== commandHead) return false;
+      const dirty = (await runGit(["status", "--porcelain", "--untracked-files=no"], ctx)).trim();
+      if (dirty) return false;
+      await runGit(["reset", "--hard", targetHead], ctx);
+      return true;
     } catch {
-      /* best effort */
+      return false;
     }
   }
 
@@ -556,9 +561,12 @@ export async function runSyncMain({
         ctx,
       });
       if (!pRes?.ok) {
-        await restoreCommandMerge(expectedHead, newHead);
+        const restored = await restoreCommandMerge(expectedHead, newHead);
+        const note = restored
+          ? ""
+          : `; left checkout at ${newHead.slice(0, 7)} to preserve local changes (inspect git status and reset manually when safe)`;
         return failure(
-          `Proof failed for ${req.id}: ${pRes?.message ?? "unknown failure"}`,
+          `Proof failed for ${req.id}: ${pRes?.message ?? "unknown failure"}${note}`,
           1,
           { number: options.number, status: "PROOF_FAILED", prevHead: expectedHead, head: newHead },
         );
@@ -577,8 +585,11 @@ export async function runSyncMain({
               head: newHead,
             });
             if (!verdict.ok) {
-              await restoreCommandMerge(expectedHead, newHead);
-              return failure(`Machine proof verification failed for ${req.id}`, 1, {
+              const restored = await restoreCommandMerge(expectedHead, newHead);
+              const note = restored
+                ? ""
+                : `; left checkout at ${newHead.slice(0, 7)} to preserve local changes (inspect git status and reset manually when safe)`;
+              return failure(`Machine proof verification failed for ${req.id}${note}`, 1, {
                 number: options.number,
                 status: "PROOF_FAILED",
                 prevHead: expectedHead,
@@ -609,9 +620,17 @@ export async function runSyncMain({
       );
     }
 
-    // Pre-push freshness check: if origin/<baseRef> moved during proof runs, retry locally.
+    // Pre-push freshness check: verify HEAD is still newHead and origin/<baseRef> is an ancestor of newHead.
     await runGit(["fetch", "origin", baseRef], ctx);
-    if (!(await isUpToDate(runGit, baseRef, ctx))) {
+    const prePushHead = (await runGit(["rev-parse", "HEAD"], ctx)).trim();
+    if (prePushHead !== newHead) {
+      return failure(
+        `HEAD changed before push (expected ${newHead.slice(0, 7)}, got ${prePushHead.slice(0, 7)}); refusing to push unproven commit`,
+        1,
+        { number: options.number, status: "HEAD_DRIFT", prevHead: expectedHead, head: newHead },
+      );
+    }
+    if (!(await isUpToDate(runGit, baseRef, ctx, newHead))) {
       if (attempt < maxRetries) continue;
       await restoreCommandMerge(expectedHead, newHead);
       return failure(

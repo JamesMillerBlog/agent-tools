@@ -94,6 +94,7 @@ function createStubBinaries(dir, logFile, { blockOnDeliveryReadyFile } = {}) {
 describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delivery", () => {
   it("REQ-WHF-1 emits stream-json flags (no --prompt-file), formats single-line NDJSON, and pipes spec via docker exec -i stdin", async () => {
     const {
+      ANTIGRAVITY_HEADLESS_SETTINGS,
       SPEC_CONTAINER_PATH,
       WorkspaceAgentError,
       harnessCommandFor,
@@ -127,6 +128,8 @@ describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delive
         "stream-json",
         "--output-format",
         "stream-json",
+        "--settings",
+        ANTIGRAVITY_HEADLESS_SETTINGS,
       ]);
       expect(cmd).not.toContain("--prompt-file");
     }
@@ -186,6 +189,8 @@ describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delive
       "stream-json",
       "--output-format",
       "stream-json",
+      "--settings",
+      ANTIGRAVITY_HEADLESS_SETTINGS,
     ]);
     expect(capturedHarness.argv.join(" ")).not.toContain(marker);
     expect(JSON.stringify(capturedHarness.env)).not.toContain(marker);
@@ -239,6 +244,8 @@ describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delive
       "stream-json",
       "--output-format",
       "stream-json",
+      "--settings",
+      ANTIGRAVITY_HEADLESS_SETTINGS,
     ]);
     expect(harnessDocker.args.join(" ")).not.toContain(marker);
     expect(JSON.parse(harnessDocker.stdinText.trim())).toEqual({
@@ -251,6 +258,7 @@ describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delive
 describe("REQ-WHF-2: pi harness uses pi 0.78.0 supported -p @file input", () => {
   it("REQ-WHF-2 emits -p @/run/sdlc/task-spec.md (no --spec-file), keeps spec out of argv/env, and executes cleanly via CLI", async () => {
     const {
+      ANTIGRAVITY_HEADLESS_SETTINGS,
       SPEC_CONTAINER_PATH,
       WorkspaceAgentError,
       harnessCommandFor,

@@ -25,6 +25,39 @@ export const ANTIGRAVITY_MODEL_VARIANTS = Object.freeze({
   "gemini-helium": "Gemini Helium (Medium)",
 });
 
+export const ANTIGRAVITY_READONLY_PERMISSIONS = Object.freeze({
+  allow: Object.freeze([
+    "read_file(/work)",
+    "command(whoami)",
+    "command(pwd)",
+    "command(ls)",
+    "command(git status)",
+    "command(git log)",
+    "command(git diff)",
+    "command(git show)",
+    "command(git rev-parse)",
+    "command(git ls-files)",
+  ]),
+  deny: Object.freeze([
+    "read_file(/run/sdlc)",
+    "write_file(*)",
+    "command(rm)",
+    "command(sudo)",
+    "command(git push)",
+    "command(git commit)",
+    "command(git reset)",
+    "command(git checkout)",
+    "command(git clean)",
+  ]),
+});
+
+export const ANTIGRAVITY_HEADLESS_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: [...ANTIGRAVITY_READONLY_PERMISSIONS.allow],
+    deny: [...ANTIGRAVITY_READONLY_PERMISSIONS.deny],
+  },
+});
+
 export const HARNESS_DEFAULTS = Object.freeze({
   pi: Object.freeze({
     bin: "pi",
@@ -430,7 +463,14 @@ export function harnessCommandFor({ harness, model, specPath, effort }) {
     if (harness === "pi") {
       cmd.push("-p", `@${specPath}`);
     } else if (harness === "antigravity") {
-      cmd.push("--input-format", "stream-json", "--output-format", "stream-json");
+      cmd.push(
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--settings",
+        ANTIGRAVITY_HEADLESS_SETTINGS,
+      );
     }
   }
   return cmd;

@@ -111,6 +111,8 @@ describe("REQ-AGYV-1: agy 1.6.4 model variant mapping without --effort and calle
         "stream-json",
         "--output-format",
         "stream-json",
+        "--settings",
+        workspaceAgent.ANTIGRAVITY_HEADLESS_SETTINGS,
       ]);
       expect(withSpec).not.toContain("--effort");
     }
@@ -216,6 +218,8 @@ describe("REQ-AGYV-2: agy 1.6.4 effort cap enforced (only medium reachable; non-
       "stream-json",
       "--output-format",
       "stream-json",
+      "--settings",
+      workspaceAgent.ANTIGRAVITY_HEADLESS_SETTINGS,
     ]);
     expect(harnessDocker?.args).not.toContain("--effort");
   });

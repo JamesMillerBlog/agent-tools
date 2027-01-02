@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  ANTIGRAVITY_HEADLESS_SETTINGS,
   MAX_SPEC_BYTES,
   SPEC_CONTAINER_PATH,
   WorkspaceAgentError,
@@ -166,6 +167,8 @@ describe("REQ-WTD-3: per-harness command construction with specPath", () => {
       "stream-json",
       "--output-format",
       "stream-json",
+      "--settings",
+      ANTIGRAVITY_HEADLESS_SETTINGS,
     ]);
 
     expect(() =>

@@ -437,6 +437,14 @@ export function checkNoLockedPaths(
   return { ok: true };
 }
 
+export function hasRestrictedContractApproval(approval) {
+  if (!approval || approval.mergeGrant !== true) return false;
+  if (approval.permissions !== undefined) {
+    return approval.permissions?.approvePlans === true && approval.permissions?.mergeWhenReady === true;
+  }
+  return true;
+}
+
 export async function evaluateContractAsGrant({
   pr,
   headCommitMessage,
@@ -535,11 +543,18 @@ export async function evaluateContractAsGrant({
     };
   }
 
+  const contractRestrictedFiles = Array.isArray(contract?.['restricted-files'])
+    ? contract['restricted-files']
+    : [];
+  const effectiveRestrictedGrantVerified =
+    restrictedGrantVerified === true &&
+    hasRestrictedContractApproval(approval) &&
+    contractRestrictedFiles.length > 0 &&
+    contractRestrictedFiles.every((p) => contract['allowed-files'].includes(p));
+
   const lockCheck = checkNoLockedPaths(files, lockedPatterns, {
-    restrictedGrantVerified: restrictedGrantVerified === true,
-    restrictedFiles: Array.isArray(contract?.['restricted-files'])
-      ? contract['restricted-files']
-      : [],
+    restrictedGrantVerified: effectiveRestrictedGrantVerified,
+    restrictedFiles: contractRestrictedFiles,
   });
   if (!lockCheck.ok) {
     return {
@@ -582,6 +597,8 @@ export async function evaluateContractAsGrant({
     grantExp: approval.exp,
     ticket,
     hash: approval.hash,
+    restrictedFiles: contractRestrictedFiles,
+    restrictedAuthorized: effectiveRestrictedGrantVerified,
     reason: `Contract-as-grant verified for ${ticket} (${approval.hash.slice(0, 8)}), expires ${approval.exp}.`,
   };
 }

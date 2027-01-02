@@ -13,7 +13,7 @@ import { readAppToken } from '../src/lib/github.js';
 import { extractGrantLines } from '../src/lib/grant-comment.js';
 import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../src/lib/contract-binding.js';
 import { approvedContractForTicket } from '../src/lib/contract-grant.js';
-import { evaluateContractAsGrant, parseContractGateAnnotations } from '../src/lib/contract-as-grant.js';
+import { evaluateContractAsGrant, hasRestrictedContractApproval, parseContractGateAnnotations } from '../src/lib/contract-as-grant.js';
 import { extractRestrictedGrantLines, findChangedRestrictedFiles, verifyRestrictedGrant, MAX_GRANT_LINES_PER_COMMENT } from '../src/lib/restricted-grant.js';
 import {
   orderCommentsWithPriority,
@@ -289,6 +289,21 @@ export async function verifiedRestrictedGrantExists({ gh, repo, pr, head, now = 
       }
     }
   }
+  const cgGrant = await verifiedContractGrantExists({
+    gh,
+    repo,
+    pr,
+    head,
+    now: typeof now === 'function' ? now() : now,
+  });
+  if (
+    cgGrant.ok === true &&
+    cgGrant.restrictedAuthorized === true &&
+    Array.isArray(cgGrant.restrictedFiles) &&
+    restricted.every((r) => cgGrant.restrictedFiles.includes(r.path))
+  ) {
+    return { ok: true, code: 'valid', authorizedBy: 'contract', hash: cgGrant.hash, restricted };
+  }
   return {
     ok: false,
     code: 'restricted_grant_missing',
@@ -400,10 +415,12 @@ export async function verifiedContractGrantExists({ gh, repo, pr, head, now = Da
   if (!parsedOut.ok) return { ok: false, optedIn: Boolean(anyOpted), why: parsedOut.reason, code: parsedOut.code };
 
   // Strictly bind lookup to gate-validated contract hash (CWE-863).
+  const hasRestricted = Array.isArray(parsedOut.contract?.['restricted-files'])
+    && parsedOut.contract['restricted-files'].length > 0;
   const approval = approvedContractForTicket(
     ledgerComments,
     credential,
-    { repo, ticket, hash: parsedOut.hash, requireMergeGrant: true, requireApprovePlans: false },
+    { repo, ticket, hash: parsedOut.hash, requireMergeGrant: true, requireApprovePlans: hasRestricted },
     nowMs,
   );
   if (!approval || approval.mergeGrant !== true) {
@@ -451,9 +468,10 @@ export async function verifiedContractGrantExists({ gh, repo, pr, head, now = Da
     filesTruncated,
     contract: parsedOut.contract,
     approval,
-    ...(lockedPatterns ? { lockedPatterns } : {}),
+    ...(lockedPatterns?.length ? { lockedPatterns } : {}),
     contractGateResult: cg,
     readFileAtHead,
+    restrictedGrantVerified: hasRestricted && hasRestrictedContractApproval(approval),
     now: nowMs,
   });
   const postEvalNowMs = nowMs + Math.max(0, Date.now() - entryWallMs);

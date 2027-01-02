@@ -4,7 +4,7 @@ import { extractRestrictedGrantLines, findChangedRestrictedFiles, verifyRestrict
 import { extractGrantLines } from '../src/lib/grant-comment.js';
 import { classifyEnrollment, CONTRACT_GATE_ENROLLED_CHECK, resolveTrustedTicket } from '../src/lib/contract-binding.js';
 import { approvedContractForTicket } from '../src/lib/contract-grant.js';
-import { evaluateContractAsGrant, parseContractGateAnnotations } from '../src/lib/contract-as-grant.js';
+import { evaluateContractAsGrant, hasRestrictedContractApproval, parseContractGateAnnotations } from '../src/lib/contract-as-grant.js';
 
 export const CONTEXT = 'sdlc / grant-valid';
 export const HUMAN = 'JamesMillerBlog';
@@ -382,7 +382,29 @@ export async function enforceRestrictedGrant(api, repo, root, pr, number, head, 
     now: typeof now === 'function' ? now() : now,
     commentsTruncated,
   });
-  return verdict.ok ? { ok: true, restricted: verdict.restricted } : { ok: false, code: verdict.code, reason: verdict.reason };
+  if (verdict.ok) return { ok: true, restricted: verdict.restricted };
+  if (!['malformed', 'pr_state', 'fork_pr'].includes(verdict.code)) {
+    const cgRes = await tryContractAsGrant(
+      api,
+      repo,
+      root,
+      pr,
+      number,
+      head,
+      () => Promise.resolve(loaded),
+      typeof now === 'function' ? now() : now,
+    );
+    if (
+      cgRes.optedIn &&
+      cgRes.valid &&
+      cgRes.restrictedAuthorized === true &&
+      Array.isArray(cgRes.restrictedFiles) &&
+      restricted.every((r) => cgRes.restrictedFiles.includes(r.path))
+    ) {
+      return { ok: true, restricted, authorizedBy: 'contract', hash: cgRes.hash };
+    }
+  }
+  return { ok: false, code: verdict.code, reason: verdict.reason };
 }
 
 export async function listCheckRuns(api, root, sha, checkName, maxPages = MAX_CHECK_RUN_PAGES) {
@@ -570,10 +592,12 @@ export async function tryContractAsGrant(api, repo, root, pr, number, head, getC
   }
 
   // Strictly bind lookup to the hash validated by contract-gate-enrolled (CWE-863).
+  const hasRestricted = Array.isArray(parsedOut.contract?.['restricted-files'])
+    && parsedOut.contract['restricted-files'].length > 0;
   const approval = approvedContractForTicket(
     ledgerComments,
     loaded.credential,
-    { repo, ticket, hash: parsedOut.hash, requireMergeGrant: true, requireApprovePlans: false },
+    { repo, ticket, hash: parsedOut.hash, requireMergeGrant: true, requireApprovePlans: hasRestricted },
     nowMs,
   );
   if (!approval || approval.mergeGrant !== true) return { optedIn: false };
@@ -614,9 +638,10 @@ export async function tryContractAsGrant(api, repo, root, pr, number, head, getC
     filesTruncated,
     contract: parsedOut.contract,
     approval,
-    ...(lockedPatterns ? { lockedPatterns } : {}),
+    ...(lockedPatterns?.length ? { lockedPatterns } : {}),
     contractGateResult: cg,
     readFileAtHead,
+    restrictedGrantVerified: hasRestricted && hasRestrictedContractApproval(approval),
     now: nowMs,
   });
   const postEvalNowMs = nowMs + Math.max(0, Date.now() - entryWallMs);
@@ -834,7 +859,9 @@ export async function checkPullRequest(api, repo, number, { mode = 'either', now
       // merge path (checkContractGateEnrolledForMerge) keep enforcing
       // contract-gate-enrolled for every enrolled PR, locked files or not.
       const enrollment = classifyEnrollment(pr);
-      const restrictedVerified = restricted?.ok === true && (restricted.restricted?.length ?? 0) > 0;
+      const restrictedVerified = restricted?.ok === true
+        && (restricted.restricted?.length ?? 0) > 0
+        && restricted.authorizedBy !== 'contract';
       if (enrollment.enrolled && !restrictedVerified) {
         const cg = await checkContractGateEnrolled(api, root, head);
         if (!cg.ok) {

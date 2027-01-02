@@ -681,6 +681,7 @@ describe("REQ-MRG-7: prepared patch and safe switch-on script for JAM-429", () =
     expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2Fv1.2%2Fpatch...${H1}`)).toBe(true);
     expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2Fv1%2Bhotfix...${H1}`)).toBe(true);
     expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2F%23v1...${H1}`)).toBe(true);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release.%2Fv1...${H1}`)).toBe(true);
 
     expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release/v1...${H1}`)).toBe(false);
     expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2F..%2Fv1...${H1}`)).toBe(false);
@@ -695,6 +696,8 @@ describe("REQ-MRG-7: prepared patch and safe switch-on script for JAM-429", () =
     expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%5Cv1...${H1}`)).toBe(false);
     expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2F.hidden...${H1}`)).toBe(false);
     expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2Fv1.lock...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release.lock%2Fv1...${H1}`)).toBe(false);
+    expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%2Fv1....${H1}`)).toBe(false);
     expect(isAllowedReadEndpoint(`repos/${REPO}/compare/release%40%7B0%7D...${H1}`)).toBe(false);
 
     const seen = [];

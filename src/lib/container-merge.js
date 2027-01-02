@@ -122,7 +122,7 @@ export function isAllowedReadEndpoint(endpoint) {
     const encodedBase = cmpMatch[1];
     if (!/^(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-Fa-f]{2})+$/.test(encodedBase)) return false;
     const parts = encodedBase.split(/%2F/i);
-    return parts.every(p => {
+    return parts.every((p, i) => {
       if (!p.length) return false;
       let decoded;
       try {
@@ -133,7 +133,8 @@ export function isAllowedReadEndpoint(endpoint) {
       if (!decoded.length || decoded === '.' || decoded === '..' || decoded.includes('..')) return false;
       if (decoded.includes('/') || decoded.includes('\\')) return false;
       if (/[\x00-\x20\x7f~^:?*[]/.test(decoded) || decoded.includes('@{')) return false;
-      if (decoded.startsWith('.') || decoded.endsWith('.') || decoded.endsWith('.lock')) return false;
+      if (decoded.startsWith('.') || decoded.endsWith('.lock')) return false;
+      if (i === parts.length - 1 && decoded.endsWith('.')) return false;
       return true;
     });
   }

@@ -22,6 +22,26 @@ export const ALLOWED_ROLES = Object.freeze([
   'fix-builder',
 ])
 
+export const CORE_ROLES = Object.freeze(['planner', 'builder', 'reviewer'])
+
+export const DEFAULT_ROLE_CONFIG = Object.freeze({
+  planner: Object.freeze({
+    harness: 'antigravity',
+    model: 'gemini-neon',
+    effort: 'medium',
+  }),
+  builder: Object.freeze({
+    harness: 'antigravity',
+    model: 'gemini-helium',
+    effort: 'medium',
+  }),
+  reviewer: Object.freeze({
+    harness: 'pi',
+    model: 'opencode/glm-5.3',
+    effort: 'medium',
+  }),
+})
+
 const HIGH_EFFORT_MODEL_VARIANT_RE = /(?:^|[\s(_/:.-])(x?high|max)(?:$|[\s)_/:.-])/i
 
 export const HOST_MODEL_ALLOWLIST = Object.freeze({
@@ -590,4 +610,71 @@ export function resolveHostPlacement(config) {
     `All configured host agents are marked down in host.unavailable: ${[...unavailable].join(', ')}`,
     'host.unavailable',
   )
+}
+
+/**
+ * Resolve effective { role, harness, model, effort, source } for a core role
+ * (planner, builder, reviewer), merging config.roles[role] over DEFAULT_ROLE_CONFIG
+ * and enforcing the repository-wide medium effort cap and agent/model rules.
+ * @param {any} config
+ * @param {string} role
+ */
+export function resolveRoleConfig(config, role) {
+  if (typeof role !== 'string' || !CORE_ROLES.includes(role)) {
+    throw new SdlcConfigError(
+      `Invalid role "${String(role)}" (expected one of: ${CORE_ROLES.join(', ')})`,
+      'role',
+    )
+  }
+  const defaults =
+    DEFAULT_ROLE_CONFIG[/** @type {'planner' | 'builder' | 'reviewer'} */ (role)]
+  const rawOverride = config?.roles?.[role]
+  const hasOverride = isPlainObject(rawOverride)
+  const override = hasOverride
+    ? /** @type {Record<string, unknown>} */ (rawOverride)
+    : {}
+
+  const harness =
+    override.harness !== undefined
+      ? override.harness
+      : override.agent !== undefined
+        ? override.agent
+        : defaults.harness
+  const model = override.model !== undefined ? override.model : defaults.model
+  const effort = override.effort !== undefined ? override.effort : defaults.effort
+
+  if (typeof harness !== 'string' || !ALLOWED_AGENTS.includes(harness)) {
+    throw new SdlcConfigError(
+      `Invalid config field roles.${role}.harness: must be one of ${ALLOWED_AGENTS.join(', ')}`,
+      `roles.${role}.harness`,
+    )
+  }
+  if (typeof model !== 'string' || !model.trim()) {
+    throw new SdlcConfigError(
+      `Invalid config field roles.${role}.model: must be a non-empty string`,
+      `roles.${role}.model`,
+    )
+  }
+  assertNoHighEffortModelVariant(model, `roles.${role}.model`)
+  if (/^opencode-go(\/|$)/i.test(model)) {
+    throw new SdlcConfigError(
+      `Invalid config field roles.${role}.model: opencode-go models are forbidden`,
+      `roles.${role}.model`,
+    )
+  }
+  assertAllowedEffort(effort, `roles.${role}.effort`)
+  if (harness === 'claude' && effort !== 'medium') {
+    throw new SdlcConfigError(
+      `Invalid config field roles.${role}.effort: claude is restricted to effort "medium"`,
+      `roles.${role}.effort`,
+    )
+  }
+
+  return {
+    role,
+    harness,
+    model,
+    effort,
+    source: /** @type {'default' | 'file'} */ (hasOverride ? 'file' : 'default'),
+  }
 }

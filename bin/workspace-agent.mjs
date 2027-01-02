@@ -3,6 +3,8 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  EXPORT_OUT_NODE_SCRIPT,
+  extractOutEntries,
   launchWorkspaceAgent,
   parseWorkspaceAgentArgs,
   readTaskSpec,
@@ -60,6 +62,7 @@ function runAsync(command, args, { env, stdio, input, onChild }) {
  *   dockerBin?: string,
  *   env?: Record<string, string | undefined>,
  *   stdin?: AsyncIterable<Buffer | Uint8Array | string>,
+ *   stdout?: { write: (msg: string) => unknown },
  *   stderr?: { write: (msg: string) => unknown },
  * }} [deps={}]
  * @returns {Promise<number>}
@@ -71,6 +74,7 @@ export async function runCli(
     dockerBin = "docker",
     env = process.env,
     stdin = process.stdin,
+    stdout = process.stdout,
     stderr = process.stderr,
   } = {},
 ) {
@@ -170,6 +174,49 @@ export async function runCli(
             ...(stdinInput !== undefined ? { input: stdinInput } : {}),
             onChild: attachActiveChild,
           });
+        },
+        copyOut: async ({ containerId, projectRoot, outDir, env: wsEnv }) => {
+          const exportRes = await runAsync(
+            dockerBin,
+            [
+              "exec",
+              "--user",
+              "agent",
+              "--workdir",
+              projectRoot,
+              containerId,
+              "node",
+              "-e",
+              EXPORT_OUT_NODE_SCRIPT,
+              projectRoot,
+            ],
+            {
+              env: wsEnv,
+              stdio: ["ignore", "pipe", "pipe"],
+              onChild: attachActiveChild,
+            },
+          );
+          if (exportRes.exitCode !== 0 || exportRes.signal) {
+            throw new WorkspaceAgentError(
+              `Failed to export OUT/ from container (exit ${exportRes.exitCode})`,
+              1,
+            );
+          }
+          /** @type {{ entries?: Array<{ path: string, type?: string, contentBase64?: string }> }} */
+          let parsed;
+          try {
+            parsed = JSON.parse(exportRes.stdout);
+          } catch {
+            throw new WorkspaceAgentError(
+              "Failed to parse OUT/ export JSON from container",
+              1,
+            );
+          }
+          const manifest = extractOutEntries(parsed?.entries ?? [], outDir);
+          for (const { path, sha256 } of manifest.testShas) {
+            stdout.write(`${sha256}  ${path}\n`);
+          }
+          return manifest;
         },
       },
     );

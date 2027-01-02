@@ -221,6 +221,13 @@ export async function runCli(
       },
     );
 
+    if (result?.copyOutError) {
+      const detail =
+        result.copyOutError instanceof Error
+          ? result.copyOutError.message
+          : String(result.copyOutError);
+      stderr.write(`OUT/ copy-back failed after harness exit ${result.exitCode}: ${detail}\n`);
+    }
     if (interruptedSignal === "SIGINT") return 130;
     if (interruptedSignal === "SIGTERM") return 143;
     return result?.exitCode ?? 0;

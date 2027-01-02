@@ -22,7 +22,14 @@ function defaultCountActiveSlots(dockerBin, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       dockerBin,
-      ["ps", "-q", "--filter", "label=sdlc.ephemeral=true"],
+      [
+        "ps",
+        "-q",
+        "--filter",
+        "label=dev.sdlc.recipe=mac-docker",
+        "--filter",
+        "label=dev.sdlc.kind=workspace",
+      ],
       { env: /** @type {NodeJS.ProcessEnv} */ (env), stdio: ["ignore", "pipe", "pipe"] },
     );
     /** @type {Buffer[]} */
@@ -93,6 +100,9 @@ export async function runCli(
   let built;
   try {
     const loaded = await loadSdlcConfig({ env });
+    for (const warning of loaded.warnings) {
+      writeOut(stderr, `Warning: ${warning}\n`);
+    }
     built = buildRoleLaunchArgv({
       role: opts.role,
       ticket: opts.ticket,

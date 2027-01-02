@@ -1,12 +1,21 @@
 // @ts-check
 import { createHash, randomBytes } from "node:crypto";
-import { constants as fsConstants, mkdirSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { open } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { repository } from "../commands/recipe.js";
 import {
   ALLOWED_EFFORTS,
   CORE_ROLES,
+  ROLE_HARNESS_COMPAT,
   SdlcConfigError,
   assertAllowedEffort,
   assertNoHighEffortModelVariant,
@@ -93,8 +102,20 @@ function walk(dir, relPrefix) {
     entries.push({ path: rel, type: "other", contentBase64: "" });
   }
 }
-if (fs.existsSync(outRoot)) {
-  walk(outRoot, "");
+let rootStat = null;
+try {
+  rootStat = fs.lstatSync(outRoot);
+} catch (err) {
+  if (!err || err.code !== "ENOENT") throw err;
+}
+if (rootStat) {
+  if (rootStat.isSymbolicLink()) {
+    entries.push({ path: "OUT", type: "symlink", contentBase64: "" });
+  } else if (!rootStat.isDirectory()) {
+    entries.push({ path: "OUT", type: "other", contentBase64: "" });
+  } else {
+    walk(outRoot, "");
+  }
 }
 process.stdout.write(JSON.stringify({ entries }) + "\\n");
 `;
@@ -260,13 +281,32 @@ export function extractOutEntries(entries, outDir) {
   }
 
   const resolvedOut = resolve(outDir);
-  mkdirSync(resolvedOut, { recursive: true });
+  try {
+    const outStat = lstatSync(resolvedOut);
+    if (outStat.isSymbolicLink() || !outStat.isDirectory()) {
+      throw new WorkspaceAgentError(
+        `Rejected non-directory or symlink --out-dir: "${outDir}"`,
+        1,
+      );
+    }
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== "ENOENT") {
+      throw err;
+    }
+    mkdirSync(resolvedOut, { recursive: true });
+  }
   /** @type {string[]} */
   const files = [];
   /** @type {Array<{ path: string, sha256: string }>} */
   const testShas = [];
 
-  for (const { relPath, data } of validated) {
+  // Write DONE only after every other file succeeds.
+  const ordered = [
+    ...validated.filter((entry) => entry.relPath !== "DONE"),
+    ...validated.filter((entry) => entry.relPath === "DONE"),
+  ];
+
+  for (const { relPath, data } of ordered) {
     const dest = resolve(join(resolvedOut, relPath));
     if (dest !== resolvedOut && !dest.startsWith(`${resolvedOut}${sep}`)) {
       throw new WorkspaceAgentError(
@@ -274,8 +314,73 @@ export function extractOutEntries(entries, outDir) {
         1,
       );
     }
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, data);
+    const parts = relPath.split("/");
+    let current = resolvedOut;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      current = join(current, parts[i]);
+      try {
+        const st = lstatSync(current);
+        if (st.isSymbolicLink()) {
+          throw new WorkspaceAgentError(
+            `Rejected symlink directory under --out-dir for "${relPath}"`,
+            1,
+          );
+        }
+        if (!st.isDirectory()) {
+          throw new WorkspaceAgentError(
+            `Rejected non-directory component under --out-dir for "${relPath}"`,
+            1,
+          );
+        }
+      } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== "ENOENT") {
+          throw err;
+        }
+        mkdirSync(current);
+      }
+    }
+    try {
+      const destStat = lstatSync(dest);
+      if (destStat.isSymbolicLink()) {
+        throw new WorkspaceAgentError(
+          `Rejected symlink destination under --out-dir for "${relPath}"`,
+          1,
+        );
+      }
+      if (!destStat.isFile()) {
+        throw new WorkspaceAgentError(
+          `Rejected non-regular destination under --out-dir for "${relPath}"`,
+          1,
+        );
+      }
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== "ENOENT") {
+        throw err;
+      }
+    }
+    const flags =
+      fsConstants.O_WRONLY |
+      fsConstants.O_CREAT |
+      fsConstants.O_TRUNC |
+      (fsConstants.O_NOFOLLOW ?? 0);
+    /** @type {number | undefined} */
+    let fd;
+    try {
+      fd = openSync(dest, flags, 0o644);
+      writeFileSync(fd, data);
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err)?.code === "ELOOP") {
+        throw new WorkspaceAgentError(
+          `Rejected symlink destination under --out-dir for "${relPath}"`,
+          1,
+        );
+      }
+      throw err;
+    } finally {
+      if (fd !== undefined) {
+        closeSync(fd);
+      }
+    }
     files.push(relPath);
     if (relPath.startsWith("test/")) {
       testShas.push({
@@ -292,15 +397,15 @@ export function extractOutEntries(entries, outDir) {
 export const HARNESS_DEFAULTS = Object.freeze({
   pi: Object.freeze({
     bin: "pi",
-    defaultModel: "opencode/glm-5.3",
-    defaultEffort: "medium",
-    models: new Set(["opencode/glm-5.3"]),
+    defaultModel: ROLE_HARNESS_COMPAT.pi.defaultModel,
+    defaultEffort: ROLE_HARNESS_COMPAT.pi.defaultEffort,
+    models: new Set(ROLE_HARNESS_COMPAT.pi.models),
   }),
   antigravity: Object.freeze({
     bin: "agy",
-    defaultModel: "gemini-helium",
-    defaultEffort: "medium",
-    models: new Set(["gemini-neon", "gemini-helium"]),
+    defaultModel: ROLE_HARNESS_COMPAT.antigravity.defaultModel,
+    defaultEffort: ROLE_HARNESS_COMPAT.antigravity.defaultEffort,
+    models: new Set(ROLE_HARNESS_COMPAT.antigravity.models),
   }),
 });
 
@@ -791,6 +896,29 @@ export async function launchWorkspaceAgent(
     role: opts.role,
     repo: opts.repo,
   });
+  if (opts.outDir !== undefined) {
+    const resolvedOut = resolve(opts.outDir);
+    try {
+      const outStat = lstatSync(resolvedOut);
+      if (outStat.isSymbolicLink() || !outStat.isDirectory()) {
+        throw new WorkspaceAgentError(
+          `Rejected non-directory or symlink --out-dir: "${opts.outDir}"`,
+          2,
+        );
+      }
+      if (readdirSync(resolvedOut).length > 0) {
+        throw new WorkspaceAgentError(
+          `Refusing non-empty --out-dir: "${opts.outDir}"`,
+          2,
+        );
+      }
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== "ENOENT") {
+        throw err;
+      }
+    }
+  }
+
   let created = false;
   let destroyed = false;
   let hasPrimaryError = false;
@@ -827,19 +955,40 @@ export async function launchWorkspaceAgent(
       env: wsEnv,
       stdinInput,
     });
+    const harnessFailed =
+      harnessResult !== null &&
+      typeof harnessResult === "object" &&
+      typeof harnessResult.exitCode === "number" &&
+      harnessResult.exitCode !== 0;
     if (opts.outDir !== undefined) {
       if (typeof copyOut !== "function") {
+        if (harnessFailed) {
+          return {
+            ...harnessResult,
+            copyOutError: new WorkspaceAgentError(
+              "OUT/ copy-back handler is required when --out-dir is provided",
+              1,
+            ),
+          };
+        }
         throw new WorkspaceAgentError(
           "OUT/ copy-back handler is required when --out-dir is provided",
           1,
         );
       }
-      await copyOut({
-        containerId,
-        projectRoot,
-        outDir: opts.outDir,
-        env: wsEnv,
-      });
+      try {
+        await copyOut({
+          containerId,
+          projectRoot,
+          outDir: opts.outDir,
+          env: wsEnv,
+        });
+      } catch (err) {
+        if (harnessFailed) {
+          return { ...harnessResult, copyOutError: err };
+        }
+        throw err;
+      }
     }
     return harnessResult;
   } catch (err) {

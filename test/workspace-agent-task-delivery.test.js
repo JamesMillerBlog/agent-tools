@@ -161,7 +161,7 @@ describe("REQ-WTD-3: per-harness command construction with specPath", () => {
     ).toEqual([
       "agy",
       "--model",
-      "gemini-helium",
+      "Gemini Helium (Medium)",
       "--input-format",
       "stream-json",
       "--output-format",

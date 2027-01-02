@@ -102,15 +102,18 @@ describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delive
     const formatAntigravityStreamInput = /** @type {any} */ (wsMod).formatAntigravityStreamInput;
     expect(typeof formatAntigravityStreamInput).toBe("function");
 
-    // No-spec command stays unchanged
+    // No-spec command maps to agy 1.6.4 medium variant with no --effort
     expect(harnessCommandFor({ harness: "antigravity", model: "gemini-helium" })).toEqual([
       "agy",
       "--model",
-      "gemini-helium",
+      "Gemini Helium (Medium)",
     ]);
 
     // With specPath: agy 1.6.4 supported stream-json headless stdin mode (never --prompt-file)
-    for (const model of ["gemini-helium", "gemini-neon"]) {
+    for (const [model, cliModel] of [
+      ["gemini-helium", "Gemini Helium (Medium)"],
+      ["gemini-neon", "Gemini Neon (Medium)"],
+    ]) {
       const cmd = harnessCommandFor({
         harness: "antigravity",
         model,
@@ -119,7 +122,7 @@ describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delive
       expect(cmd).toEqual([
         "agy",
         "--model",
-        model,
+        cliModel,
         "--input-format",
         "stream-json",
         "--output-format",
@@ -178,9 +181,7 @@ describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delive
     expect(capturedHarness.argv).toEqual([
       "agy",
       "--model",
-      "gemini-helium",
-      "--effort",
-      "medium",
+      "Gemini Helium (Medium)",
       "--input-format",
       "stream-json",
       "--output-format",
@@ -233,9 +234,7 @@ describe("REQ-WHF-1: antigravity harness uses agy 1.6.4 stream-json stdin delive
     expect(harnessDocker.args.slice(7)).toEqual([
       "agy",
       "--model",
-      "gemini-helium",
-      "--effort",
-      "medium",
+      "Gemini Helium (Medium)",
       "--input-format",
       "stream-json",
       "--output-format",
